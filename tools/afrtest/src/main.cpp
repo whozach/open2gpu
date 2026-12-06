@@ -7,6 +7,8 @@
 // display GPU. Writes the METRICS.md frame CSV + summary JSON.
 // SPDX-License-Identifier: MIT
 #include "afr/cpu_transport.h"
+#include "afr/frame_limits.h"
+#include "afr/latest_ready.h"
 #include "afr/pacer.h"
 #include "afr/show_pacer.h"
 #include "afr/router.h"
@@ -62,6 +64,9 @@ struct Args {
     std::string pacer;                      // tick | ema | off; "" = O2G_PACER, else tick (2 GPUs) / off (1)
     double tickHz = -1.0;                   // pacer tick: display refresh rate; < 0 = O2G_PACER_HZ, else 165
     bool tickPhaseFirst = false;            // pacer tick: grid from the first frame instead of the clock
+    uint32_t tickDiv = 0;                   // pacer tick: period = N x refresh period; 0 = O2G_PACER_DIV, else 1
+    uint32_t unshown = 0;                   // start a frame only while < N are started and not shown/dropped; 0 = off
+    bool latestReady = false;               // pacer tick: at each tick show the newest ready frame, drop older ones
     bool printConfig = false;               // print the resolved settings and exit (no GPU use)
     uint32_t width = 2560, height = 1440;
     uint32_t steps = 0;                     // 0 = calibrate to targetMs (single GPU only)
@@ -102,6 +107,12 @@ void usage() {
         "                         else 165). Headless the grid is a virtual display clock: ticks at\n"
         "                         whole multiples of the period on CLOCK_MONOTONIC, not the real display\n"
         "  --tick-phase clock|first  pacer tick: grid on the clock (default) or from the first frame\n"
+        "  --tick-div N           pacer tick: tick at the refresh rate / N, 1..8 (a lower rate; default:\n"
+        "                         $O2G_PACER_DIV, else 1). A user setting: no tool sets it from GPU timings\n"
+        "  --unshown N            start a frame only while fewer than N frames are started and not yet\n"
+        "                         shown or dropped (a constant count; default 0 = no limit)\n"
+        "  --latest-ready         pacer tick: at each tick show the newest finished frame and drop older\n"
+        "                         waiting ones (frames are not shown late; dropped frames are counted)\n"
         "  --print-config         print the resolved pacer settings and exit (touches no GPU)\n"
         "  --size WxH             render size (default 2560x1440)\n"
         "  --steps N              cost knob: raymarch steps per pixel\n"
@@ -165,6 +176,21 @@ bool parseArgs(int argc, char** argv, Args& a) {
             }
         }
         else if (k == "--print-config") a.printConfig = true;
+        else if (k == "--tick-div") {
+            if (!parsePacerDiv(val(), a.tickDiv)) {
+                std::fprintf(stderr, "invalid --tick-div value (1..8)\n");
+                return false;
+            }
+        } else if (k == "--unshown") {
+            const std::string v = val();
+            char* end = nullptr;
+            const unsigned long n = std::strtoul(v.c_str(), &end, 10);
+            if (v.empty() || *end || n > 16) {
+                std::fprintf(stderr, "invalid --unshown value (0..16)\n");
+                return false;
+            }
+            a.unshown = uint32_t(n);
+        } else if (k == "--latest-ready") a.latestReady = true;
         else if (k == "--tick-phase") {
             const std::string v = val();
             if (v != "clock" && v != "first") return false;
@@ -205,6 +231,14 @@ bool parseArgs(int argc, char** argv, Args& a) {
         a.tickHz = hz;
     }
     if (!(a.tickHz >= 1.0 && a.tickHz <= 1000.0)) return false;
+    if (a.tickDiv == 0) {  // no --tick-div: O2G_PACER_DIV, else 1
+        uint32_t d = 1;
+        if (!pacerDivFromEnv(d)) {
+            std::fprintf(stderr, "invalid O2G_PACER_DIV value '%s' (1..8)\n", std::getenv("O2G_PACER_DIV"));
+            return false;
+        }
+        a.tickDiv = d;
+    }
     if (a.pacer.empty()) {  // no --pacer: O2G_PACER, else the default for the GPU count
         const char* env = std::getenv("O2G_PACER");
         if (env && *env) {
@@ -217,6 +251,10 @@ bool parseArgs(int argc, char** argv, Args& a) {
         } else {
             a.pacer = a.gpus.size() > 1 ? pacerName(kDefaultPacer) : "off";  // one GPU: nothing to even out
         }
+    }
+    if (a.latestReady && a.pacer != pacerName(PacerMode::Tick)) {
+        std::fprintf(stderr, "--latest-ready needs the tick pacer\n");
+        return false;
     }
     if (a.gpus.size() > 1 && a.steps == 0) {
         std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
@@ -399,12 +437,14 @@ int main(int argc, char** argv) {
     parsePacer(a.pacer, pacerMode);  // checked in parseArgs
     char pacerLabel[64];
     if (pacerMode == PacerMode::Tick)
-        std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz)", a.tickHz);
+        std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz%s)", a.tickHz / a.tickDiv,
+                      a.latestReady ? ", latest-ready" : "");
     else
         std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
     if (a.printConfig) {
-        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu\n", pacerName(pacerMode), a.tickHz,
-                    a.tickPhaseFirst ? "first" : "clock", a.gpus.size());
+        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d\n",
+                    pacerName(pacerMode), a.tickHz, a.tickPhaseFirst ? "first" : "clock", a.gpus.size(), a.tickDiv,
+                    a.unshown, a.latestReady ? 1 : 0);
         return 0;
     }
     try {
@@ -490,10 +530,17 @@ int main(int argc, char** argv) {
 
         ShowPacerOptions popts;
         popts.gpuCount = uint32_t(gpus.size());
-        popts.tickPeriodNs = int64_t(1e9 / a.tickHz);
+        popts.tickPeriodNs = tickPeriodNs(a.tickHz, a.tickDiv);
         popts.tickPhaseFixed = !a.tickPhaseFirst;  // virtual display clock: ticks at k * period
         popts.tickPhaseNs = 0;
         const std::unique_ptr<ShowPacer> pacer = makeShowPacer(pacerMode, popts);
+        // --latest-ready: the grid of the tick pacer, one frame per tick, the newest ready frame wins.
+        LatestReadyGrid latestGrid(popts.tickPeriodNs, 0);
+        int64_t lastShownTick = INT64_MIN / 2, dropTick = 0;  // dropTick: tick at which the previous frame was dropped
+        uint64_t droppedAll = 0, droppedCounted = 0;
+        std::unique_ptr<UnshownLimit> unshownLimit;
+        if (a.unshown > 0) unshownLimit = std::make_unique<UnshownLimit>(a.unshown);
+        uint64_t resolved = 0;  // frames shown or dropped (under 'mu')
         std::unique_ptr<Readback> readback;
         if (a.hashEvery > 0 || a.dumpFrame >= 0) readback = std::make_unique<Readback>(disp, a.width, a.height);
         std::filesystem::create_directories(a.out);
@@ -552,6 +599,7 @@ int main(int argc, char** argv) {
             if (phase == Phase::Down) costFrac = 1.0 - 0.9 * double(now - phaseStart) / double(rampNs);
             const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
             if (gpus[g].inUse >= a.inflight) return false;
+            if (unshownLimit && !unshownLimit->mayStart(nextSubmit, resolved)) return false;
             int dst = -1;
             if (g != 0) {
                 for (size_t i = 0; i < dstBusy.size(); ++i)
@@ -693,13 +741,41 @@ int main(int argc, char** argv) {
                 split.observe(x.gpu, rec.costNs);
             }
 
-            int64_t show = pacer->schedule(x.gpu, readyNs);
+            int64_t show = 0;
+            if (a.latestReady)  // a frame that was ready when the previous one was dropped takes that tick
+                show = dropTick ? dropTick : latestGrid.nextTickAtOrAfter(std::max(readyNs, lastShownTick + popts.tickPeriodNs));
+            else
+                show = pacer->schedule(x.gpu, readyNs);
+            dropTick = 0;
             if (a.maxFps > 0.0)  // frame-rate cap (burn load): never faster than maxFps
                 show = std::max(show, runStart + int64_t(double(f) * 1e9 / a.maxFps));
             if (show > monotonicNs()) rec.sleepLateNs = sleepUntil(show, int64_t(a.spinUs) * 1000);
             rec.presentNs = (pacerOn || a.maxFps > 0.0) ? std::max(show, monotonicNs()) : readyNs;
+            bool dropped = false;
+            if (a.latestReady) {  // at the tick: is the next frame finished too? Then it is shown instead.
+                std::lock_guard<std::mutex> lk(mu);
+                if (!q.empty() && q.front().frame == f + 1 &&
+                    waitTimeline(disp, q.front().done.sem, q.front().done.value, 0) == VK_SUCCESS) {
+                    dropped = true;
+                    dropTick = show;
+                } else {
+                    lastShownTick = show;
+                }
+            }
 
             const bool counted = f >= countFrom.load() && f < countTo.load();
+            if (dropped) {
+                ++droppedAll;
+                if (counted) ++droppedCounted;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    --gr.inUse;
+                    if (x.dst >= 0) dstBusy[size_t(x.dst)] = false;
+                    ++resolved;
+                }
+                cv.notify_all();
+                continue;
+            }
             const bool doHash = readback && ((a.hashEvery && f % a.hashEvery == 0) ||
                                              (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame)));
             if (doHash) {
@@ -731,6 +807,7 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lk(mu);
                 --gr.inUse;  // shown: its target (and display image) may be reused
                 if (x.dst >= 0) dstBusy[size_t(x.dst)] = false;
+                ++resolved;
             }
             cv.notify_all();
         }
@@ -763,6 +840,8 @@ int main(int argc, char** argv) {
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerName(pacerMode)},
             {"tick_hz", pacerMode == PacerMode::Tick ? std::to_string(a.tickHz) : "null"},
             {"tick_phase", pacerMode == PacerMode::Tick ? (a.tickPhaseFirst ? "first" : "clock") : "null"},
+            {"tick_div", pacerMode == PacerMode::Tick ? std::to_string(a.tickDiv) : "null"},
+            {"unshown", std::to_string(a.unshown)}, {"latest_ready", a.latestReady ? "true" : "false"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};
@@ -780,7 +859,8 @@ int main(int argc, char** argv) {
                       "\"sleep_late_ms_p50\": %.4f, \"sleep_late_ms_p99\": %.4f, \"sleep_late_ms_max\": %.4f, "
                       "\"split_final\": \"%s\", \"split_updates\": %llu, "
                       "\"cost_ms_gpu0\": %.4f, \"cost_ms_gpu1\": %.4f, "
-                      "\"wall_s\": %.3f, \"ema_pacer_instances\": %llu",
+                      "\"wall_s\": %.3f, \"ema_pacer_instances\": %llu, "
+                      "\"dropped_frames\": %llu, \"dropped_frames_counted\": %llu",
                       copyMs.pct(50), copyMs.pct(95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
                       (unsigned long long)ts.slowCopies, holdMs.pct(50), holdMs.pct(95), holdMs.pct(100),
                       latMs.pct(50), latMs.pct(95), latMs.pct(99), readyLatMs.pct(50), readyLatMs.pct(95),
@@ -788,7 +868,8 @@ int main(int argc, char** argv) {
                       lateMs.pct(99), lateMs.pct(100), split.sharesString().c_str(),
                       (unsigned long long)split.updates(), split.costNs(0) / 1e6,
                       gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0, wallS,
-                      (unsigned long long)FramePacer::instancesCreated());
+                      (unsigned long long)FramePacer::instancesCreated(), (unsigned long long)droppedAll,
+                      (unsigned long long)droppedCounted);
         log.writeSummaryJson(a.out + "/summary.json", s, cfg,
                              gpus[0].info->driverName + " " + gpus[0].info->driverInfo, gpusJson, extra);
 

@@ -19,9 +19,9 @@ done
 for f in core/afr/tick_pacer.cpp core/afr/latest_ready.h core/afr/latest_ready.cpp core/afr/frame_limits.h; do
   check "$f" 'gpu|Gpu|GPU' "never sees which GPU rendered a frame"
 done
-# afrtest: the show time comes only from the pacer and the user's frame-rate cap.
+# afrtest: the show time comes only from the pacer (or the latest-ready grid) and the user's frame-rate cap.
 show=$(grep -nE '^\s*(int64_t )?show = |show = std::max\(show' "$R/tools/afrtest/src/main.cpp")
 echo "$show" | grep -qE 'split|cost' && { echo "FAIL afrtest show time uses split/cost: $show"; fail=1; } \
-  || echo "ok   afrtest show time: pacer->schedule and the --max-fps cap only"
+  || echo "ok   afrtest show time: pacer->schedule or the latest-ready grid, and the --max-fps cap only"
 [ "$fail" -eq 0 ] && echo "pacer firewall source check: passed" || echo "pacer firewall source check: FAILED"
 exit "$fail"
