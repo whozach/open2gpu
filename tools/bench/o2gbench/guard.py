@@ -14,6 +14,7 @@ is $O2G_GPU_STOP_FILE, else `GPU_STOP` in the folder above the guard's own folde
 """
 import os
 import subprocess
+import threading
 
 STOP = 3
 
@@ -59,14 +60,28 @@ def check_stop(guard=None):
 def call(guard, phase, rundir, timeout=120):
     """Run `<guard> <phase> <rundir>`; returns (exit code, output). A guard that hangs counts as STOP."""
     os.makedirs(rundir, exist_ok=True)
-    try:
-        p = subprocess.run([guard, phase, rundir], capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
-        out, rc = (p.stdout + p.stderr).strip(), p.returncode
-    except subprocess.TimeoutExpired:
+    box = {}
+
+    def _go():   # waited on from a daemon thread: a guard stuck in the driver cannot hang the runner
+        try:
+            p = subprocess.Popen([guard, phase, rundir], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+            box["p"] = p
+            box["out"] = p.communicate()[0].strip()
+            box["rc"] = p.returncode
+        except OSError as e:
+            box["out"], box["rc"] = f"guard {phase} could not run: {e}", STOP
+    t = threading.Thread(target=_go, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        try:
+            os.killpg(box["p"].pid, 9)
+        except (KeyError, OSError):
+            pass
         out, rc = f"guard {phase} timed out after {timeout} s", STOP
-    except OSError as e:
-        out, rc = f"guard {phase} could not run: {e}", STOP
+    else:
+        out, rc = box["out"], box["rc"]
     with open(os.path.join(rundir, f"guard.{phase}.out"), "w") as f:
         f.write(f"rc={rc}\n{out}\n")
     return rc, out

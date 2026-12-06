@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import sys
 import time
 
@@ -34,14 +35,52 @@ def redact(text):
     return text.replace(home, "~") if home and home != "/" else text
 
 
+def _proc_name(pid):
+    """Process name from /proc/<pid>/stat (never cmdline/environ: those reads can block forever
+    behind a process stuck in the GPU driver)."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as f:
+            raw = f.read()
+        return raw[raw.index("(") + 1:raw.rindex(")")]
+    except (OSError, ValueError):
+        return "?"
+
+
+def _run_bounded(argv, timeout=10):
+    """stdout of argv, or None if it did not finish in time. The wait happens on a daemon thread,
+    so a child stuck in uninterruptible sleep (unkillable) cannot hang the runner."""
+    box = {}
+
+    def _go():
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+            box["p"] = p
+            box["out"] = p.communicate()[0]
+        except Exception:
+            box["out"] = None
+    t = threading.Thread(target=_go, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        p = box.get("p")
+        if p:
+            try:
+                p.kill()          # may not take effect if it is stuck in the driver; we do not wait
+            except OSError:
+                pass
+        return None
+    return box.get("out")
+
+
 def gpu_processes(nvml):
-    """Compute processes holding VRAM (names only, no paths), via nvidia-smi if present."""
+    """Compute processes holding VRAM (names only, no paths). nvidia-smi gives pids and memory only;
+    names come from /proc/<pid>/stat. Empty when nvidia-smi is missing or does not answer in 10 s."""
     if not shutil.which("nvidia-smi"):
         return []
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-compute-apps=gpu_bus_id,process_name,used_memory",
-                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
-    except Exception:
+    out = _run_bounded(["nvidia-smi", "--query-compute-apps=gpu_bus_id,pid,used_memory",
+                        "--format=csv,noheader,nounits"], timeout=10)
+    if not out:
         return []
     pci_to_idx = {nvml.pci(i): i for i in range(nvml.count())}
     procs = []
@@ -54,7 +93,7 @@ def gpu_processes(nvml):
         except ValueError:
             mib = None
         procs.append({"gpu": pci_to_idx.get(nv.normalize_pci(parts[0]), -1),
-                      "name": os.path.basename(parts[1].split(" ")[0]), "used_mib": mib})
+                      "name": _proc_name(parts[1]) if parts[1].isdigit() else "?", "used_mib": mib})
     return procs
 
 
