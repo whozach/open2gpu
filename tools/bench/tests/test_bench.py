@@ -304,6 +304,20 @@ class GuardHook(unittest.TestCase):
         os.environ.pop("O2G_GPU_STOP_FILE")
         self.assertEqual(guard.stop_file("/x/testing/tools/g.sh"), "/x/testing/GPU_STOP")
 
+    def test_proc_list_off_by_default(self):
+        from o2gbench import cli
+        cli.gpu_processes = self._saved[1]           # the real one: must not start nvidia-smi
+        calls = []
+        real = cli._run_bounded
+        cli._run_bounded = lambda *a, **k: calls.append(a) or ""
+        try:
+            os.environ.pop("O2G_PROC_LIST", None)
+            rundir, s = self.run_cli(["--no-guard"])
+        finally:
+            cli._run_bounded = real
+        self.assertEqual(calls, [])
+        self.assertTrue(any("process list: off" in n for n in s["notes"]))
+
     def test_no_guard_refuses(self):
         from o2gbench import guard
         with self.assertRaises(guard.GuardError):

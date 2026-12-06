@@ -274,6 +274,23 @@ class TestRunner(Base):
             time.sleep(0.05)
         self.assertFalse([q for q, s in below if launcher._proc_start(q) == s])
 
+    def test_prefix_sweep_uses_session_not_environ(self):
+        from o2gapp import launcher, paths
+        pfx = str(paths.prefixes_dir() / "p")
+        exe = self.root / "winedevice.exe"
+        exe.write_text("#!/bin/sh\nsleep 30\n")
+        exe.chmod(0o755)
+        lead = subprocess.Popen(["sh", "-c", f"{exe} & wait"], start_new_session=True)
+        try:
+            time.sleep(0.3)
+            got = launcher.prefix_procs(pfx, launcher._proc_start(lead.pid), lead.pid)
+            self.assertEqual(len(got), 1)                  # the .exe child in the run's session
+            self.assertEqual(launcher.prefix_procs(pfx, 0, os.getsid(0)), [])   # other session: none
+            self.assertEqual(launcher.prefix_procs("/elsewhere/p", 0, lead.pid), [])
+        finally:
+            os.killpg(lead.pid, 9)
+            lead.wait()
+
     def test_list_runs_marks_dead_runs_ended(self):
         from o2gapp import launcher, paths
         d = paths.runs_dir() / "20260101-000000-old"

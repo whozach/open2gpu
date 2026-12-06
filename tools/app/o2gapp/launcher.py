@@ -250,35 +250,27 @@ def descendants(pid):
     return out
 
 
-def prefix_procs(prefix, since_ticks):
-    """Processes running in an app-made Wine prefix that started after the run did (wine services
-    such as winedevice.exe outlive their parent). Only for prefixes inside the app's own folder."""
-    if not prefix or paths.prefixes_dir() not in Path(prefix).parents:
+def prefix_procs(prefix, since_ticks, sid):
+    """Wine processes of a run that left its process group (wine services such as winedevice.exe
+    outlive their parent): same session as the run (each run starts its own session, sid = run pid),
+    Wine-named, started after the run. Only for prefixes inside the app's own folder.
+    Reads /proc/<pid>/stat only: reading another process's environ or cmdline can block forever
+    when that process is stuck in the GPU driver."""
+    if not prefix or not sid or paths.prefixes_dir() not in Path(prefix).parents:
         return []
-    want = f"WINEPREFIX={prefix}".encode()
     out = []
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
-        # Filter on /proc/<pid>/stat first. Reading another process's environ can block forever
-        # when that process is stuck in the driver, so only Wine-looking processes started after
-        # the run, and not in uninterruptible sleep, are read at all.
         try:
             with open(f"/proc/{d}/stat") as f:
                 raw = f.read()
             comm = raw[raw.index("(") + 1:raw.rindex(")")]
             rest = raw.rsplit(")", 1)[1].split()
-            state, st = rest[0], int(rest[19])
+            session, st = int(rest[3]), int(rest[19])
         except (OSError, ValueError, IndexError):
             continue
-        if st < since_ticks or state == "D" or not (comm.endswith(".exe") or comm.startswith("wine")):
-            continue
-        try:
-            with open(f"/proc/{d}/environ", "rb") as f:
-                env = f.read().split(b"\0")
-        except OSError:
-            continue
-        if want in env:
+        if session == sid and st >= since_ticks and (comm.endswith(".exe") or comm.startswith("wine")):
             out.append((int(d), st))
     return out
 
@@ -434,7 +426,7 @@ class Runner:
     def _wait(self, proc, rec):
         rc = proc.wait()
         # wine services of an app-made prefix can outlive the run; end them too
-        _signal_exact(prefix_procs(rec.get("prefix"), rec.get("pid_start") or 0), signal.SIGTERM)
+        _signal_exact(prefix_procs(rec.get("prefix"), rec.get("pid_start") or 0, rec.get("pid")), signal.SIGTERM)
         logged = exit_from_log(Path(rec["dir"]) / "log.txt")
         rec["exit_code"] = logged if logged is not None else rc
         rec["outer_exit"] = rc
@@ -461,7 +453,7 @@ class Runner:
         def _do():
             start = rec.get("pid_start") or 0
             ours = ([(pid, start)] if _proc_start(pid) == start else []) + descendants(pid) \
-                + prefix_procs(rec.get("prefix"), start)
+                + prefix_procs(rec.get("prefix"), start, pid)
             try:
                 os.killpg(pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -478,7 +470,7 @@ class Runner:
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             # whatever ignored SIGTERM (gamescope's reaper does), plus late wine services
-            left = [(p, s) for p, s in ours if _proc_start(p) == s] + prefix_procs(pfx, start)
+            left = [(p, s) for p, s in ours if _proc_start(p) == s] + prefix_procs(pfx, start, pid)
             if rec.get("guard"):
                 # run.sh traps SIGTERM and still runs the guard's post check; let it finish
                 # (the guard call has its own timeout). Its program children are still killed.

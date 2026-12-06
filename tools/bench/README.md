@@ -122,7 +122,8 @@ Frame fields are computed from the intervals between consecutive frames, after `
 | `run`, `env`, `notes` | exit code, wall time, frame source, sampler CPU %, processes holding VRAM (names only), warnings such as a GPU already busy before launch |
 
 The command line is stored with the home folder replaced by `~`. `env.gpu_processes` lists process names of
-other GPU users: check it before publishing a result file.
+other GPU users (only with `O2G_PROC_LIST=1`; off by default, because listing GPU processes can block
+forever while a process is stuck in the driver): check it before publishing a result file.
 
 ## 1 GPU vs 2 GPUs with afrtest: `run-afr-compare.sh`
 ```bash
@@ -153,7 +154,8 @@ spread across repeats on this PC. It warns when resolution, scene or driver diff
   shows it); GPU1 sits in a Gen4 x4 slot. The same load ran at about 190 FPS on GPU0 and 307 FPS on GPU1 in the
   baseline harness.
 - **Other GPU users show up in the samples.** A llama.cpp-server or a teammate's test on the same GPU raises `util`
-  and `mem_used`; the summary notes llama.cpp-server when it holds VRAM, and `env.gpu_processes` lists the others.
+  and `mem_used`; the summary notes llama.cpp-server when it holds VRAM, and `env.gpu_processes` lists the others
+  (with `O2G_PROC_LIST=1`).
 - **PCIe MB/s counts bus bytes, not payload.** The runner uses NVML's cumulative PCIe byte counters (rate over the
   whole 100 ms between samples; `run.pcie_source` = `counter`), falling back to NVML's 20 ms window reading
   (`window`) on drivers without them. With a known 16 MiB copy each way per frame on GPU1 (2725 MiB/s expected)

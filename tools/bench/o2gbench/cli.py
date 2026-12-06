@@ -73,10 +73,16 @@ def _run_bounded(argv, timeout=10):
     return box.get("out")
 
 
+def proc_list_enabled():
+    """The process list is OFF unless O2G_PROC_LIST=1: listing GPU processes can block forever while a
+    process is stuck in the driver (a timeout alone does not help: such a child cannot be killed)."""
+    return os.environ.get("O2G_PROC_LIST", "") == "1"
+
+
 def gpu_processes(nvml):
-    """Compute processes holding VRAM (names only, no paths). nvidia-smi gives pids and memory only;
-    names come from /proc/<pid>/stat. Empty when nvidia-smi is missing or does not answer in 10 s."""
-    if not shutil.which("nvidia-smi"):
+    """Compute processes holding VRAM (names only, no paths), only with O2G_PROC_LIST=1. nvidia-smi
+    gives pids and memory; names come from /proc/<pid>/stat. Empty when off, missing or no answer."""
+    if not proc_list_enabled() or not shutil.which("nvidia-smi"):
         return []
     out = _run_bounded(["nvidia-smi", "--query-compute-apps=gpu_bus_id,pid,used_memory",
                         "--format=csv,noheader,nounits"], timeout=10)
@@ -196,6 +202,8 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
     s["run"]["guard_post_rc"] = gmeta.get("post_rc")
     notes.append(f"guard rc={gmeta.get('post_rc')}" if gmeta.get("path") else "guard: none (--no-guard)")
     s["env"] = {"gpu_processes": meta.get("gpu_processes") or []}
+    if meta.get("gpu_processes", []) is None:
+        notes.append("gpu process list: off (O2G_PROC_LIST=1 turns it on)")
     for p in s["env"]["gpu_processes"]:
         if "llama" in (p.get("name") or "").lower():
             notes.append(f"{p['name']} holds {p['used_mib']:.0f} MiB on GPU{p['gpu']} (its load, if any, is in the samples)")
@@ -257,7 +265,7 @@ def cmd_run(a, quiet=False):
         for k, d in gpu_info.items():
             if d["free_mib"] < a.min_free_mib:
                 notes.append(f"GPU{k} had only {d['free_mib']} MiB free VRAM before the run (< {a.min_free_mib})")
-    procs = gpu_processes(nvml)
+    procs = gpu_processes(nvml) if proc_list_enabled() else None
     sampler = nv.Sampler(nvml, hz=a.hz)
     sampler.start()
     t_idle = time.monotonic_ns()
@@ -383,6 +391,8 @@ def cmd_gpus(a):
         gm, wm = nvml.link_max(i)
         print(f"GPU{i}  {nvml.name(i)}  pci {nvml.pci(i)}  free {m.get('free_mib', 0):.0f}/{m.get('total_mib', 0):.0f} MiB"
               f"  util {r['util_pct']}%  link Gen{r['pcie_gen']} x{r['pcie_width']} (max Gen{gm} x{wm})")
+    if not proc_list_enabled():
+        print("  (GPU process list off; O2G_PROC_LIST=1 turns it on)")
     for p in gpu_processes(nvml):
         print(f"  process on GPU{p['gpu']}: {p['name']} {p['used_mib']} MiB")
 
