@@ -66,7 +66,7 @@ Result simulate(const Scenario& sc, const PacerCase& pc, int frames, uint32_t se
     std::mt19937 rng{seed};
     ShowPacerOptions o;
     o.gpuCount = 2;
-    o.tickPeriodNs = int64_t(1e9 / pc.hz);
+    o.tickPeriodNs = pc.hz > 0.0 ? int64_t(1e9 / pc.hz) : 0;  // ema/off cases have no tick rate (hz 0)
     o.tickPhaseFixed = true;
     o.tickPhaseNs = 0;
     auto pacer = makeShowPacer(pc.mode, o);

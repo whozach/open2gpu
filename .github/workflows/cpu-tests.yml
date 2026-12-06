@@ -1,0 +1,49 @@
+# Open2GPU: CPU-only build and tests (no GPU, no Vulkan driver needed).
+# Builds core + afrtest with gcc and clang, runs ctest (unit, edge, soak,
+# pacer firewall, command-line, fuzz, report and docs tests), and the same
+# under AddressSanitizer + UndefinedBehaviorSanitizer and ThreadSanitizer.
+# Same steps as tools/ci/cpu-matrix.sh, one variant per job.
+# SPDX-License-Identifier: MIT
+name: cpu-tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [gcc, clang, gcc-asan, clang-asan, gcc-tsan, clang-tsan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ clang libvulkan-dev glslc python3
+      - name: Build and test (${{ matrix.variant }})
+        env:
+          JOBS: 4
+        run: tools/ci/cpu-matrix.sh ${{ matrix.variant }}
+      - name: Keep logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.variant }}
+          path: |
+            build/matrix/${{ matrix.variant }}/*.log
+            build/matrix/${{ matrix.variant }}/warnings.txt
+            build/matrix/${{ matrix.variant }}/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

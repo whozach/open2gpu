@@ -28,6 +28,7 @@
 #include "afr/show_pacer.h"
 #include "afr/split.h"
 #include "metrics/frame_log.h"
+#include "mem_probe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -43,16 +44,7 @@ using namespace o2g::core;
 
 namespace {
 
-long rssKib() {
-    FILE* f = std::fopen("/proc/self/status", "r");
-    if (!f) return -1;
-    char line[256];
-    long kib = -1;
-    while (std::fgets(line, sizeof line, f))
-        if (std::sscanf(line, "VmRSS: %ld kB", &kib) == 1) break;
-    std::fclose(f);
-    return kib;
-}
+long rssKib() { return o2g::test::memKib(); }  // RSS, or live heap in sanitizer builds
 
 struct Minute {
     uint64_t shown = 0;
@@ -179,7 +171,7 @@ int soak(const Scenario& sc, PacerMode mode, int minutes) {
         mins[size_t(curMin)].rss = rssKib();
     }
 
-    std::printf("\n### %s, pacer %s, %d min, %llu frames\n\n| minute | shown | fps | latency p50 ms | display share | RSS KiB |\n|---|---|---|---|---|---|\n",
+    std::printf("\n### %s, pacer %s, %d min, %llu frames\n\n| minute | shown | fps | latency p50 ms | display share | memory KiB |\n|---|---|---|---|---|---|\n",
                 sc.name, pacerName(mode), minutes, (unsigned long long)f);
     for (int m = 0; m < minutes; ++m)
         std::printf("| %d | %llu | %.2f | %.2f | %.3f | %ld |\n", m + 1, (unsigned long long)mins[size_t(m)].shown,
@@ -193,7 +185,7 @@ int soak(const Scenario& sc, PacerMode mode, int minutes) {
     };
     char buf[256];
     const long rssGrow = mins[size_t(minutes - 1)].rss - mins[0].rss;
-    std::snprintf(buf, sizeof buf, "RSS +%ld KiB from minute 1 to %d", rssGrow, minutes);
+    std::snprintf(buf, sizeof buf, "%s +%ld KiB from minute 1 to %d", o2g::test::memProbeName(), rssGrow, minutes);
     rule("memory", mins[0].rss > 0 && rssGrow < 1024, buf);
     std::snprintf(buf, sizeof buf, "%llu frames, %llu shown out of order, log has %zu", (unsigned long long)f,
                   (unsigned long long)outOfOrder, log.added());

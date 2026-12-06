@@ -30,6 +30,24 @@ By hand: `build/afrtest/core/o2g_soak --minutes 600` (10 simulated hours,
 ~11 s), `build/afrtest/core/o2g_tick_study` (pacing study tables,
 `docs/tick-pacing.md`).
 
+## Compilers and sanitizers
+
+`tools/ci/cpu-matrix.sh [variant ...]` builds core + afrtest into
+`build/matrix/<variant>` and runs ctest for each of: `gcc`, `clang` (Release,
+`-Wall -Wextra`), `gcc-asan`, `clang-asan` (AddressSanitizer +
+UndefinedBehaviorSanitizer, leaks checked, any report fails the test),
+`gcc-tsan`, `clang-tsan` (ThreadSanitizer, run with address randomization off
+for the process). The sanitizer variants also run `o2g_tick_study` and a
+120-minute `o2g_soak`. `.github/workflows/cpu-tests.yml` runs the same script,
+one variant per job.
+
+Under a sanitizer the memory rules (soak, frame log) measure the live heap
+from the sanitizer's allocator instead of RSS, because RSS there includes the
+sanitizer's own growing memory (`core/tests/mem_probe.h`).
+
+ThreadSanitizer sees little here: the threaded parts (afrtest's submit thread,
+`KeepAlive`) need a Vulkan device and do not run in these tests.
+
 ## 1. Behaviour (`o2g_core_tests`)
 
 | Module | Test | Covered |

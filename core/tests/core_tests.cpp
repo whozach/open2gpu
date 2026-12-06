@@ -8,6 +8,7 @@
 #include "afr/split.h"
 #include "metrics/dist.h"
 #include "metrics/frame_log.h"
+#include "mem_probe.h"
 #include "vk/instance.h"
 
 #include <algorithm>
@@ -729,17 +730,8 @@ static void testTickVariantsFirewall() {
                 "GPU labelings and 3 different per-GPU time sets fed to the split (%zu frames each)\n", ready.size());
 }
 
-// Resident memory (VmRSS, KiB) of this process.
-static long rssKib() {
-    FILE* f = std::fopen("/proc/self/status", "r");
-    if (!f) return -1;
-    char line[256];
-    long kib = -1;
-    while (std::fgets(line, sizeof line, f))
-        if (std::sscanf(line, "VmRSS: %ld kB", &kib) == 1) break;
-    std::fclose(f);
-    return kib;
-}
+// Memory of this process in KiB (mem_probe.h: RSS, or live heap under a sanitizer).
+static long rssKib() { return o2g::test::memKib(); }  // RSS, or live heap in sanitizer builds
 
 // Flat memory: a long run streamed through FrameLog (both CSVs, every detail
 // field set) must not grow resident memory with the frame count. Files go to
@@ -774,8 +766,8 @@ static void testFrameLogMemory() {
     const long rssEnd = rssKib();
     log.close();
     const FrameStats st = log.stats();
-    std::printf("framelog memory: %llu frames, RSS %ld KiB after %llu, %ld KiB at end (+%ld KiB)\n",
-                (unsigned long long)total, rssWarm, (unsigned long long)warm, rssEnd, rssEnd - rssWarm);
+    std::printf("framelog memory: %llu frames, %s %ld KiB after %llu, %ld KiB at end (+%ld KiB)\n",
+                (unsigned long long)total, o2g::test::memProbeName(), rssWarm, (unsigned long long)warm, rssEnd, rssEnd - rssWarm);
     CHECK(rssWarm > 0 && rssEnd > 0);
     // A FrameRecord is ~150 bytes: keeping 2.8 M more of them would add ~400 MiB.
     // Allow 1 MiB for histogram pages first touched by rare long intervals.
