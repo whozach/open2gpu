@@ -1,0 +1,15 @@
+#version 450
+// Pure ALU load generator ("heavy render/compute load").
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) buffer Out { vec4 v[]; } o;
+layout(push_constant) uniform PC { uint iters; } pc;
+void main() {
+    vec4 a = vec4(float(gl_GlobalInvocationID.x) * 1e-6);
+    vec4 b = vec4(1.0001, 0.9999, 1.0002, 0.9998);
+    vec4 c = vec4(0.5, 0.25, 0.125, 0.0625);
+    for (uint i = 0u; i < pc.iters; i++) {
+        a = fma(a, b, c);
+        a = fma(a, c, -b);
+    }
+    o.v[gl_GlobalInvocationID.x & 65535u] = a;
+}
