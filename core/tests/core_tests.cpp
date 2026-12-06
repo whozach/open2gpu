@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <string>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 using namespace o2g::core;
@@ -419,6 +420,18 @@ static void testPacerChoice() {
                     pacerName(p->mode()), (unsigned long long)(FramePacer::instancesCreated() - made),
                     (unsigned long long)(FramePacer::scheduleCalls() - calls), st.intervalCv, st.runts, st.avgFps);
     }
+    // Default with a clock grid (phase 0): every frame on a whole multiple of the period.
+    {
+        ShowPacerOptions oc = o;
+        oc.tickPhaseFixed = true;
+        oc.tickPhaseNs = 0;
+        auto p = makeShowPacer(kDefaultPacer, oc);
+        const auto s = run(*p);
+        bool onClock = true;
+        for (int64_t t : s) onClock &= t % tick165 == 0;
+        CHECK(onClock);
+        std::printf("pacer default on a clock grid: %zu of %zu frames on k * %.3f ms\n", s.size(), s.size(), tick165 / 1e6);
+    }
     // (b) ema selects FramePacer, and gives the same times as using FramePacer directly.
     {
         const uint64_t made = FramePacer::instancesCreated(), calls = FramePacer::scheduleCalls();
@@ -460,6 +473,29 @@ static void testPacerChoice() {
         CHECK(t.schedule(6) == 15);    // ready after tick 1: tick 2
         CHECK(t.schedule(40) == 45);   // a gap: first tick at or after ready
         CHECK(t.schedule(45) == 55);   // that tick is taken: the next one
+        // Grid fixed by a clock (phase 0): ticks at k * 10 for every k, nothing taken from frames.
+        TickPacer c(10, 0);
+        CHECK(c.schedule(3) == 10);     // first frame waits for the next clock tick
+        CHECK(c.schedule(3) == 20);     // one frame per tick
+        CHECK(c.schedule(30) == 30);    // ready exactly on a tick: that tick
+        CHECK(c.schedule(31) == 40);
+        TickPacer n(10, 0);
+        CHECK(n.schedule(-15) == -10);  // before the clock's zero: still on the grid
+        CHECK(n.schedule(-15) == 0);
+        TickPacer ph(10, 7);
+        CHECK(ph.schedule(0) == 7 && ph.schedule(7) == 17 && ph.schedule(100) == 107);
+        double hz = 0;
+        CHECK(parsePacerHz("165", hz) && hz == 165.0 && parsePacerHz("59.94", hz) && std::fabs(hz - 59.94) < 1e-9);
+        CHECK(parsePacerHz("1", hz) && parsePacerHz("1000", hz));
+        for (const char* bad : {"", "0", "0.5", "1001", "abc", "60Hz", "-60", " 60"}) CHECK(!parsePacerHz(bad, hz));
+        unsetenv("O2G_PACER_HZ");
+        hz = 42;
+        CHECK(pacerHzFromEnv(hz) && hz == 42);  // unset: no setting, value untouched
+        setenv("O2G_PACER_HZ", "144", 1);
+        CHECK(pacerHzFromEnv(hz) && hz == 144);
+        setenv("O2G_PACER_HZ", "fast", 1);
+        CHECK(!pacerHzFromEnv(hz));
+        unsetenv("O2G_PACER_HZ");
         bool threw = false;
         try {
             TickPacer z(0);
@@ -468,6 +504,50 @@ static void testPacerChoice() {
         }
         CHECK(threw);
     }
+}
+
+// Firewall: per-GPU frame times (SplitController) never feed a release time.
+// TickPacer's only inputs are its period, its phase and each frame's ready time;
+// the tick and off pacers give the same release times whatever GPU rendered a
+// frame and whatever the split measured.
+static_assert(std::is_same_v<decltype(&TickPacer::schedule), int64_t (TickPacer::*)(int64_t)>,
+              "TickPacer::schedule must take only the ready time");
+static_assert(!std::is_constructible_v<TickPacer, const SplitController&>, "TickPacer must not take a SplitController");
+static_assert(!std::is_constructible_v<TickPacer, int64_t, int64_t, const SplitController&>, "no split input");
+static void testPacerFirewall() {
+    std::mt19937 rng{99u};
+    std::uniform_real_distribution<double> ms(4.0, 30.0);
+    std::vector<int64_t> ready;
+    int64_t t = 1'000'000'000;
+    for (int f = 0; f < 2000; ++f) ready.push_back(t += int64_t(ms(rng) * 1e6));
+    for (PacerMode m : {PacerMode::Tick, PacerMode::Off}) {
+        for (bool clockGrid : {false, true}) {
+            ShowPacerOptions o;
+            o.gpuCount = 2;
+            o.tickPeriodNs = 6'060'606;
+            o.tickPhaseFixed = clockGrid;
+            std::vector<std::vector<int64_t>> outs;
+            // Three runs: GPU labels alternate / all GPU0 / random, and the split
+            // controller sees very different per-GPU times in each run.
+            for (int variant = 0; variant < 3; ++variant) {
+                SplitController::Options so;
+                so.adaptive = true;
+                so.gpuCount = 2;
+                SplitController split(so);
+                auto p = makeShowPacer(m, o);
+                std::vector<int64_t> out;
+                for (size_t i = 0; i < ready.size(); ++i) {
+                    const uint32_t gpu = variant == 0 ? uint32_t(i % 2) : variant == 1 ? 0u : uint32_t(rng() % 2);
+                    split.observe(gpu, variant == 2 ? int64_t(ms(rng) * 1e7) : int64_t((variant + 1) * 3'000'000));
+                    out.push_back(p->schedule(gpu, ready[i]));
+                }
+                outs.push_back(out);
+            }
+            CHECK(outs[0] == outs[1] && outs[1] == outs[2]);
+        }
+    }
+    std::printf("pacer firewall: tick (first-frame and clock grid) and off: release times identical under 3 GPU "
+                "labelings and 3 different per-GPU time sets fed to the split (%zu frames each)\n", ready.size());
 }
 
 // Resident memory (VmRSS, KiB) of this process.
@@ -534,6 +614,7 @@ int main() {
     testDist();
     testFrameLogMemory();
     testPacerChoice();
+    testPacerFirewall();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

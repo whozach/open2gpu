@@ -98,9 +98,18 @@ One setting chooses the pacer everywhere: `pacer` = `tick` | `ema` | `off`
 
 | `pacer` | Default | How a finished frame's show time is chosen |
 |---|---|---|
-| `tick` | **yes** | The first tick of a fixed grid at or after the frame is ready, one frame per tick, in order. The grid period is the display's refresh period (`afrtest --tick-hz`, default 165; headless it is a virtual clock, not the real display). On a real swapchain this is what FIFO present does. |
+| `tick` | **yes** | The first tick of a fixed grid at or after the frame is ready, one frame per tick, in order. The grid period is the display's refresh period (setting `O2G_PACER_HZ`, 1..1000, the same name as in the DXVK fork; `afrtest --tick-hz` overrides it; afrtest's default is 165). The grid's phase comes from a clock: headless, ticks at whole multiples of the period on `CLOCK_MONOTONIC` (a virtual display clock, not the real display); `--tick-phase first` puts tick 0 at the first frame instead. On a real swapchain this is what FIFO present does. |
 | `ema` | no, only when named | `FramePacer`, below: holds early frames to an even spacing derived from recent per-GPU frame times. |
 | `off` | no | Shown when ready (`afrtest` uses this for one-GPU runs unless told otherwise). |
+
+**Inputs rule:** a number that times a release (tick period, tick phase,
+hold, ring depth, start throttle, frame-rate cap) comes from the display or
+from a user setting. The split controller's per-GPU frame times set the work
+split only and never reach a pacer. Checked by `testPacerFirewall` in
+`core/tests` (release times are identical whatever GPU rendered each frame and
+whatever per-GPU times the split saw) and by `core/tests/pacer_firewall.sh`
+(the tick and pacer-choice sources read no split or per-GPU value; afrtest's
+show time comes only from the pacer and `--max-fps`). Both run under `ctest`.
 
 The default path never creates a `FramePacer`: `core/tests` checks it with
 the class's instance and call counters, and `afrtest` writes

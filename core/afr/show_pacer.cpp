@@ -1,6 +1,7 @@
 // Open2GPU core: choice of frame pacer. SPDX-License-Identifier: MIT
 #include "afr/show_pacer.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -34,11 +35,27 @@ bool pacerFromEnv(PacerMode& out) {
     return parsePacer(v, out);
 }
 
+bool parsePacerHz(const std::string& s, double& hz) {
+    if (s.empty() || !(std::isdigit(static_cast<unsigned char>(s[0])) || s[0] == '.')) return false;
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    if (!end || *end != '\0' || !(v >= 1.0 && v <= 1000.0)) return false;
+    hz = v;
+    return true;
+}
+
+bool pacerHzFromEnv(double& hz) {
+    const char* v = std::getenv("O2G_PACER_HZ");
+    if (!v || !*v) return true;
+    return parsePacerHz(v, hz);
+}
+
 namespace {
 
 class TickShowPacer final : public ShowPacer {
 public:
     explicit TickShowPacer(int64_t periodNs) : tick_(periodNs) {}
+    TickShowPacer(int64_t periodNs, int64_t phaseNs) : tick_(periodNs, phaseNs) {}
     int64_t schedule(uint32_t, int64_t readyNs) override { return tick_.schedule(readyNs); }
     PacerMode mode() const override { return PacerMode::Tick; }
 
@@ -68,6 +85,7 @@ std::unique_ptr<ShowPacer> makeShowPacer(PacerMode mode, const ShowPacerOptions&
     switch (mode) {
         case PacerMode::Tick:
             if (opts.tickPeriodNs <= 0) throw std::invalid_argument("pacer tick needs the display refresh period");
+            if (opts.tickPhaseFixed) return std::make_unique<TickShowPacer>(opts.tickPeriodNs, opts.tickPhaseNs);
             return std::make_unique<TickShowPacer>(opts.tickPeriodNs);
         case PacerMode::Ema: {
             FramePacer::Options o = opts.ema;

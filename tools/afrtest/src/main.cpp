@@ -60,7 +60,8 @@ struct Args {
     std::string transport = "link";         // link | cpu
     std::string linkSync = "syncfd";        // syncfd | cpu
     std::string pacer;                      // tick | ema | off; "" = O2G_PACER, else tick (2 GPUs) / off (1)
-    double tickHz = 165.0;                  // pacer tick: display refresh rate (a virtual clock headless)
+    double tickHz = -1.0;                   // pacer tick: display refresh rate; < 0 = O2G_PACER_HZ, else 165
+    bool tickPhaseFirst = false;            // pacer tick: grid from the first frame instead of the clock
     bool printConfig = false;               // print the resolved settings and exit (no GPU use)
     uint32_t width = 2560, height = 1440;
     uint32_t steps = 0;                     // 0 = calibrate to targetMs (single GPU only)
@@ -97,8 +98,10 @@ void usage() {
         "                         tick = show on the display refresh grid, one frame per tick;\n"
         "                         ema = hold early frames to an even spacing from recent per-GPU frame times;\n"
         "                         off = show every frame when ready\n"
-        "  --tick-hz X            pacer tick: display refresh rate in Hz (default 165; headless this is a\n"
-        "                         virtual clock, not the real display)\n"
+        "  --tick-hz X            pacer tick: display refresh rate in Hz, 1..1000 (default: $O2G_PACER_HZ,\n"
+        "                         else 165). Headless the grid is a virtual display clock: ticks at\n"
+        "                         whole multiples of the period on CLOCK_MONOTONIC, not the real display\n"
+        "  --tick-phase clock|first  pacer tick: grid on the clock (default) or from the first frame\n"
         "  --print-config         print the resolved pacer settings and exit (touches no GPU)\n"
         "  --size WxH             render size (default 2560x1440)\n"
         "  --steps N              cost knob: raymarch steps per pixel\n"
@@ -155,8 +158,18 @@ bool parseArgs(int argc, char** argv, Args& a) {
                 std::fprintf(stderr, "invalid --pacer value '%s' (tick | ema | off)\n", a.pacer.c_str());
                 return false;
             }
-        } else if (k == "--tick-hz") a.tickHz = std::strtod(val(), nullptr);
+        } else if (k == "--tick-hz") {
+            if (!parsePacerHz(val(), a.tickHz)) {
+                std::fprintf(stderr, "invalid --tick-hz value (1..1000)\n");
+                return false;
+            }
+        }
         else if (k == "--print-config") a.printConfig = true;
+        else if (k == "--tick-phase") {
+            const std::string v = val();
+            if (v != "clock" && v != "first") return false;
+            a.tickPhaseFirst = v == "first";
+        }
         else if (k == "--size") {
             if (std::sscanf(val(), "%ux%u", &a.width, &a.height) != 2) return false;
         } else if (k == "--steps") a.steps = uint32_t(std::strtoul(val(), nullptr, 10));
@@ -183,7 +196,15 @@ bool parseArgs(int argc, char** argv, Args& a) {
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
     if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000 || a.snap > 12 || a.rampS < 0.0 || a.rampS > 10.0) return false;
     if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
-    if (!(a.tickHz >= 10.0 && a.tickHz <= 1000.0)) return false;
+    if (a.tickHz < 0.0) {  // no --tick-hz: O2G_PACER_HZ, else 165
+        double hz = 165.0;
+        if (!pacerHzFromEnv(hz)) {
+            std::fprintf(stderr, "invalid O2G_PACER_HZ value '%s' (1..1000)\n", std::getenv("O2G_PACER_HZ"));
+            return false;
+        }
+        a.tickHz = hz;
+    }
+    if (!(a.tickHz >= 1.0 && a.tickHz <= 1000.0)) return false;
     if (a.pacer.empty()) {  // no --pacer: O2G_PACER, else the default for the GPU count
         const char* env = std::getenv("O2G_PACER");
         if (env && *env) {
@@ -382,7 +403,8 @@ int main(int argc, char** argv) {
     else
         std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
     if (a.printConfig) {
-        std::printf("pacer %s tick_hz %.3f gpus %zu\n", pacerName(pacerMode), a.tickHz, a.gpus.size());
+        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu\n", pacerName(pacerMode), a.tickHz,
+                    a.tickPhaseFirst ? "first" : "clock", a.gpus.size());
         return 0;
     }
     try {
@@ -469,6 +491,8 @@ int main(int argc, char** argv) {
         ShowPacerOptions popts;
         popts.gpuCount = uint32_t(gpus.size());
         popts.tickPeriodNs = int64_t(1e9 / a.tickHz);
+        popts.tickPhaseFixed = !a.tickPhaseFirst;  // virtual display clock: ticks at k * period
+        popts.tickPhaseNs = 0;
         const std::unique_ptr<ShowPacer> pacer = makeShowPacer(pacerMode, popts);
         std::unique_ptr<Readback> readback;
         if (a.hashEvery > 0 || a.dumpFrame >= 0) readback = std::make_unique<Readback>(disp, a.width, a.height);
@@ -738,6 +762,7 @@ int main(int argc, char** argv) {
             {"submit_thread", a.submitThread ? "true" : "false"}, {"ramp_s", std::to_string(a.rampS)},
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerName(pacerMode)},
             {"tick_hz", pacerMode == PacerMode::Tick ? std::to_string(a.tickHz) : "null"},
+            {"tick_phase", pacerMode == PacerMode::Tick ? (a.tickPhaseFirst ? "first" : "clock") : "null"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};

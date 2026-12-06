@@ -27,10 +27,16 @@ const char* pacerName(PacerMode m);
 bool parsePacer(const std::string& s, PacerMode& out);
 // O2G_PACER: unset or empty -> kDefaultPacer; an invalid value -> false.
 bool pacerFromEnv(PacerMode& out);
+// Tick rate in Hz, 1..1000 (same range as the DXVK fork's O2G_PACER_HZ); false otherwise.
+bool parsePacerHz(const std::string& s, double& hz);
+// O2G_PACER_HZ: unset or empty -> true with hz untouched (no setting); invalid -> false.
+bool pacerHzFromEnv(double& hz);
 
 struct ShowPacerOptions {
     uint32_t gpuCount = 2;
     int64_t tickPeriodNs = 0;     // tick: the display's refresh period (required, > 0)
+    bool tickPhaseFixed = false;  // tick: grid at tickPhaseNs + k * period (a display clock), else from the first frame
+    int64_t tickPhaseNs = 0;
     FramePacer::Options ema;      // ema only (gpuCount is taken from above)
 };
 
