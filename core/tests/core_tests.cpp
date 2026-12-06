@@ -1,12 +1,18 @@
 // Open2GPU core unit tests (no GPU needed). SPDX-License-Identifier: MIT
 #include "afr/pacer.h"
+#include "afr/show_pacer.h"
+#include "afr/tick_pacer.h"
 #include "afr/router.h"
+#include "afr/split.h"
+#include "metrics/dist.h"
 #include "metrics/frame_log.h"
 #include "vk/instance.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <random>
 #include <vector>
 
@@ -137,11 +143,397 @@ static void testPacer() {
     CHECK(off.schedule(0, 100) == 100 && off.schedule(1, 103) == 103);
 }
 
+
+// Automatic split: routing pattern, convergence after a load change, no
+// back-and-forth on noisy measurements.
+static void testSplit() {
+    // Fixed shares 0.4/0.6 route exactly like FrameRouter {2, 3}.
+    {
+        SplitController::Options o;
+        o.adaptive = false;
+        o.initialShares = {2, 3};
+        SplitController sc(o);
+        FrameRouter fr(std::vector<uint32_t>{2, 3});
+        bool same = true;
+        for (uint64_t f = 0; f < 100; ++f) {
+            same &= sc.peek() == fr.deviceFor(f);
+            sc.commit();
+        }
+        CHECK(same);
+    }
+    // Shares near 0.3 give 3 of every 10 frames to GPU0, never two in a row.
+    {
+        SplitController::Options o;
+        o.adaptive = false;
+        o.initialShares = {0.3, 0.7};
+        SplitController sc(o);
+        int n0 = 0, prev = -1;
+        bool twoInRow = false;
+        for (int f = 0; f < 1000; ++f) {
+            const int d = int(sc.peek());
+            sc.commit();
+            n0 += d == 0;
+            twoInRow |= d == 0 && prev == 0;
+            prev = d;
+        }
+        CHECK(n0 == 300 && !twoInRow);
+    }
+    // Simulated: GPU1 12 ms/frame, GPU0 15 ms (desktop), then GPU0 24 ms
+    // (extra load), then back. +-8% noise on every sample.
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> noise(0.92, 1.08);
+    SplitController sc({});
+    auto runPhase = [&](double c0ms, int frames, int& flips) {
+        int lastDir = 0;
+        uint64_t lastUpdates = sc.updates();
+        double lastShare = sc.shares()[0];
+        for (int f = 0; f < frames; ++f) {
+            const uint32_t g = sc.peek();
+            sc.commit();
+            sc.observe(g, int64_t((g == 0 ? c0ms : 12.0) * 1e6 * noise(rng)));
+            if (sc.updates() != lastUpdates) {
+                const int dir = sc.shares()[0] > lastShare ? 1 : -1;
+                if (lastDir && dir != lastDir) ++flips;
+                lastDir = dir;
+                lastShare = sc.shares()[0];
+                lastUpdates = sc.updates();
+            }
+        }
+    };
+    const double want15 = (0.85 / 15) / (0.85 / 15 + 1.0 / 12);  // 0.405
+    const double want24 = (0.85 / 24) / (0.85 / 24 + 1.0 / 12);  // 0.298
+    int flips = 0;
+    runPhase(15.0, 600, flips);
+    const double s1 = sc.shares()[0];
+    runPhase(24.0, 600, flips);
+    const double s2 = sc.shares()[0];
+    runPhase(15.0, 600, flips);
+    const double s3 = sc.shares()[0];
+    // Steady noise only: count how many times it moves at all.
+    const uint64_t before = sc.updates();
+    int flipsSteady = 0;
+    runPhase(15.0, 1200, flipsSteady);
+    const uint64_t steadyMoves = sc.updates() - before;
+    std::printf("split: share0 %.3f (want %.3f) -> %.3f (want %.3f) -> %.3f; flips %d; moves in 1200 steady frames %llu\n",
+                s1, want15, s2, want24, s3, flips, (unsigned long long)steadyMoves);
+    CHECK(std::fabs(s1 - want15) < 0.03);
+    CHECK(std::fabs(s2 - want24) < 0.03);
+    CHECK(std::fabs(s3 - want15) < 0.03);
+    CHECK(flips <= 2);
+    CHECK(steadyMoves <= 3);
+
+    // Snapped (short patterns): same load steps; the display share must land on
+    // 2/5 (= 2:3), go down to 1/4 under the extra load, come back to 2/5, and
+    // the frame order must then repeat every 5 frames.
+    {
+        SplitController::Options o;
+        o.snapPeriod = 5;
+        SplitController ss(o);
+        std::mt19937 r2(11);
+        auto phase = [&](double c0ms, int frames, std::vector<int>* order) {
+            for (int f = 0; f < frames; ++f) {
+                const uint32_t g = ss.peek();
+                ss.commit();
+                if (order) order->push_back(int(g));
+                ss.observe(g, int64_t((g == 0 ? c0ms : 12.0) * 1e6 * noise(r2)));
+            }
+        };
+        phase(15.0, 600, nullptr);
+        const double a1 = ss.shares()[0];
+        phase(24.0, 600, nullptr);
+        const double a2 = ss.shares()[0];
+        phase(15.0, 600, nullptr);
+        const double a3 = ss.shares()[0];
+        const uint64_t u0 = ss.updates();
+        std::vector<int> order;
+        phase(15.0, 1200, &order);
+        const uint64_t steady = ss.updates() - u0;
+        bool periodic = true;
+        for (size_t i = 5; i < order.size(); ++i) periodic &= order[i] == order[i - 5];
+        int n0 = 0;
+        for (int i = 0; i < 5; ++i) n0 += order[size_t(i)] == 0;
+        std::printf("split snapped: share0 %.3f -> %.3f -> %.3f; moves in 1200 steady frames %llu; period-5 %s, %d of 5 on GPU0\n",
+                    a1, a2, a3, (unsigned long long)steady, periodic ? "yes" : "no", n0);
+        CHECK(std::fabs(a1 - 0.4) < 1e-9);
+        CHECK(std::fabs(a2 - 0.25) < 1e-9);
+        CHECK(std::fabs(a3 - 0.4) < 1e-9);
+        CHECK(steady == 0 && periodic && n0 == 2);
+    }
+}
+
+// Fixed-size distribution: identical to sorting while exact, close after.
+static void testDist() {
+    std::mt19937_64 rng(7);
+    std::lognormal_distribution<double> ln(std::log(7.0), 0.3);
+    std::vector<double> v;
+    Dist small(1u << 30), big(1000);  // 'big' switches to the histogram after 1000 values
+    for (int i = 0; i < 200000; ++i) {
+        double x = ln(rng);
+        if (i % 997 == 0) x = 60.0 + double(i % 5);  // a few long hitches
+        if (i % 1999 == 0) x = -0.02;                // and negative values (clock skew)
+        v.push_back(x);
+        small.add(x);
+        big.add(x);
+    }
+    CHECK(small.exact() && !big.exact());
+    CHECK(big.values().empty());
+    std::vector<double> s = v;
+    std::sort(s.begin(), s.end());
+    const double tol = 1.6e-5 * 70.0;  // half a bin at the largest value, ms
+    for (double p : {0.0, 1.0, 50.0, 95.0, 99.0, 99.9, 100.0}) {
+        CHECK(small.pct(p) == small.pct(p));
+        CHECK(std::fabs(big.pct(p) - small.pct(p)) <= tol);
+    }
+    CHECK(big.min() == s.front() && big.max() == s.back());
+    for (double f : {0.01, 0.001}) CHECK(std::fabs(big.lowFps(f) - small.lowFps(f)) / small.lowFps(f) < 1e-5);
+    CHECK(std::fabs(big.mean() - small.mean()) < 1e-9);
+    CHECK(std::labs(long(big.countBelow(3.5)) - long(small.countBelow(3.5))) <= 2);
+    // Only values in the one bin around x (0.26 us wide at 10 ms, ~3 values here) can differ.
+    CHECK(std::labs(long(big.countAbove(10.0)) - long(small.countAbove(10.0))) <= 8);
+    std::printf("dist: countBelow(3.5) %zu vs %zu, countAbove(10) %zu vs %zu, p99 %.6f vs %.6f\n", big.countBelow(3.5),
+                small.countBelow(3.5), big.countAbove(10.0), small.countAbove(10.0), big.pct(99), small.pct(99));
+    CHECK(big.rank(v.size() / 2) > 6.0 && big.rank(v.size() / 2) < 8.0);
+
+    // FrameLog stats: identical to computeStats below the cap, close above it.
+    for (size_t n : {size_t(500), size_t(60000)}) {
+        std::vector<int64_t> t;
+        int64_t now = 1'000'000'000;
+        FrameLog log;
+        const std::string dir = "/tmp/o2g-core-test-framelog";
+        std::system(("mkdir -p " + dir).c_str());
+        log.open(dir + "/frames.csv", "", 10);
+        for (size_t f = 0; f < n + 10; ++f) {
+            now += int64_t(ln(rng) * 1e6) + (f % 5 == 0 ? 3'000'000 : 0);
+            FrameRecord r;
+            r.frame = f;
+            r.presentNs = now;
+            r.gpu = int(f % 2);
+            log.add(r);
+            if (f >= 10) t.push_back(now);
+        }
+        log.close();
+        const FrameStats a = log.stats(), b = computeStats(t);
+        if (n == 500) {
+            CHECK(a.p50Ms == b.p50Ms && a.p99Ms == b.p99Ms && a.fps1pctLow == b.fps1pctLow);
+            CHECK(a.intervalCv == b.intervalCv && a.runts == b.runts && a.avgFps == b.avgFps);
+        } else {
+            CHECK(a.frames == b.frames && a.avgFps == b.avgFps && a.maxMs == b.maxMs && a.minMs == b.minMs);
+            CHECK(std::fabs(a.p50Ms - b.p50Ms) < 1e-3 && std::fabs(a.p99Ms - b.p99Ms) < 1e-3);
+            CHECK(std::fabs(a.fps1pctLow - b.fps1pctLow) / b.fps1pctLow < 1e-4);
+            CHECK(std::fabs(a.intervalCv - b.intervalCv) < 1e-9);
+            CHECK(std::labs(long(a.runts) - long(b.runts)) <= 2);
+            CHECK(std::fabs(a.stutterRatio - b.stutterRatio) < 1e-4);
+        }
+        // The CSV has every counted frame, in the shared format.
+        FILE* f = std::fopen((dir + "/frames.csv").c_str(), "r");
+        CHECK(f != nullptr);
+        size_t lines = 0;
+        char buf[128];
+        if (f) {
+            CHECK(std::fgets(buf, sizeof buf, f) && std::string(buf) == "frame,present_ns,gpu\n");
+            while (std::fgets(buf, sizeof buf, f)) ++lines;
+            std::fclose(f);
+        }
+        CHECK(lines == n);
+    }
+    // Counted range (ramp frames before / after it stay out of the CSV and stats).
+    {
+        FrameLog log;
+        const std::string dir = "/tmp/o2g-core-test-framelog";
+        log.open(dir + "/frames-range.csv", "", ~0ull);
+        log.add(FrameRecord{});  // a ramp frame before the range is known
+        log.setRange(20, 80);
+        for (uint64_t f = 1; f < 100; ++f) {
+            FrameRecord r;
+            r.frame = f;
+            r.presentNs = int64_t(f) * 10'000'000;
+            log.add(r);
+        }
+        log.close();
+        const FrameStats st = log.stats();
+        FILE* f = std::fopen((dir + "/frames-range.csv").c_str(), "r");
+        size_t lines = 0;
+        char buf[128];
+        if (f) {
+            while (std::fgets(buf, sizeof buf, f)) ++lines;
+            std::fclose(f);
+        }
+        CHECK(st.frames == 60 && lines == 61 && std::fabs(st.avgFps - 100.0) < 1e-6);
+    }
+}
+
+// Pacer choice: tick (default), ema (opt-in), off.
+static void testPacerChoice() {
+    // Two GPUs at 20 ms each, phases 3 ms apart: raw spacing 3 / 17 ms, 10 ms average.
+    std::mt19937 rng{1234u};
+    std::uniform_real_distribution<double> jit(-0.5e6, 0.5e6);
+    std::vector<int64_t> ready;
+    for (int f = 0; f < 600; ++f)
+        ready.push_back(int64_t(f / 2) * 20'000'000 + (f % 2 ? 3'000'000 : 0) + int64_t(jit(rng)));
+    const int64_t tick165 = 6'060'606;
+    auto run = [&](ShowPacer& p) {
+        std::vector<int64_t> s;
+        for (size_t i = 0; i < ready.size(); ++i) s.push_back(p.schedule(uint32_t(i % 2), ready[i]));
+        bool ordered = true;
+        for (size_t i = 0; i < s.size(); ++i) ordered &= s[i] >= ready[i] && (i == 0 || s[i] >= s[i - 1]);
+        CHECK(ordered);
+        return s;
+    };
+
+    // Names and parsing.
+    PacerMode m = PacerMode::Off;
+    CHECK(kDefaultPacer == PacerMode::Tick && std::string(pacerName(kDefaultPacer)) == "tick");
+    CHECK(parsePacer("tick", m) && m == PacerMode::Tick);
+    CHECK(parsePacer("ema", m) && m == PacerMode::Ema);
+    CHECK(parsePacer("off", m) && m == PacerMode::Off);
+    for (const char* bad : {"", "on", "Tick", "EMA", "alt-tick", "tick ", "1"}) CHECK(!parsePacer(bad, m));
+    unsetenv("O2G_PACER");
+    CHECK(pacerFromEnv(m) && m == PacerMode::Tick);
+    setenv("O2G_PACER", "", 1);
+    CHECK(pacerFromEnv(m) && m == PacerMode::Tick);
+    setenv("O2G_PACER", "ema", 1);
+    CHECK(pacerFromEnv(m) && m == PacerMode::Ema);
+    setenv("O2G_PACER", "bogus", 1);
+    CHECK(!pacerFromEnv(m));
+    unsetenv("O2G_PACER");
+
+    ShowPacerOptions o;
+    o.gpuCount = 2;
+    o.tickPeriodNs = tick165;
+
+    // (a) The default path never creates or calls FramePacer.
+    {
+        const uint64_t made = FramePacer::instancesCreated(), calls = FramePacer::scheduleCalls();
+        PacerMode def;
+        CHECK(pacerFromEnv(def));
+        auto p = makeShowPacer(def, o);
+        CHECK(p->mode() == PacerMode::Tick);
+        const auto s = run(*p);
+        bool onTicks = true;
+        for (size_t i = 1; i < s.size(); ++i) onTicks &= (s[i] - s[0]) % tick165 == 0 && s[i] > s[i - 1];
+        CHECK(onTicks);
+        const FrameStats st = computeStats({s.begin() + 100, s.end()});
+        CHECK(st.runts == 0 && std::fabs(st.avgFps - 100.0) < 2.0);
+        CHECK(FramePacer::instancesCreated() == made && FramePacer::scheduleCalls() == calls);
+        std::printf("pacer default: %s, FramePacer created %llu called %llu times by it; cv %.3f runts %zu fps %.1f\n",
+                    pacerName(p->mode()), (unsigned long long)(FramePacer::instancesCreated() - made),
+                    (unsigned long long)(FramePacer::scheduleCalls() - calls), st.intervalCv, st.runts, st.avgFps);
+    }
+    // (b) ema selects FramePacer, and gives the same times as using FramePacer directly.
+    {
+        const uint64_t made = FramePacer::instancesCreated(), calls = FramePacer::scheduleCalls();
+        auto p = makeShowPacer(PacerMode::Ema, o);
+        CHECK(p->mode() == PacerMode::Ema);
+        const auto s = run(*p);
+        CHECK(FramePacer::instancesCreated() == made + 1 && FramePacer::scheduleCalls() == calls + ready.size());
+        FramePacer direct({});
+        bool same = true;
+        for (size_t i = 0; i < ready.size(); ++i) same &= direct.schedule(uint32_t(i % 2), ready[i]) == s[i];
+        CHECK(same);
+        std::printf("pacer ema: FramePacer created 1, called %zu times, same times as FramePacer: %s\n",
+                    ready.size(), same ? "yes" : "no");
+    }
+    // (c) off paces nothing: every frame is shown when ready.
+    {
+        const uint64_t made = FramePacer::instancesCreated();
+        auto p = makeShowPacer(PacerMode::Off, o);
+        const auto s = run(*p);
+        CHECK(s == ready && FramePacer::instancesCreated() == made);
+        std::printf("pacer off: %zu of %zu frames shown at their ready time\n", ready.size(), s.size());
+    }
+    // tick without a period is refused.
+    {
+        ShowPacerOptions bad;
+        bool threw = false;
+        try {
+            makeShowPacer(PacerMode::Tick, bad);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+    // TickPacer: one frame per tick, never before ready, late frames on the next free tick.
+    {
+        TickPacer t(10);
+        CHECK(t.schedule(-5) == -5);   // first frame sets the grid (a negative time is fine)
+        CHECK(t.schedule(-5) == 5);    // same ready time: next tick
+        CHECK(t.schedule(6) == 15);    // ready after tick 1: tick 2
+        CHECK(t.schedule(40) == 45);   // a gap: first tick at or after ready
+        CHECK(t.schedule(45) == 55);   // that tick is taken: the next one
+        bool threw = false;
+        try {
+            TickPacer z(0);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+// Resident memory (VmRSS, KiB) of this process.
+static long rssKib() {
+    FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    long kib = -1;
+    while (std::fgets(line, sizeof line, f))
+        if (std::sscanf(line, "VmRSS: %ld kB", &kib) == 1) break;
+    std::fclose(f);
+    return kib;
+}
+
+// Flat memory: a long run streamed through FrameLog (both CSVs, every detail
+// field set) must not grow resident memory with the frame count. Files go to
+// /dev/null so the page cache and tmpfs stay out of the measurement.
+static void testFrameLogMemory() {
+    std::mt19937_64 rng{7};
+    std::lognormal_distribution<double> ln(std::log(6.0), 0.25);
+    FrameLog log;
+    log.open("/dev/null", "/dev/null", 60);
+    const uint64_t warm = 200'000, total = 3'000'000;  // ~2.5 h at 330 fps
+    int64_t now = 1'000'000'000;
+    long rssWarm = 0;
+    for (uint64_t f = 0; f < total; ++f) {
+        const int64_t dt = int64_t(ln(rng) * 1e6) + (f % 997 == 0 ? 40'000'000 : 0);
+        now += dt;
+        FrameRecord r;
+        r.frame = f;
+        r.presentNs = now;
+        r.gpu = int(f % 5 < 2 ? 0 : 1);
+        r.gpuBeginNs = now - dt;
+        r.gpuEndNs = now - 100'000;
+        r.gpuMs = double(dt) / 1e6;
+        r.submitNs = now - 2 * dt;
+        r.doneNs = r.readyNs = now - 50'000;
+        r.waitRenderNs = r.waitCopyNs = r.sleepLateNs = 1'000;
+        r.costNs = dt;
+        r.share0 = 0.4;
+        r.hash = f;
+        log.add(r);
+        if (f + 1 == warm) rssWarm = rssKib();
+    }
+    const long rssEnd = rssKib();
+    log.close();
+    const FrameStats st = log.stats();
+    std::printf("framelog memory: %llu frames, RSS %ld KiB after %llu, %ld KiB at end (+%ld KiB)\n",
+                (unsigned long long)total, rssWarm, (unsigned long long)warm, rssEnd, rssEnd - rssWarm);
+    CHECK(rssWarm > 0 && rssEnd > 0);
+    // A FrameRecord is ~150 bytes: keeping 2.8 M more of them would add ~400 MiB.
+    // Allow 1 MiB for histogram pages first touched by rare long intervals.
+    CHECK(rssEnd - rssWarm < 1024);
+    CHECK(st.frames == total - 60 && log.added() == total);
+    CHECK(st.p50Ms > 5.0 && st.p50Ms < 7.0 && st.maxMs > 40.0);
+}
+
 int main() {
     testPci();
     testRouter();
     testStats();
     testPacer();
+    testSplit();
+    testDist();
+    testFrameLogMemory();
+    testPacerChoice();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

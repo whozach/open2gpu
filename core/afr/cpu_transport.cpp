@@ -179,20 +179,19 @@ void CpuCopyTransport::runJob(const Job& j) {
     submit(dst_.transfer().queue, cb, VK_NULL_HANDLE, 0, dstDone_, j.id);
     const double ms = double(monotonicNs() - t0) / 1e6;
     std::lock_guard<std::mutex> lk(mu_);
-    copyMs_.push_back(ms);
+    copyMs_.add(ms);
     if (ms > 6.0) ++slow_;
 }
 
 FrameTransport::Stats CpuCopyTransport::stats() const {
     std::lock_guard<std::mutex> lk(mu_);
     Stats st;
-    st.copies = copyMs_.size();
+    const size_t n = copyMs_.count();
+    st.copies = n;
     st.slowCopies = slow_;
-    if (!copyMs_.empty()) {
-        std::vector<double> v = copyMs_;
-        std::sort(v.begin(), v.end());
-        st.p50Ms = v[v.size() / 2];
-        st.p95Ms = v[std::min(v.size() - 1, size_t(double(v.size()) * 0.95))];
+    if (n) {
+        st.p50Ms = copyMs_.rank(n / 2);
+        st.p95Ms = copyMs_.rank(std::min(n - 1, size_t(double(n) * 0.95)));
     }
     return st;
 }

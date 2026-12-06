@@ -4,9 +4,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
+
+#include "metrics/dist.h"
 
 namespace o2g::core {
 
@@ -21,6 +24,15 @@ struct FrameRecord {
     int64_t submitNs = 0;    // CPU time the frame was submitted
     int64_t doneNs = 0;      // CPU time the completion was observed
     uint64_t hash = 0;       // image hash when checked, else 0
+    // Frame-loop detail (P1b; 0 = not measured)
+    int64_t readyNs = 0;      // CPU saw it complete on the display GPU (before pacing)
+    int64_t waitRenderNs = 0; // CPU blocked waiting for its render
+    int64_t waitCopyNs = 0;   // CPU blocked waiting for its copy to the display GPU
+    int64_t sleepLateNs = 0;  // woke this long after the paced show time
+    int64_t costNs = 0;       // GPU busy time for it (see SplitController::observe)
+    double share0 = 0.0;      // display GPU's share of frames when it was routed
+    int64_t submitPhaseNs = 0; // frame loop: time spent submitting other frames just before
+                               // waiting for this one (0 with a submit thread)
 };
 
 struct FrameStats {
@@ -39,18 +51,28 @@ struct FrameStats {
 // baseline harness: linear-interpolated percentiles, lows = mean of slowest.
 FrameStats computeStats(const std::vector<int64_t>& presentNs);
 
+// Writes frame records to the CSV files as they arrive and keeps only fixed-size
+// running stats, so memory stays flat for any run length. Output files and
+// stats are the same as writing everything at the end: exact up to
+// Dist::kDefaultExactCap (4096) frame intervals, then from a fine histogram (see dist.h).
 class FrameLog {
 public:
-    void add(const FrameRecord& r) { recs_.push_back(r); }
-    const std::vector<FrameRecord>& records() const { return recs_; }
+    FrameLog() = default;
+    ~FrameLog();
+    FrameLog(const FrameLog&) = delete;
+    FrameLog& operator=(const FrameLog&) = delete;
+
+    // METRICS.md frame CSV ("frame,present_ns,gpu", frames >= firstFrame) and,
+    // if detailPath is not empty, the debug CSV with every frame (not the shared format).
+    void open(const std::string& csvPath, const std::string& detailPath, uint64_t firstFrame = 0);
+    void add(const FrameRecord& r);   // records in display order
+    // Count (CSV + stats) only frames in [first, end); before any counted frame arrived.
+    void setRange(uint64_t firstFrame, uint64_t endFrame);
+    void close();                     // flushes and closes the files (also done by the destructor)
 
     // Stats over records whose frame >= firstFrame (skip warmup).
-    FrameStats stats(uint64_t firstFrame = 0) const;
-
-    // METRICS.md frame CSV: header "frame,present_ns,gpu".
-    void writeCsv(const std::string& path, uint64_t firstFrame = 0) const;
-    // Extra columns for debugging (not the shared format).
-    void writeDetailCsv(const std::string& path) const;
+    FrameStats stats() const;
+    size_t added() const { return added_; }
 
     // Summary JSON per METRICS.md. 'config' values are written as JSON strings
     // unless they already look like numbers/booleans; 'extra' is raw JSON.
@@ -60,7 +82,14 @@ public:
                           const std::string& extraJson = "") const;
 
 private:
-    std::vector<FrameRecord> recs_;
+    FILE* csv_ = nullptr;
+    FILE* detail_ = nullptr;
+    uint64_t first_ = 0;
+    uint64_t end_ = ~0ull;
+    size_t added_ = 0;
+    size_t counted_ = 0;                     // records >= first_
+    int64_t firstPresent_ = 0, lastPresent_ = 0;
+    Dist intervals_;                         // ms between consecutive counted records
 };
 
 std::string jsonEscape(const std::string& s);
