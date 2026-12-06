@@ -225,7 +225,7 @@ What this version costs by design, wherever it runs:
 
 ### Numbers: 1 GPU vs AFR (W11)
 
-**Not clean: both GPUs were shared with a running game (Overwatch on Proton, on GPU1, 1.36 GB, about 18 % load before the runs), and GPU0 drives the desktop (11–36 % load before each run).** The headline rows will be repeated on an idle pair. Headless gamescope presents immediately (no vsync), so these frame intervals show when frames were submitted, not what a display would show.
+**Not clean: both GPUs were shared with another program (a game under Proton, on GPU1, 1.36 GB, about 18 % load before the runs), and GPU0 drives the desktop (11–36 % load before each run).** The headline rows will be repeated on an idle pair. Headless gamescope presents immediately (no vsync), so these frame intervals show when frames were submitted, not what a display would show.
 
 How: `tools/d3d11smoke/bench-afr.sh` (all runs through `tools/bench`, frame CSV from the fork, NVML at 10 Hz, first 2 s skipped). d3d11smoke swap chain, 2560x1440, `--loops 9340` (11.9–12.1 ms GPU per frame on one GPU, from its own timestamps), 1500 frames per run, no per-frame verify. Fork `o2g/afr` with the D3D11 staging transport.
 
