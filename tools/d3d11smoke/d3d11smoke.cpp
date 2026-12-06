@@ -75,6 +75,7 @@ struct Args {
   int loops = 64;
   bool listOnly = false;
   bool swapchain = false;
+  bool history = false;  // bind last frame's copy as PS t0 (an inter-frame dependency)
   std::string dumpDir;   // write vs.dxbc / ps.dxbc here (needs D3DCompile)
   std::string dxbcDir;   // load vs.dxbc / ps.dxbc from here
   std::string hashCsv;   // expected per-frame hashes
@@ -83,7 +84,7 @@ struct Args {
 void usage() {
   std::printf(
       "usage: d3d11smoke [--list] [--adapter N] [--size WxH] [--frames N]\n"
-      "                  [--loops N] [--swapchain] [--hash-csv FILE]\n"
+      "                  [--loops N] [--swapchain] [--history] [--hash-csv FILE]\n"
       "                  [--dump-dxbc DIR] [--dxbc DIR]\n");
 }
 
@@ -94,6 +95,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     const char* v = nullptr;
     if (s == "--list") a.listOnly = true;
     else if (s == "--swapchain") a.swapchain = true;
+    else if (s == "--history") a.history = true;
     else if (s == "--adapter" && (v = next())) a.adapter = std::atoi(v);
     else if (s == "--frames" && (v = next())) a.frames = std::atoi(v);
     else if (s == "--loops" && (v = next())) a.loops = std::atoi(v);
@@ -266,6 +268,8 @@ int main(int argc, char** argv) {
   ID3D11Texture2D* rt = nullptr;
   ID3D11Texture2D* staging = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11Texture2D* hist = nullptr;          // --history: copy of the last frame
+  ID3D11ShaderResourceView* histSrv = nullptr;
   IDXGISwapChain* swapchain = nullptr;
   ID3D11Query* disjoint = nullptr;
   std::vector<ID3D11Query*> tsBegin(a.frames, nullptr), tsEnd(a.frames, nullptr);
@@ -315,6 +319,14 @@ int main(int argc, char** argv) {
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(dev->CreateTexture2D(&td, nullptr, &staging))) { std::printf("error: staging\n"); break; }
     if (FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv))) { std::printf("error: rtv\n"); break; }
+    if (a.history) {
+      // Like a TAA history buffer: frame f+1 has frame f bound as a texture.
+      // The shader does not sample it, so the image (and its hash) is the same;
+      // only the binding is a dependency, which is what step F detection sees.
+      td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = 0;
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &hist)) ||
+          FAILED(dev->CreateShaderResourceView(hist, nullptr, &histSrv))) { std::printf("error: history\n"); break; }
+    }
 
     D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
     dev->CreateQuery(&qd, &disjoint);
@@ -359,7 +371,9 @@ int main(int argc, char** argv) {
       ctx->End(tsBegin[f]);
       const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
       ctx->ClearRenderTargetView(rtv, clear);
+      if (histSrv && f > 0) ctx->PSSetShaderResources(0, 1, &histSrv);
       ctx->Draw(3, 0);
+      if (hist) ctx->CopyResource(hist, rt);
       ctx->End(tsEnd[f]);
 
       if (swapchain && f + 1 < a.frames) {
@@ -424,6 +438,7 @@ int main(int argc, char** argv) {
 
   for (auto* q : tsBegin) release(q);
   for (auto* q : tsEnd) release(q);
+  release(histSrv); release(hist);
   release(done); release(disjoint); release(rtv); release(staging); release(rt);
   release(swapchain);
   release(cb); release(ps); release(vs); release(ctx); release(dev);

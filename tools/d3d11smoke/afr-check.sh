@@ -10,6 +10,8 @@
 # broadcast: every frame on both GPUs; GPU0 hash = GPU1 hash = expected.
 # afr:       each frame only on its owner; the owner's hash = expected
 #            (set CHECK_COLUMN=gpu0 to require GPU0's presented image instead).
+# SMOKE_ARGS: extra d3d11smoke arguments, e.g. "--history" (with O2G_DETECT=1
+# for the step F detection log; the summary line is printed at the end).
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,10 +28,11 @@ envs+=("$@")
 
 env "${envs[@]}" RUN_DIR="$out/run" GS_SIZE="$size" RUN_TIMEOUT="${RUN_TIMEOUT:-180}" \
   "$here/run-wine.sh" --swapchain --size "$size" --frames "$frames" --loops "$loops" \
-  --hash-csv "Z:$out/expected.csv" >"$out/smoke.out" 2>&1 || true
+  --hash-csv "Z:$out/expected.csv" ${SMOKE_ARGS:-} >"$out/smoke.out" 2>&1 || true
 
 grep -E '^result:|d3d11smoke exit=' "$out/smoke.out" || { echo "no result, see $out/smoke.out"; exit 1; }
 grep -h 'O2G:' "$out"/run/*.log 2>/dev/null | sed 's/^.*O2G:/  dxvk O2G:/' | head -6 || true
+grep -h 'O2G: step F' "$out"/run/*.log 2>/dev/null | sed 's/^.*O2G:/  dxvk O2G:/' | head -8 || true
 if [[ "$mode" == off ]]; then
   echo "(mode off: no verify CSV; frame CSV rows: $(($(wc -l <"$out/frames.csv") - 1)))"
 else
