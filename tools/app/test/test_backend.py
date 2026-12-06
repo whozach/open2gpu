@@ -1,0 +1,268 @@
+"""Tests for the QML-facing backend, the window entry point, paths, brand and packaging.
+
+Offscreen Qt with the software renderer and a fake NVML: no window on any screen, no GPU call.
+Run from tools/app:  python3 -m unittest test.test_backend
+"""
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+os.environ["QT_QPA_PLATFORM"] = "offscreen"        # never a window on a real screen
+os.environ["QT_QUICK_BACKEND"] = "software"        # CPU drawing only
+
+from test_app import Base          # noqa: E402  (temp XDG folders, fake build)
+
+try:
+    from PySide6.QtGui import QGuiApplication
+    HAVE_QT = True
+except ImportError:                # PySide6 missing: the Qt tests skip, the rest still run
+    HAVE_QT = False
+
+
+needs_qt = unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+
+
+def qt_app():
+    return QGuiApplication.instance() or QGuiApplication([])
+
+
+@needs_qt
+class TestBackend(Base):
+    def setUp(self):
+        super().setUp()
+        self.qapp = qt_app()
+        from o2gapp import live
+        from fakegpu import FakeNvml
+        self._nvml = live.Nvml
+        FakeNvml.mode = "ok"
+        live.Nvml = FakeNvml                # never the real driver
+        from o2gapp.backend import Backend
+        self.b = Backend(reduced_motion=True)
+
+    def tearDown(self):
+        self.b.shutdown()
+        from o2gapp import live
+        live.Nvml = self._nvml
+        super().tearDown()
+
+    def test_profile_slots_roundtrip(self):
+        d = self.b.newProfile("native")
+        self.assertEqual(d["name"], "New game")
+        d.update(command="true", enabled=False)
+        r = self.b.saveProfile(d)
+        self.assertTrue(r["ok"], r["errors"])
+        self.assertEqual([p["id"] for p in self.b.profiles], [r["id"]])
+        self.b.setEnabled(r["id"], True)
+        self.assertTrue(self.b.profiles[0]["enabled"])
+        self.assertTrue(self.b.deleteProfile(r["id"]))
+        self.assertEqual(self.b.profiles, [])
+        self.assertEqual(self.b.newProfile("test")["hidden"], True)
+        self.assertEqual(self.b.newProfile("bogus")["kind"], "wine")
+
+    def test_save_refuses_invalid(self):
+        r = self.b.saveProfile({"name": "", "kind": "native", "command": ""})
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(r["errors"]), 2)
+
+    def test_field_problems_map(self):
+        fp = self.b.fieldProblems({"name": "", "kind": "wine", "exe": str(self.root / "no.exe"), "args": "'x"})
+        self.assertEqual(set(fp) - {"settings"}, {"name", "exe", "args"})
+        self.assertIn("settings", fp)       # no Wine or DXVK build configured in this temp home
+
+    def test_dry_run_slot_writes_nothing(self):
+        from o2gapp import paths
+        before = sorted(paths.runs_dir().rglob("*"))
+        r = self.b.dryRun({"name": "N", "kind": "native", "command": "true", "enabled": False})
+        self.assertTrue(r["ok"], r["errors"])
+        self.assertIn("## run.sh", r["text"])
+        self.assertEqual(sorted(paths.runs_dir().rglob("*")), before)
+
+    def test_preview_env_and_pacer_slots(self):
+        rows = self.b.previewEnv({"name": "W", "kind": "wine", "exe": "x.exe", "enabled": True})
+        keys = [r["k"] for r in rows]
+        self.assertIn("O2G_AFR", keys)
+        self.assertIn("O2G_PACER", keys)
+        self.assertEqual(self.b.pacerNote("tick"), "")
+        self.assertIn("patent", self.b.pacerNote("ema"))
+        self.assertEqual([o["value"] for o in self.b.pacerOptions()], ["tick", "ema", "off"])
+        self.assertTrue(self.b.pacerStatus({"name": "W", "kind": "wine", "enabled": False}))
+
+    def test_settings_slots(self):
+        s = self.fake_build().to_dict()
+        chk = self.b.checkSettings(s)
+        self.assertEqual(chk["dxvk_dlls"]["state"], "ok")
+        self.assertEqual(self.b.saveSettings(s), [])
+        self.assertEqual(self.b.settings["wine"], s["wine"])
+        self.assertTrue(self.b.saveSettings(dict(s, wine=str(self.root / "none"))))
+
+    def test_launch_refused_while_gpu_stop_set(self):
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        r = self.b.saveProfile({"name": "N", "kind": "native", "command": "true", "enabled": False})
+        res = self.b.launch(r["id"])
+        self.assertFalse(res["ok"])
+        self.assertIn("GPU_STOP", " ".join(res["errors"]))
+        self.assertEqual(self.b.gpuState["state"], "stop")
+        self.assertEqual(self.b.runs, [])
+        self.assertFalse(self.b.launch("no-such-id")["ok"])
+
+    def test_gpu_rows_from_fake_nvml(self):
+        for _ in range(100):
+            self.qapp.processEvents()
+            if len(self.b.gpus) == 2:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(self.b.gpus), 2)
+        self.assertEqual(self.b.gpuState["state"], "ok")
+
+    def test_show_page_and_clipboard(self):
+        got = []
+        self.b.pageRequested.connect(got.append)
+        self.b.showPage("settings")
+        self.b.showPage("nowhere")
+        self.assertEqual(got, ["settings"])
+        toasts = []
+        self.b.toast.connect(lambda t, k: toasts.append(t))
+        self.b.copyText("hello")
+        self.assertEqual(QGuiApplication.clipboard().text(), "hello")
+        self.assertTrue(toasts)
+
+
+@needs_qt
+class TestQmlLoads(Base):
+    """Every QML file compiles and the main window builds, offscreen, with the fake GPU data."""
+
+    def test_main_window_loads_without_warnings(self):
+        qapp = qt_app()
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from o2gapp import live, paths
+        from fakegpu import FakeNvml
+        old, live.Nvml = live.Nvml, FakeNvml
+        from o2gapp.backend import Backend
+        b = Backend(reduced_motion=True)
+        try:
+            eng = QQmlApplicationEngine()
+            warns = []
+            eng.warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
+            ctx = eng.rootContext()
+            ctx.setContextProperty("app", b)
+            ctx.setContextProperty("startPage", "games")
+            ctx.setContextProperty("startSelect", "")
+            ctx.setContextProperty("monoFamily", "monospace")
+            ctx.setContextProperty("windowState", {"w": 1100, "h": 700, "maximized": False})
+            eng.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
+            self.assertTrue(eng.rootObjects())
+            for _ in range(10):
+                qapp.processEvents()
+            self.assertEqual(warns, [])
+            for o in eng.rootObjects():
+                o.deleteLater()
+            qapp.processEvents()
+        finally:
+            b.shutdown()
+            live.Nvml = old
+
+
+class TestMain(Base):
+    def test_list_env_and_unknown(self):
+        from o2gapp import main, profiles
+        p = profiles.Profile(name="Cli", kind="native", command="true", enabled=True)
+        self.assertEqual(profiles.save_profile(p), [])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main.main(["list"]), 0)
+            self.assertEqual(main.main(["env", p.id]), 0)
+        text = out.getvalue()
+        self.assertIn("Cli", text)
+        self.assertIn("O2G_AFR=afr", text)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main.main(["env", "nope"]), 2)
+            self.assertEqual(main.main(["run", "nope"]), 2)
+
+    def test_run_refused_under_stop_file(self):
+        from o2gapp import main, profiles
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        g = self.root / "g.sh"
+        g.write_text("#!/bin/sh\nexit 0\n")
+        g.chmod(0o755)
+        os.environ["O2G_GPU_GUARD"] = str(g)
+        p = profiles.Profile(name="Cli", kind="native", command="true", enabled=False)
+        profiles.save_profile(p)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main.main(["run", p.id]), 3)
+        self.assertIn("GPU_STOP", err.getvalue())
+
+    def test_window_geometry_file(self):
+        from o2gapp import main
+        self.assertEqual(main._load_geometry(), {"w": 1180, "h": 760, "maximized": False})
+        f = main._geom_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('{"w": 10, "h": 2000, "maximized": true}')
+        self.assertEqual(main._load_geometry(), {"w": 1040, "h": 2000, "maximized": True})
+        f.write_text("not json")
+        self.assertEqual(main._load_geometry()["w"], 1180)
+
+
+class TestPaths(Base):
+    def test_xdg_folders(self):
+        from o2gapp import paths
+        self.assertEqual(paths.profiles_dir(), self.root / "c/open2gpu/profiles")
+        self.assertEqual(paths.runs_dir(), self.root / "s/open2gpu/runs")
+        self.assertEqual(paths.prefixes_dir(), self.root / "d/open2gpu/prefixes")
+        self.assertTrue(paths.profiles_dir().is_dir())
+        os.environ["XDG_CONFIG_HOME"] = "relative/dir"          # spec: relative values are ignored
+        self.assertEqual(paths.config_dir(), Path.home() / ".config/open2gpu")
+
+    def test_app_root_layout(self):
+        from o2gapp import paths
+        self.assertTrue((paths.app_root() / "qml" / "Main.qml").is_file())
+        self.assertTrue((paths.repo_tools() / "bench" / "o2gbench").is_dir())
+
+
+class TestBrandAndPackaging(unittest.TestCase):
+    pk = HERE.parent / "packaging"
+
+    def test_ids_match_desktop_entry(self):
+        from o2gapp import brand
+        desk = (self.pk / "open2gpu.desktop.in").read_text()
+        self.assertIn(f"Icon={brand.APP_ID}\n", desk)
+        self.assertIn(f"StartupWMClass={brand.APP_ID}\n", desk)
+        self.assertIn(f"Name={brand.NAME}\n", desk)
+        self.assertTrue((self.pk / f"{brand.APP_ID}.svg").is_file())
+
+    def test_pkgbuild_version_and_syntax(self):
+        from o2gapp import brand
+        text = (self.pk / "PKGBUILD").read_text()
+        self.assertIn(f"\npkgver={brand.VERSION} ", text)
+        self.assertEqual(subprocess.run(["bash", "-n", str(self.pk / "PKGBUILD")]).returncode, 0)
+        self.assertNotIn("source=(http", text)                 # draft builds from the checkout only
+
+    def test_desktop_entry_validates(self):
+        v = shutil.which("desktop-file-validate")
+        if not v:
+            self.skipTest("desktop-file-validate not installed")
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "open2gpu.desktop"
+            f.write_text((self.pk / "open2gpu.desktop.in").read_text().replace("@EXEC@", "open2gpu"))
+            r = subprocess.run([v, str(f)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

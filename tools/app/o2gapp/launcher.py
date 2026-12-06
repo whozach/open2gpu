@@ -73,6 +73,54 @@ def preview_env(p, s, display_hz=0):
     return out
 
 
+RUN_FOLDER = "<run folder>"
+RUN_FILES = ("run.sh", "game.sh", "env.txt", "argv.txt", "log.txt", "run.json")
+
+
+def dry_run(p, s, display_hz=0, now=None):
+    """Everything a launch would do, without doing any of it: nothing is written and nothing starts.
+
+    Returns {ok, errors, argv, command, run_sh, game_sh, env: [{k, v}], removed, files}. The scripts
+    are built even when the launch would be refused, so the user sees what it would have run."""
+    out = {"ok": False, "errors": [], "argv": [], "command": "", "run_sh": "", "game_sh": "",
+           "env": [], "removed": [], "files": list(RUN_FILES)}
+    try:
+        out["errors"] = list(plan(p, s, now=now, display_hz=display_hz).errors)
+        pl = plan(p, s, now=now, check=False, display_hz=display_hz)
+    except (ValueError, IndexError) as e:
+        out["errors"] = out["errors"] or [f"Cannot build the launch: {e}"]
+        return out
+    rd = str(pl.run_dir)
+
+    def short(x):
+        return x.replace(rd, RUN_FOLDER)
+    out["ok"] = not out["errors"]
+    out["argv"] = [short(a) for a in pl.argv]
+    out["command"] = short(" ".join(shlex.quote(a) for a in pl.argv))   # quoted as run.sh quotes it
+    out["run_sh"] = short(pl.script)
+    out["game_sh"] = short(pl.inner)
+    out["env"] = [{"k": k, "v": short(v)} for k, v in pl.shown_env.items()]
+    out["removed"] = sorted(k for k in os.environ if k not in pl.env)
+    return out
+
+
+def dry_run_text(d):
+    """Plain-text form of dry_run() for the CLI and the Copy button."""
+    lines = ["# Open2GPU dry run: nothing was started or written."]
+    if d["errors"]:
+        lines.append("# A launch would be refused now:")
+        lines += [f"#   {e}" for e in d["errors"]]
+    if not d["command"]:
+        return "\n".join(lines) + "\n"
+    lines += ["", "## command", d["command"], "", "## variables set"]
+    lines += [f"{r['k']}={r['v']}" for r in d["env"]] or ["(none)"]
+    if d["removed"]:
+        lines += ["", "## variables removed", " ".join(d["removed"])]
+    lines += ["", "## run.sh", d["run_sh"].rstrip("\n"), "", "## game.sh", d["game_sh"].rstrip("\n"),
+              "", f"## files a launch writes in {RUN_FOLDER}", " ".join(d["files"])]
+    return "\n".join(lines) + "\n"
+
+
 def guard_for(s):
     """The GPU guard (`<guard> pre|post <dir>`) from Settings or $O2G_GPU_GUARD; '' = none."""
     g = (getattr(s, "gpu_guard", "") or os.environ.get("O2G_GPU_GUARD", "")).strip()

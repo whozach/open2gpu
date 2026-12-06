@@ -1,6 +1,8 @@
 """Offscreen screenshots of every page (no window on any screen: Qt's offscreen platform).
 SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings), wait:<ms>,
-launch:<profile> and stop (the backend calls behind the Launch and Stop buttons).
+launch:<profile> and stop (the backend calls behind the Launch and Stop buttons),
+js:<object>:<expr> (evaluate QML JS on the item with that objectName, e.g. js:editor:dryOpen=true)
+and shot:<name> (a screenshot without moving). SNAP_SEP changes the step separator (default ",").
 
     QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=... python3 test/snap.py <out-dir> [WxH]
 
@@ -42,7 +44,7 @@ from o2gapp.backend import Backend                           # noqa: E402
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 w, h = (int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "1280x800").split("x"))
-steps = os.environ.get("SNAP_STEPS", "games,live,runs,settings").split(",")
+steps = os.environ.get("SNAP_STEPS", "games,live,runs,settings").split(os.environ.get("SNAP_SEP", ","))
 
 import faulthandler
 faulthandler.dump_traceback_later(60, exit=True)
@@ -70,6 +72,12 @@ for i, s in enumerate(steps):
     if s.startswith("wait:"):                  # wait:<ms>
         queue.append(("wait", int(s[5:])))
         continue
+    if s.startswith("js:"):                    # js:<objectName>:<expression>
+        queue.append(("js", s[3:]))
+        continue
+    if s.startswith("shot:"):
+        queue.append(("shot", f"{i:02d}-{s[5:]}"))
+        continue
     if s.startswith("launch:") or s == "stop":  # the same calls the Launch and Stop buttons make
         queue.append((s.split(":")[0], s.split(":", 1)[-1]))
         continue
@@ -78,6 +86,15 @@ for i, s in enumerate(steps):
 
 
 def tick():
+    try:
+        _tick()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        app.exit(1)
+
+
+def _tick():
     if not queue:
         app.quit()
         return
@@ -87,6 +104,19 @@ def tick():
     elif act == "launch":
         print("launch", arg, dict(backend.launch(arg)))
         QTimer.singleShot(100, tick)
+    elif act == "js":
+        from PySide6.QtCore import QObject
+        from PySide6.QtQml import QQmlExpression
+        name, expr = arg.split(":", 1)
+        obj = win.findChild(QObject, name)
+        if obj is None:
+            sys.exit(f"no item named {name}")
+        e = QQmlExpression(eng.contextForObject(obj), obj, expr)
+        v = e.evaluate()
+        if e.hasError():
+            sys.exit(f"js error: {e.error().toString()}")
+        print("js", name, expr, "->", v[0] if isinstance(v, tuple) else v)
+        QTimer.singleShot(600, tick)
     elif act == "stop":
         print("stop", backend.stopRun())
         QTimer.singleShot(100, tick)

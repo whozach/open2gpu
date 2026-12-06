@@ -27,6 +27,25 @@ A narrow rail on the left switches between four screens.
 
 The profile editor also shows the exact environment variables a launch will set, so nothing is hidden.
 
+Profile editor details:
+
+- **Inline checks.** Each problem shows in red under the field it belongs to (`profiles.problems()` and
+  `safety.check_fields()` return `(field, message)` pairs): empty name, missing or Steam-owned `.exe`,
+  anti-cheat next to the game, bad quoting in arguments, a missing Wine binary or working folder. A saved
+  profile shows all of them; a new one only for fields already used, until Save or Launch is pressed. Problems
+  that are fixed on the Settings page (DXVK build, test program, gamescope) show once in the Launch card
+  with an "Open Settings" button. The footer counts the fields to fix.
+- **Unsaved changes.** An amber dot and "Unsaved changes" in the footer, a dot on the profile's row, and a
+  dot on the Games rail item while another page is open. Selecting another profile or adding one with
+  unsaved changes asks first: Keep editing, Discard or Save.
+- **Dry run.** Shows exactly what Launch would run now, for the editor's working copy (saved or not):
+  the command, the variables set and removed, `run.sh` and `game.sh`, the files a launch writes, and
+  whether the launch would start or be refused (with the reasons, including `GPU_STOP`). The scripts are
+  built even when a launch would be refused. Nothing is started and nothing is written: `launcher.plan()`
+  only computes; only `Runner.start()` makes the run folder. Paths inside the new run folder show as
+  `<run folder>`. "Copy all" puts the plain-text form on the clipboard. Same from the command line:
+  `open2gpu dry-run <profile> [--json]` (exit 0 = would start, 1 = would be refused).
+
 ## 3. Profiles
 
 One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (default

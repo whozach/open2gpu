@@ -119,37 +119,42 @@ def unique_id(name, existing):
     return pid
 
 
-def validate(p):
-    """List of problems (empty = valid). Paths are checked for existence at launch, not here."""
-    errs = []
+def problems(p):
+    """(field, message) pairs; field names the editor control that shows the message inline."""
+    out = []
     if not p.name.strip():
-        errs.append("Name is empty.")
+        out.append(("name", "Name is empty."))
     if p.kind not in KINDS:
-        errs.append(f"Unknown kind '{p.kind}'.")
+        out.append(("kind", f"Unknown kind '{p.kind}'."))
     if p.kind == "wine" and not p.exe.strip():
-        errs.append("Choose the game's .exe.")
+        out.append(("exe", "Choose the game's .exe."))
     if p.kind == "native" and not p.command.strip():
-        errs.append("Enter the command to run.")
+        out.append(("command", "Enter the command to run."))
     if not SPLIT_RX.match(p.split):
-        errs.append("Split must look like 2:3 (1 to 99 frames each).")
+        out.append(("split", "Split must look like 2:3 (1 to 99 frames each)."))
     if not 1 <= p.frames_in_flight <= 4:
-        errs.append("Frames in flight must be 1 to 4.")
+        out.append(("frames_in_flight", "Frames in flight must be 1 to 4."))
     if p.pacer not in PACERS:
-        errs.append("Pacer must be tick, ema or off.")
+        out.append(("pacer", "Pacer must be tick, ema or off."))
     if not 0 <= p.pacer_hz <= 1000:
-        errs.append("Tick rate must be 1 to 1000 Hz (0 = auto).")
+        out.append(("pacer_hz", "Tick rate must be 1 to 1000 Hz (0 = auto)."))
     if p.cross not in CROSS:
-        errs.append("Frame copy must be link or staging.")
+        out.append(("cross", "Frame copy must be link or staging."))
     if not re.match(r"^\d{2,5}x\d{2,5}$", p.hidden_size):
-        errs.append("Hidden size must look like 1280x720.")
+        out.append(("hidden_size", "Hidden size must look like 1280x720."))
     if p.kind == "test" and not (1 <= p.test_frames <= 100000 and 1 <= p.test_fps <= 1000):
-        errs.append("Test frames 1-100000 and frame cap 1-1000.")
-    for label, s in (("Arguments", p.args), ("Command", p.command)):
+        out.append(("test_frames", "Test frames 1-100000 and frame cap 1-1000."))
+    for key, label, s in (("args", "Arguments", p.args), ("command", "Command", p.command)):
         try:
             shlex.split(s)
         except ValueError as e:
-            errs.append(f"{label}: {e}.")
-    return errs
+            out.append((key, f"{label}: {e}."))
+    return out
+
+
+def validate(p):
+    """List of problems (empty = valid). Paths are checked for existence at launch, not here."""
+    return [m for _, m in problems(p)]
 
 
 def load_profiles():
