@@ -4,3 +4,5 @@ build/
 *.spv
 *.log
 .cache/
+__pycache__/
+*.pyc
