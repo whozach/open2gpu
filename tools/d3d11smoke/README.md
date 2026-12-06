@@ -97,3 +97,7 @@ GPU1 VRAM: +16 to +51 MiB with the idle second device, about +70 MiB in broadcas
 With `--hash-csv`, frame f's expected hash equals the fork's `hash_gpu0`/`hash_gpu1` for frame f.
 
 Not covered yet: MSAA, deferred contexts, UAVs, compute, BC/3D textures, `ResizeBuffers`, vsync.
+
+## Step F report from stored runs
+
+`stepf-report.py RUN...` reads what a run with `O2G_DETECT=1` left in its folder: the `O2G: step F` lines and the summary line in `*_d3d11.log`, plus the `cross_count`/`cross_bytes` columns of `verify.csv` when they are there. It prints one Markdown section per run: summary, one table row per resource that crossed between GPUs (kind, size, format, bind flags, how it was read, frame read vs frame written), and a short reading. Use `--json` for scripts. Exit 1 if a run has no step F output. No GPU needed. Tests: `python3 -I tools/d3d11smoke/test_stepf_report.py`.

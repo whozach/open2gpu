@@ -319,3 +319,17 @@ What the numbers say:
 - Timing runs do not verify the image. Correctness for the same paths comes from the W14a hash runs and the same checks on the 32-bit build (afr 1:1, 2:3, 2560x1440 and broadcast, GPU0 hashes all PASS).
 
 The series ended early: GPU1 hung during a later repeat (driver timeouts, the GPU needed a reset). All runs from that point on were discarded. Runners now check the kernel log for GPU errors after every run and stop at the first one.
+
+### Teardown and load edges (after the GPU1 hang, 2026-12-06)
+
+The second GPU's device appears and disappears at sharp moments. What the fork does at each one:
+- **Start:** GPU1's DXVK device and the shadow D3D11 device are created inside `D3D11CreateDevice`, before the first frame. The link (host ring of 3 slots, 42 MiB at 2560x1440, plus 3 slot images per GPU) is created lazily on the first GPU1 present, i.e. in the first frames of the run, at full load. Not changed yet. Moving it before the first frame needs the back buffer size, which is known at swap chain creation.
+- **End, default:** the primary device's destructor releases the tee. The link waits for its own copies, then the shadow device is released at once. GPU1 may still be finishing its last frame, so its device is destroyed on the falling load edge.
+- **End, `O2G_GENTLE_EXIT=<ms>`** (`1` = 500 ms; fork commit `5760929e`):
+  - Flush GPU1's and GPU0's immediate contexts and wait until both devices are idle.
+  - Keep everything alive for `<ms>` with the GPUs idle.
+  - Then destroy the link and release GPU1's device.
+  - The order is a GPU-free header (`d3d11_o2g_teardown.h`) with a CPU test (`tests/o2g/teardown_test.cpp`).
+  - It does nothing during DLL detach (process exit without releasing the device): DXVK skips all waits there, because its worker threads are already gone.
+- Test programs add `--ramp N` (d3d11smoke) so the load itself rises and falls over N frames.
+- Untested on the GPUs (all GPU work is stopped). First guarded check after the restart: logs and the guard result with and without the switch.

@@ -41,6 +41,7 @@ export WINEDLLOVERRIDES="d3d11,dxgi=n"   # native (ours) instead of Wine's wined
 | `O2G_SPLIT` | `a:b` | AFR frame split (default 1:1) |
 | `O2G_FRAMES_CSV` | path (Wine `Z:` form) | `frame,present_ns,gpu,present_call_ns,gpu_done_ns` per presented frame |
 | `O2G_DETECT` | `1` | step F v1 log: reads of data only the other GPU has (count and bytes) |
+| `O2G_GENTLE_EXIT` | unset, `1` (500 ms), `<ms>` (max 5000) | at device release: drain both GPUs, keep them idle for that long, then destroy the link and GPU1's device (logs `O2G: gentle teardown`). Has no effect when the process exits without releasing the device (DLL detach) |
 | `DXVK_LOG_PATH` | directory | DXVK and O2G log lines (`O2G:` prefix) |
 | `DXVK_HUD` | unset | no overlay (it would change the image) |
 | `O2G_VERIFY_CSV` | do **not** set | needs frame-locked expected hashes, which a real title has no way to give |
