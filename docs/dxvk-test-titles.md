@@ -35,7 +35,7 @@ Per title:
 3. **Diligent samples**: build with llvm-mingw, run `Sample.exe --mode d3d11` in headless gamescope [unverified].
 4. **Steam titles (SotTR demo)**: need Steam running and a launch option (`WINEDLLOVERRIDES="d3d11,dxgi=n" %command%` plus our DLLs in the game folder): both are changes to the owner's Steam setup and need his OK. Not for the first P2 runs.
 
-## Needs the owner's OK (via the lead → the manager)
+## Needs the owner's OK (maintainer approval)
 - Download the **Windows** builds of Heaven (260 MB) and Valley (359 MB) into the bench folder (same vendor, same EULA as the Linux builds already downloaded).
 - Later: Superposition (1.34 GB), the SotTR demo (Steam library change), GravityMark EULA acceptance.
 
