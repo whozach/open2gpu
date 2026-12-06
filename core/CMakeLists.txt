@@ -25,6 +25,7 @@ add_library(o2g_core STATIC
   afr/pacer.cpp
   afr/split.cpp
   afr/cpu_transport.cpp
+  metrics/dist.cpp
   metrics/frame_log.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

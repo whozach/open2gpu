@@ -64,19 +64,14 @@ std::string jsonEscape(const std::string& s) {
     return o;
 }
 
-FrameStats computeStats(const std::vector<int64_t>& presentNs) {
-    FrameStats s;
-    if (presentNs.size() < 3) {
-        s.frames = presentNs.size();
-        return s;
-    }
-    std::vector<double> ms;
-    ms.reserve(presentNs.size() - 1);
-    for (size_t i = 1; i < presentNs.size(); ++i)
-        ms.push_back(double(presentNs[i] - presentNs[i - 1]) / 1e6);
+namespace {
 
-    s.frames = presentNs.size();
-    s.durationS = double(presentNs.back() - presentNs.front()) / 1e9;
+// Shared by computeStats and FrameLog: 'ms' = intervals in display order.
+FrameStats statsFromIntervals(const std::vector<double>& ms, size_t frames, int64_t durationNs) {
+    FrameStats s;
+    s.frames = frames;
+    if (frames < 3) return s;
+    s.durationS = double(durationNs) / 1e9;
     s.avgFps = s.durationS > 0 ? double(ms.size()) / s.durationS : 0.0;
 
     std::vector<double> sorted = ms;
@@ -104,37 +99,89 @@ FrameStats computeStats(const std::vector<int64_t>& presentNs) {
     return s;
 }
 
-FrameStats FrameLog::stats(uint64_t firstFrame) const {
-    std::vector<int64_t> t;
-    for (const auto& r : recs_)
-        if (r.frame >= firstFrame) t.push_back(r.presentNs);
-    return computeStats(t);
+// Same definitions, answered from a histogram (long runs).
+FrameStats statsFromDist(const Dist& d, size_t frames, int64_t durationNs) {
+    FrameStats s;
+    s.frames = frames;
+    if (frames < 3) return s;
+    s.durationS = double(durationNs) / 1e9;
+    s.avgFps = s.durationS > 0 ? double(d.count()) / s.durationS : 0.0;
+    s.p50Ms = d.pct(50);
+    s.p95Ms = d.pct(95);
+    s.p99Ms = d.pct(99);
+    s.minMs = d.min();
+    s.maxMs = d.max();
+    s.fps1pctLow = d.lowFps(0.01);
+    s.fps0p1pctLow = d.lowFps(0.001);
+    const double mean = d.mean();
+    s.intervalCv = mean > 0 ? d.stddevPop() / mean : 0.0;
+    s.runts = d.countBelow(0.5 * s.p50Ms);
+    s.stutterRatio = double(s.runts + d.countAbove(1.5 * s.p50Ms)) / double(d.count());
+    return s;
 }
 
-void FrameLog::writeCsv(const std::string& path, uint64_t firstFrame) const {
-    FILE* f = openOrThrow(path);
-    std::fprintf(f, "frame,present_ns,gpu\n");
-    for (const auto& r : recs_)
-        if (r.frame >= firstFrame)
-            std::fprintf(f, "%llu,%lld,%d\n", (unsigned long long)r.frame, (long long)r.presentNs,
-                         r.gpu);
-    std::fclose(f);
+}  // namespace
+
+FrameStats computeStats(const std::vector<int64_t>& presentNs) {
+    if (presentNs.size() < 3) return statsFromIntervals({}, presentNs.size(), 0);
+    std::vector<double> ms;
+    ms.reserve(presentNs.size() - 1);
+    for (size_t i = 1; i < presentNs.size(); ++i)
+        ms.push_back(double(presentNs[i] - presentNs[i - 1]) / 1e6);
+    return statsFromIntervals(ms, presentNs.size(), presentNs.back() - presentNs.front());
 }
 
-void FrameLog::writeDetailCsv(const std::string& path) const {
-    FILE* f = openOrThrow(path);
-    std::fprintf(f,
-                 "frame,present_ns,gpu,gpu_begin_ns,gpu_end_ns,gpu_ms,submit_ns,done_ns,hash,"
-                 "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns\n");
-    for (const auto& r : recs_)
-        std::fprintf(f, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f,%lld\n",
+FrameLog::~FrameLog() {
+    for (FILE* f : {csv_, detail_})
+        if (f) std::fclose(f);  // no throw from a destructor; close() reports errors
+}
+
+void FrameLog::open(const std::string& csvPath, const std::string& detailPath, uint64_t firstFrame) {
+    close();
+    first_ = firstFrame;
+    csv_ = openOrThrow(csvPath);
+    std::fprintf(csv_, "frame,present_ns,gpu\n");
+    if (!detailPath.empty()) {
+        detail_ = openOrThrow(detailPath);
+        std::fprintf(detail_,
+                     "frame,present_ns,gpu,gpu_begin_ns,gpu_end_ns,gpu_ms,submit_ns,done_ns,hash,"
+                     "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns\n");
+    }
+}
+
+void FrameLog::add(const FrameRecord& r) {
+    ++added_;
+    if (detail_)
+        std::fprintf(detail_, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f,%lld\n",
                      (unsigned long long)r.frame, (long long)r.presentNs, r.gpu,
                      (long long)r.gpuBeginNs, (long long)r.gpuEndNs, r.gpuMs,
                      (long long)r.submitNs, (long long)r.doneNs, (unsigned long long)r.hash,
                      (long long)r.readyNs, (long long)r.waitRenderNs, (long long)r.waitCopyNs,
                      (long long)r.sleepLateNs, (long long)r.costNs, r.share0,
                      (long long)r.submitPhaseNs);
-    std::fclose(f);
+    if (r.frame < first_) return;
+    if (csv_)
+        std::fprintf(csv_, "%llu,%lld,%d\n", (unsigned long long)r.frame, (long long)r.presentNs, r.gpu);
+    if (counted_ == 0)
+        firstPresent_ = r.presentNs;
+    else
+        intervals_.add(double(r.presentNs - lastPresent_) / 1e6);
+    lastPresent_ = r.presentNs;
+    ++counted_;
+}
+
+void FrameLog::close() {
+    for (FILE** f : {&csv_, &detail_})
+        if (*f) {
+            if (std::fclose(*f) != 0) throw std::runtime_error("frame log: write failed");
+            *f = nullptr;
+        }
+}
+
+FrameStats FrameLog::stats() const {
+    const int64_t dur = lastPresent_ - firstPresent_;
+    if (intervals_.exact()) return statsFromIntervals(intervals_.values(), counted_, dur);
+    return statsFromDist(intervals_, counted_, dur);
 }
 
 void FrameLog::writeSummaryJson(const std::string& path, const FrameStats& s,

@@ -422,11 +422,12 @@ int main(int argc, char** argv) {
 
         // ---- frame loop: submit ahead in frame order, show in frame order
         const uint64_t total = uint64_t(a.warmup) + a.frames;
-        FrameLog log;
+        FrameLog log;  // streams the CSVs; memory stays flat for long runs
+        log.open(a.out + "/frames.csv", a.out + "/frames-detail.csv", a.warmup);
         std::deque<InFlight> q;
-        std::vector<double> copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;
+        Dist copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;  // fixed-size per-frame stats
         std::vector<int64_t> prevEnd(gpus.size(), 0);
-        std::vector<std::vector<double>> renderMs(gpus.size());
+        std::vector<Dist> renderMs(gpus.size());
         std::vector<uint64_t> perGpu(gpus.size(), 0);
         uint64_t nextSubmit = 0, hashed = 0;
         const int64_t runStart = monotonicNs();
@@ -593,14 +594,14 @@ int main(int argc, char** argv) {
             }
             if (rel != ~0ull) {
                 ++perGpu[x.gpu];
-                renderMs[x.gpu].push_back(rec.gpuMs);
-                holdMs.push_back(double(rec.presentNs - readyNs) / 1e6);
-                latMs.push_back(double(rec.presentNs - rec.submitNs) / 1e6);
-                readyLatMs.push_back(double(readyNs - rec.submitNs) / 1e6);
-                waitRMs.push_back(double(rec.waitRenderNs) / 1e6);
-                waitCMs.push_back(double(rec.waitCopyNs) / 1e6);
-                if (rec.sleepLateNs) lateMs.push_back(double(rec.sleepLateNs) / 1e6);
-                if (x.gpu != 0 && rec.gpuEndNs) copyMs.push_back(double(readyNs - rec.gpuEndNs) / 1e6);
+                renderMs[x.gpu].add(rec.gpuMs);
+                holdMs.add(double(rec.presentNs - readyNs) / 1e6);
+                latMs.add(double(rec.presentNs - rec.submitNs) / 1e6);
+                readyLatMs.add(double(readyNs - rec.submitNs) / 1e6);
+                waitRMs.add(double(rec.waitRenderNs) / 1e6);
+                waitCMs.add(double(rec.waitCopyNs) / 1e6);
+                if (rec.sleepLateNs) lateMs.add(double(rec.sleepLateNs) / 1e6);
+                if (x.gpu != 0 && rec.gpuEndNs) copyMs.add(double(readyNs - rec.gpuEndNs) / 1e6);
             }
             log.add(rec);
 
@@ -614,9 +615,8 @@ int main(int argc, char** argv) {
         const double wallS = double(monotonicNs() - runStart) / 1e9;
 
         // ---- outputs
-        const FrameStats s = log.stats(a.warmup);
-        log.writeCsv(a.out + "/frames.csv", a.warmup);
-        log.writeDetailCsv(a.out + "/frames-detail.csv");
+        log.close();
+        const FrameStats s = log.stats();
         char res[32];
         std::snprintf(res, sizeof res, "%ux%u", a.width, a.height);
         std::string gpuList, gpusJson = "[";
@@ -628,7 +628,7 @@ int main(int argc, char** argv) {
                           "%s{\"index\": %d, \"name\": \"%s\", \"frames\": %llu, \"render_ms_median\": %.4f, "
                           "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null}",
                           i ? ", " : "", gpus[i].info->ordinal, jsonEscape(gpus[i].info->name).c_str(),
-                          (unsigned long long)perGpu[i], pct(renderMs[i], 50));
+                          (unsigned long long)perGpu[i], renderMs[i].pct(50));
             gpusJson += buf;
         }
         gpusJson += "]";
@@ -656,11 +656,11 @@ int main(int argc, char** argv) {
                       "\"split_final\": \"%s\", \"split_updates\": %llu, "
                       "\"cost_ms_gpu0\": %.4f, \"cost_ms_gpu1\": %.4f, "
                       "\"wall_s\": %.3f",
-                      pct(copyMs, 50), pct(copyMs, 95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
-                      (unsigned long long)ts.slowCopies, pct(holdMs, 50), pct(holdMs, 95), pct(holdMs, 100),
-                      pct(latMs, 50), pct(latMs, 95), pct(latMs, 99), pct(readyLatMs, 50), pct(readyLatMs, 95),
-                      pct(waitRMs, 50), pct(waitRMs, 99), pct(waitCMs, 50), pct(waitCMs, 99), pct(lateMs, 50),
-                      pct(lateMs, 99), pct(lateMs, 100), split.sharesString().c_str(),
+                      copyMs.pct(50), copyMs.pct(95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
+                      (unsigned long long)ts.slowCopies, holdMs.pct(50), holdMs.pct(95), holdMs.pct(100),
+                      latMs.pct(50), latMs.pct(95), latMs.pct(99), readyLatMs.pct(50), readyLatMs.pct(95),
+                      waitRMs.pct(50), waitRMs.pct(99), waitCMs.pct(50), waitCMs.pct(99), lateMs.pct(50),
+                      lateMs.pct(99), lateMs.pct(100), split.sharesString().c_str(),
                       (unsigned long long)split.updates(), split.costNs(0) / 1e6,
                       gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0, wallS);
         log.writeSummaryJson(a.out + "/summary.json", s, cfg,
@@ -673,15 +673,15 @@ int main(int argc, char** argv) {
                     s.fps1pctLow, s.fps0p1pctLow, s.intervalCv, s.stutterRatio, s.runts);
         for (size_t i = 0; i < gpus.size(); ++i)
             std::printf("        gpu%d: %llu frames, render %.3f ms median\n", gpus[i].info->ordinal,
-                        (unsigned long long)perGpu[i], pct(renderMs[i], 50));
+                        (unsigned long long)perGpu[i], renderMs[i].pct(50));
         if (afr)
             std::printf("        copy to display GPU (render end -> ready) p50 %.3f p95 %.3f ms; %s copies %llu p50 %.3f p95 %.3f slow %llu\n",
-                        pct(copyMs, 50), pct(copyMs, 95), transport->name(), (unsigned long long)ts.copies,
+                        copyMs.pct(50), copyMs.pct(95), transport->name(), (unsigned long long)ts.copies,
                         ts.p50Ms, ts.p95Ms, (unsigned long long)ts.slowCopies);
-        std::printf("        pacer hold p50 %.3f p95 %.3f max %.3f ms  hashed %llu  wall %.2f s\n", pct(holdMs, 50),
-                    pct(holdMs, 95), pct(holdMs, 100), (unsigned long long)hashed, wallS);
+        std::printf("        pacer hold p50 %.3f p95 %.3f max %.3f ms  hashed %llu  wall %.2f s\n", holdMs.pct(50),
+                    holdMs.pct(95), holdMs.pct(100), (unsigned long long)hashed, wallS);
         std::printf("        latency submit->shown p50 %.3f p95 %.3f p99 %.3f ms (submit->ready p50 %.3f)\n",
-                    pct(latMs, 50), pct(latMs, 95), pct(latMs, 99), pct(readyLatMs, 50));
+                    latMs.pct(50), latMs.pct(95), latMs.pct(99), readyLatMs.pct(50));
         std::printf("        split %s (final shares %s, %llu changes), cost/frame gpu0 %.3f gpu1 %.3f ms\n",
                     splitName.c_str(), split.sharesString().c_str(), (unsigned long long)split.updates(),
                     split.costNs(0) / 1e6, gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0);

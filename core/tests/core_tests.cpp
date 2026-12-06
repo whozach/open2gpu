@@ -2,12 +2,15 @@
 #include "afr/pacer.h"
 #include "afr/router.h"
 #include "afr/split.h"
+#include "metrics/dist.h"
 #include "metrics/frame_log.h"
 #include "vk/instance.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <random>
 #include <vector>
 
@@ -218,12 +221,90 @@ static void testSplit() {
     CHECK(steadyMoves <= 3);
 }
 
+// Fixed-size distribution: identical to sorting while exact, close after.
+static void testDist() {
+    std::mt19937_64 rng(7);
+    std::lognormal_distribution<double> ln(std::log(7.0), 0.3);
+    std::vector<double> v;
+    Dist small(1u << 30), big(1000);  // 'big' switches to the histogram after 1000 values
+    for (int i = 0; i < 200000; ++i) {
+        double x = ln(rng);
+        if (i % 997 == 0) x = 60.0 + double(i % 5);  // a few long hitches
+        if (i % 1999 == 0) x = -0.02;                // and negative values (clock skew)
+        v.push_back(x);
+        small.add(x);
+        big.add(x);
+    }
+    CHECK(small.exact() && !big.exact());
+    CHECK(big.values().empty());
+    std::vector<double> s = v;
+    std::sort(s.begin(), s.end());
+    const double tol = 1.6e-5 * 70.0;  // half a bin at the largest value, ms
+    for (double p : {0.0, 1.0, 50.0, 95.0, 99.0, 99.9, 100.0}) {
+        CHECK(small.pct(p) == small.pct(p));
+        CHECK(std::fabs(big.pct(p) - small.pct(p)) <= tol);
+    }
+    CHECK(big.min() == s.front() && big.max() == s.back());
+    for (double f : {0.01, 0.001}) CHECK(std::fabs(big.lowFps(f) - small.lowFps(f)) / small.lowFps(f) < 1e-5);
+    CHECK(std::fabs(big.mean() - small.mean()) < 1e-9);
+    CHECK(std::labs(long(big.countBelow(3.5)) - long(small.countBelow(3.5))) <= 2);
+    // Only values in the one bin around x (0.26 us wide at 10 ms, ~3 values here) can differ.
+    CHECK(std::labs(long(big.countAbove(10.0)) - long(small.countAbove(10.0))) <= 8);
+    std::printf("dist: countBelow(3.5) %zu vs %zu, countAbove(10) %zu vs %zu, p99 %.6f vs %.6f\n", big.countBelow(3.5),
+                small.countBelow(3.5), big.countAbove(10.0), small.countAbove(10.0), big.pct(99), small.pct(99));
+    CHECK(big.rank(v.size() / 2) > 6.0 && big.rank(v.size() / 2) < 8.0);
+
+    // FrameLog stats: identical to computeStats below the cap, close above it.
+    for (size_t n : {size_t(500), size_t(60000)}) {
+        std::vector<int64_t> t;
+        int64_t now = 1'000'000'000;
+        FrameLog log;
+        const std::string dir = "/tmp/o2g-core-test-framelog";
+        std::system(("mkdir -p " + dir).c_str());
+        log.open(dir + "/frames.csv", "", 10);
+        for (size_t f = 0; f < n + 10; ++f) {
+            now += int64_t(ln(rng) * 1e6) + (f % 5 == 0 ? 3'000'000 : 0);
+            FrameRecord r;
+            r.frame = f;
+            r.presentNs = now;
+            r.gpu = int(f % 2);
+            log.add(r);
+            if (f >= 10) t.push_back(now);
+        }
+        log.close();
+        const FrameStats a = log.stats(), b = computeStats(t);
+        if (n == 500) {
+            CHECK(a.p50Ms == b.p50Ms && a.p99Ms == b.p99Ms && a.fps1pctLow == b.fps1pctLow);
+            CHECK(a.intervalCv == b.intervalCv && a.runts == b.runts && a.avgFps == b.avgFps);
+        } else {
+            CHECK(a.frames == b.frames && a.avgFps == b.avgFps && a.maxMs == b.maxMs && a.minMs == b.minMs);
+            CHECK(std::fabs(a.p50Ms - b.p50Ms) < 1e-3 && std::fabs(a.p99Ms - b.p99Ms) < 1e-3);
+            CHECK(std::fabs(a.fps1pctLow - b.fps1pctLow) / b.fps1pctLow < 1e-4);
+            CHECK(std::fabs(a.intervalCv - b.intervalCv) < 1e-9);
+            CHECK(std::labs(long(a.runts) - long(b.runts)) <= 2);
+            CHECK(std::fabs(a.stutterRatio - b.stutterRatio) < 1e-4);
+        }
+        // The CSV has every counted frame, in the shared format.
+        FILE* f = std::fopen((dir + "/frames.csv").c_str(), "r");
+        CHECK(f != nullptr);
+        size_t lines = 0;
+        char buf[128];
+        if (f) {
+            CHECK(std::fgets(buf, sizeof buf, f) && std::string(buf) == "frame,present_ns,gpu\n");
+            while (std::fgets(buf, sizeof buf, f)) ++lines;
+            std::fclose(f);
+        }
+        CHECK(lines == n);
+    }
+}
+
 int main() {
     testPci();
     testRouter();
     testStats();
     testPacer();
     testSplit();
+    testDist();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

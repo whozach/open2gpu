@@ -6,6 +6,7 @@
 
 #include "afr/transport.h"
 #include "link/frame_link.h"
+#include "metrics/dist.h"
 
 #include <algorithm>
 #include <deque>
@@ -36,13 +37,12 @@ public:
     Stats stats() const override {
         const_cast<LinkTransport*>(this)->harvest();
         Stats st;
-        st.copies = ms_.size();
-        for (double m : ms_) st.slowCopies += m > 6.0;
-        if (!ms_.empty()) {
-            std::vector<double> v = ms_;
-            std::sort(v.begin(), v.end());
-            st.p50Ms = v[v.size() / 2];
-            st.p95Ms = v[std::min(v.size() - 1, size_t(double(v.size()) * 0.95))];
+        const size_t n = ms_.count();
+        st.copies = n;
+        st.slowCopies = slow_;
+        if (n) {
+            st.p50Ms = ms_.rank(n / 2);
+            st.p95Ms = ms_.rank(std::min(n - 1, size_t(double(n) * 0.95)));
         }
         return st;
     }
@@ -71,7 +71,9 @@ private:
                 }
                 break;
             }
-            ms_.push_back(double(tm.dstEnd - tm.srcBegin) / 1e6);
+            const double ms = double(tm.dstEnd - tm.srcBegin) / 1e6;
+            ms_.add(ms);
+            slow_ += ms > 6.0;
             pending_.pop_front();
         }
     }
@@ -80,7 +82,8 @@ private:
     VkExtent2D extent_;
     VkFormat format_;
     std::deque<uint64_t> pending_;
-    std::vector<double> ms_;
+    o2g::core::Dist ms_;  // fixed size for long runs
+    uint64_t slow_ = 0;
 };
 
 }  // namespace afrtest
