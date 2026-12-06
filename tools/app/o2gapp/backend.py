@@ -160,7 +160,7 @@ class Backend(QObject):
         if st == "running":
             return f"Running since {time.strftime('%H:%M', time.localtime(r.get('started', 0)))}"
         code = r.get("exit_code")
-        res = ("stopped" if st == "stopped" else "refused by GPU guard" if st == "refused"
+        res = ("stopped" if st == "stopped" else "not started" if st == "refused"
                else ("ok" if code == 0 else f"exit {code}"))
         g = r.get("guard_rc")
         if g is not None and g >= 3:
@@ -209,8 +209,8 @@ class Backend(QObject):
                 self.toast.emit(f"GPU guard rc {g}: stop all GPU work and report. Details: guard.* in the run folder.",
                                 "error")
             elif rec.get("state") == "refused":
-                self.toast.emit(f"The GPU guard refused {rec.get('profile_name')} (rc {rec.get('guard_pre_rc')}). "
-                                "Nothing was started.", "error")
+                self.toast.emit(f"{rec.get('profile_name')} was not started: {rec.get('refused') or 'refused'}.",
+                                "error")
             elif rec.get("stopped_by_user"):
                 self.toast.emit(f"{rec.get('profile_name')} stopped.", "info")
             else:

@@ -71,6 +71,8 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
   folder>` before the program and `GUARD post <run folder>` after it, also after Stop. A non-zero
   `pre` starts nothing (run state "refused"). `post` 2 = correctable PCIe errors, logged; 3 or more =
   stop all GPU work and report: the app shows an error and the run is marked red. `none` turns it off.
+- **Stop file:** while `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the guard's folder:
+  `<dir>/tools/guard.sh` -> `<dir>/GPU_STOP`), no launch starts; `run.sh` checks it again at start.
 - Smoke tests run one at a time, with at least 10 s idle after the previous run.
 - Stop only signals the run's own process group (then `wineserver -k` for the run's own prefix).
   Nothing is killed by name; the app never attaches to or injects into a running process.

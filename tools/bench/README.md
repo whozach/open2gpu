@@ -68,6 +68,15 @@ that takes longer than 120 s counts as rc 3. The guard writes its own files into
 `guard.pre.out` / `guard.post.out` keep its output and rc. `summary.json` has `run.guard`,
 `run.guard_pre_rc`, `run.guard_post_rc`, and the notes say `guard rc=<n>`.
 
+**Stop file:** while `GPU_STOP` exists, `run`, `selftest` and `run-afr-compare.sh` start no GPU run
+(with or without a guard); a series checks it again before each run. Its place is
+`$O2G_GPU_STOP_FILE`, else `GPU_STOP` in the folder above the guard's folder
+(`<dir>/tools/guard.sh` -> `<dir>/GPU_STOP`). The runners never create or remove it.
+
+The busy check of `run-afr-compare.sh` reads process names from `/proc/<pid>/stat` only, not
+`pgrep -f`/`ps`: reading another process's command line can block forever behind a process stuck
+in the GPU driver.
+
 ## Frame-time sources, and which one for games
 | source | from | GPU per frame | notes |
 |---|---|---|---|

@@ -13,6 +13,11 @@ set -euo pipefail
 if [[ -n "${RUN_PROFILE:-}" && -z "${O2G_GPU_GUARD:-}" ]]; then
     echo "RUN_PROFILE uses the GPUs: set O2G_GPU_GUARD=<guard script> (or =none on purpose)" >&2; exit 2
 fi
+if [[ -n "${RUN_PROFILE:-}" ]]; then
+    STOPF=${O2G_GPU_STOP_FILE:-}
+    [[ -z $STOPF && $O2G_GPU_GUARD != none ]] && STOPF="$(cd "$(dirname "$O2G_GPU_GUARD")/.." && pwd)/GPU_STOP"
+    if [[ -n $STOPF && -e $STOPF ]]; then echo "GPU_STOP is set ($STOPF): no GPU run starts" >&2; exit 3; fi
+fi
 OUT=${1:?out dir}
 MODE=${2:-}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -62,7 +67,9 @@ o=[]; walk(json.load(sys.stdin), o); print("windows:", o)'
     page() { QT_QPA_PLATFORM=wayland timeout 5 "$HERE/open2gpu" --page "$1" "${@:2}"; }   # hands over and exits
     shot 00-start
     for p in games live runs settings; do page "$p"; sleep 1.2; shot "page-$p"; done
-    echo "app processes: $(pgrep -c -f "$HERE/open2gpu" || true) (1 = single instance held)"
+    # count by /proc/<pid>/stat name only (cmdline reads can hang behind a process stuck in the driver)
+    n=0; for f in /proc/[0-9]*/stat; do IFS= read -r l < "$f" 2>/dev/null && [[ $l == *"(open2gpu)"* ]] && n=$((n+1)); done
+    echo "app processes: $n (1 = single instance held)"
 
     if [[ -n "${RUN_PROFILE:-}" ]]; then
         "$HERE/open2gpu" run "$RUN_PROFILE"

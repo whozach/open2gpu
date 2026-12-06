@@ -20,6 +20,8 @@
 #   --guard PATH       GPU guard, called as `PATH pre|post <run folder>` around EVERY GPU run, the
 #                      calibration included (default $O2G_GPU_GUARD); post rc >= 3 stops the series
 #   --no-guard         run without a guard (must be explicit)
+#   Stop file: while $O2G_GPU_STOP_FILE (default: GPU_STOP in the folder above the guard's folder)
+#   exists, nothing starts, and the series ends before its next GPU run.
 #   --gap-seconds N    idle time between GPU runs (default 10)
 # Output: DIR/<run>/ (o2g-bench run folders), DIR/results.md (table + settings), stdout.
 set -euo pipefail
@@ -53,11 +55,23 @@ OUT=${OUT:-bench-runs/afr-compare-$(date +%Y%m%d-%H%M%S)}
 [[ -n $GUARD ]] || { echo "no GPU guard: pass --guard PATH or set O2G_GPU_GUARD (or --no-guard)" >&2; exit 2; }
 [[ $GUARD == none || -x $GUARD ]] || { echo "GPU guard not executable: $GUARD" >&2; exit 2; }
 if [[ $GUARD == none ]]; then BENCH_GUARD=(--no-guard); else BENCH_GUARD=(--guard "$GUARD"); fi
+STOPF=${O2G_GPU_STOP_FILE:-}
+[[ -z $STOPF && $GUARD != none ]] && STOPF="$(cd "$(dirname "$GUARD")/.." && pwd)/GPU_STOP"
+stop_set() { [[ -n $STOPF && -e $STOPF ]] && { echo "GPU_STOP is set ($STOPF): no GPU run starts" >&2; return 0; }; return 1; }
+stop_set && exit 6
 mkdir -p "$OUT"
 
-# 1. never measure on top of someone else's GPU test
-busy=$(pgrep -a -f '(^|/)(afrtest|o2g_link_test|linktest|gpuload|d3d11smoke|GravityMark[^ ]*|heaven|valley)( |$)|gamescope .*--backend headless' \
-       | grep -v -e run-afr-compare -e pgrep || true)
+# 1. never measure on top of someone else's GPU test. Names come from /proc/<pid>/stat only: reading
+#    other processes' cmdline/environ (pgrep -f, ps) can block forever behind a process stuck in the driver.
+busy=""
+for f in /proc/[0-9]*/stat; do
+    IFS= read -r line < "$f" 2>/dev/null || continue
+    comm=${line#*(}; comm=${comm%)*}
+    case $comm in
+        afrtest|o2g_link_test|linktest|gpuload|d3d11smoke*|GravityMark*|heaven*|valley*|gamescope*)
+            pid=${f#/proc/}; busy+="${pid%/stat} $comm"$'\n' ;;
+    esac
+done
 if [[ -n $busy && $FORCE -eq 0 ]]; then
     echo "another GPU test seems to be running; not starting (use --force to override):" >&2
     echo "$busy" | cut -c1-120 >&2
@@ -72,6 +86,7 @@ has_afr=0
 if [[ -z $STEPS ]]; then
     echo "== calibrating scene cost on GPU1 (target ${TARGET} ms/frame at $SIZE)"
     cal="$OUT/calibrate"; mkdir -p "$cal"     # kept: holds the guard files of this GPU run
+    stop_set && exit 6
     if [[ $GUARD != none ]]; then "$GUARD" pre "$cal" || { echo "GPU guard refused the calibration run" >&2; exit 6; }; fi
     calrc=0
     "$AFRTEST" --gpu gpu1 --size "$SIZE" --target-ms "$TARGET" --frames 30 --warmup 10 --out "$cal" > "$cal/log" 2>&1 || calrc=$?
@@ -100,6 +115,7 @@ for r in $RUNS; do
         *) echo "unknown run '$r' (use gpu0, gpu1, afr)" >&2; exit 2 ;;
     esac
     if (( did_gpu_run )); then echo "== idle ${GAP} s before the next GPU run"; sleep "$GAP"; fi
+    stop_set && exit 6
     echo "== run $r: afrtest ${args[*]} ${common[*]}"
     set +e
     "$BENCH" run "${BENCH_GUARD[@]}" --label "$r" --out "$OUT/$r" --mode "$mode" --scene "afrtest-steps$STEPS" --resolution "$SIZE" \

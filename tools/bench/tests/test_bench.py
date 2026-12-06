@@ -259,12 +259,18 @@ class GuardHook(unittest.TestCase):
         nvml.Nvml = FakeNvml
         cli.gpu_processes = lambda n: []
         FakeNvml.made = 0
+        self._stopf = os.environ.get("O2G_GPU_STOP_FILE")
+        os.environ["O2G_GPU_STOP_FILE"] = os.path.join(self.dir, "GPU_STOP")
 
     def tearDown(self):
         from o2gbench import cli, nvml
         nvml.Nvml, cli.gpu_processes, env = self._saved
         if env is not None:
             os.environ["O2G_GPU_GUARD"] = env
+        if self._stopf is None:
+            os.environ.pop("O2G_GPU_STOP_FILE", None)
+        else:
+            os.environ["O2G_GPU_STOP_FILE"] = self._stopf
         self.tmp.cleanup()
 
     def guard(self, pre_rc, post_rc):
@@ -283,6 +289,20 @@ class GuardHook(unittest.TestCase):
         a = ap.parse_args(["--out", os.path.join(self.dir, "run"), "--idle-seconds", "0", "--frames", "none"]
                           + extra + ["--", "true"])
         return cli.cmd_run(a, quiet=True)
+
+    def test_stop_file_refuses_before_anything(self):
+        from o2gbench import guard
+        open(os.environ["O2G_GPU_STOP_FILE"], "w").close()
+        for extra in (["--guard", self.guard(0, 0)], ["--no-guard"]):
+            with self.assertRaises(guard.GuardError):
+                self.run_cli(extra)
+        self.assertEqual(FakeNvml.made, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "run", "guard.calls")))
+
+    def test_stop_file_next_to_guard_folder(self):
+        from o2gbench import guard
+        os.environ.pop("O2G_GPU_STOP_FILE")
+        self.assertEqual(guard.stop_file("/x/testing/tools/g.sh"), "/x/testing/GPU_STOP")
 
     def test_no_guard_refuses(self):
         from o2gbench import guard

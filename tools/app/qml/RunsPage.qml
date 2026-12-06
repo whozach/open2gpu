@@ -75,7 +75,7 @@ Item {
                                 width: parent.width; elide: Text.ElideRight
                                 color: Theme.muted; font.pixelSize: Theme.fs12
                                 text: row.modelData.when + " · " + row.modelData.duration + " · "
-                                      + (row.modelData.state === "running" ? "running" : row.modelData.state === "stopped" ? "stopped" : row.modelData.state === "refused" ? "guard refused" : "exit " + row.modelData.exit_code)
+                                      + (row.modelData.state === "running" ? "running" : row.modelData.state === "stopped" ? "stopped" : row.modelData.state === "refused" ? "not started" : "exit " + row.modelData.exit_code)
                                       + (row.modelData.guard_rc !== undefined && row.modelData.guard_rc !== null ? " · guard " + row.modelData.guard_rc : "")
                                       + (row.modelData.enabled ? " · on" : " · off")
                             }

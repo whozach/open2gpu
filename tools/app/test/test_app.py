@@ -13,13 +13,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.dont_write_bytecode = True
 
 
+def launcher_group(pgid):
+    """Pids in process group pgid, from /proc/<pid>/stat only (no cmdline reads)."""
+    out = []
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    if int(f.read().rsplit(")", 1)[1].split()[2]) == pgid:
+                        out.append(int(d))
+            except (OSError, ValueError, IndexError):
+                pass
+    return out
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-                                                     "O2G_GPU_GUARD")}
+                                                     "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE")}
         os.environ.pop("O2G_GPU_GUARD", None)
+        os.environ.pop("O2G_GPU_STOP_FILE", None)
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")
         os.environ["XDG_STATE_HOME"] = str(self.root / "s")
         os.environ["XDG_DATA_HOME"] = str(self.root / "d")
@@ -237,8 +252,7 @@ class TestRunner(Base):
                 time.sleep(0.05)
             rec = launcher.read_record(rec["dir"])
             self.assertEqual(rec["state"], "stopped")
-            out = subprocess.run(["pgrep", "-g", str(rec["pid"])], capture_output=True, text=True).stdout.strip()
-            self.assertEqual(out, "")                      # the whole group is gone
+            self.assertEqual(launcher_group(rec["pid"]), [])  # the whole group is gone
             self.assertIsNone(bystander.poll())            # an unrelated process is untouched
         finally:
             bystander.kill()
@@ -341,6 +355,37 @@ class TestGuard(Base):
         p = profiles.Profile(id="n", name="N", kind="native", command="true", enabled=False)
         pl = launcher.plan(p, profiles.Settings(gpu_guard=str(self.root / "missing.sh")))
         self.assertTrue(any("GPU guard" in e for e in pl.errors))
+
+    def test_stop_file_blocks_plan_and_script(self):
+        from o2gapp import launcher, profiles
+        g = self.root / "testing/tools/guard.sh"
+        g.parent.mkdir(parents=True)
+        g.write_text("#!/bin/sh\nexit 0\n")
+        g.chmod(0o755)
+        stopf = self.root / "testing/GPU_STOP"
+        s = profiles.Settings(gpu_guard=str(g))
+        p = profiles.Profile(id="n", name="N", kind="native", command="sh -c 'touch ran'", enabled=False)
+        stopf.write_text("x")
+        self.assertTrue(any("GPU_STOP" in e for e in launcher.plan(p, s).errors))
+        stopf.unlink()
+        pl = launcher.plan(p, s)
+        self.assertEqual(pl.errors, [])
+        stopf.write_text("x")                     # appears after planning: run.sh still refuses
+        r = launcher.Runner()
+        rec = r.start(pl, p)
+        for _ in range(100):
+            if not r.active():
+                break
+            time.sleep(0.05)
+        rec = launcher.read_record(rec["dir"])
+        self.assertEqual(rec["state"], "refused")
+        self.assertIn("GPU_STOP", rec["refused"])
+        self.assertFalse((Path(rec["dir"]) / "ran").exists())
+        os.environ["O2G_GPU_STOP_FILE"] = str(self.root / "elsewhere")
+        try:
+            self.assertEqual(launcher.stop_file_for(str(g)), str(self.root / "elsewhere"))
+        finally:
+            os.environ.pop("O2G_GPU_STOP_FILE")
 
     def test_test_runs_keep_a_gap(self):
         from o2gapp import launcher, paths, profiles

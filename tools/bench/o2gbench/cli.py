@@ -182,6 +182,7 @@ def cmd_run(a, quiet=False):
         raise SystemExit("usage: o2g-bench run [options] -- <command...>")
     cmd = a.command[1:] if a.command[0] == "--" else a.command
     guard = gd.resolve(getattr(a, "guard", None), getattr(a, "no_guard", False))
+    gd.check_stop(guard)
     label = a.label or re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(cmd[0]))[:40]
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     rundir = os.path.abspath(a.out or os.path.join("bench-runs", f"{stamp}-{label}"))

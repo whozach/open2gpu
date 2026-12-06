@@ -49,6 +49,7 @@ def find_afrtest():
 def run(a):
     global GUARD_ARGS
     g = guard.resolve(a.guard, a.no_guard)      # checked before anything starts
+    guard.check_stop(g)
     GUARD_ARGS = ["--guard", g] if g else ["--no-guard"]
     results = []
     print("1. unit tests")

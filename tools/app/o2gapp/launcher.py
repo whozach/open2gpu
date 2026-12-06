@@ -19,6 +19,8 @@ from . import paths, profiles, safety
 EXIT_TAG = "open2gpu: exit="
 GUARD_TAG = "open2gpu: guard rc="
 GUARD_PRE_TAG = "open2gpu: guard pre rc="
+REFUSED_TAG = "open2gpu: refused: "
+STOP_NAME = "GPU_STOP"       # while this file exists, no GPU run starts
 REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs
@@ -76,6 +78,14 @@ def guard_for(s):
     return "" if g in ("", "none") else str(Path(g).expanduser())
 
 
+def stop_file_for(guard):
+    """$O2G_GPU_STOP_FILE, else GPU_STOP in the folder above the guard's folder; '' = unknown."""
+    env = os.environ.get("O2G_GPU_STOP_FILE", "").strip()
+    if env:
+        return env
+    return str(Path(guard).resolve().parent.parent / STOP_NAME) if guard else ""
+
+
 def gap_problem(kind, now=None):
     """A test run must not start while another run is active or within TEST_GAP_S of the last one."""
     if kind != "test":
@@ -96,6 +106,9 @@ def plan(p, s, now=None, check=True):
     errs = (profiles.validate(p) + safety.check(p, s, wine)) if check else []
     if check and guard and not os.access(guard, os.X_OK):
         errs.append(f"GPU guard not found or not executable: {guard}")
+    stopf = stop_file_for(guard)
+    if check and stopf and os.path.exists(stopf):
+        errs.append(f"{STOP_NAME} is set ({stopf}): no GPU run starts until it is removed.")
     if check and gap_problem(p.kind, now):
         errs.append(gap_problem(p.kind, now))
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
@@ -178,6 +191,9 @@ def plan(p, s, now=None, check=True):
         wrapped = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + wrapped
     out = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.",
            "set -u", f"cd {q(str(run_dir))} || exit 1"]
+    if stopf:
+        out += [f"if [ -e {q(stopf)} ]; then echo \"{REFUSED_TAG}{STOP_NAME} is set\"; "
+                f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     if guard:
         out += [f"# GPU guard around the run: pre must pass; post rc >= 3 means stop all GPU work",
                 # Stop (SIGTERM to the group) must not skip the post check: the shell waits for the
@@ -185,7 +201,7 @@ def plan(p, s, now=None, check=True):
                 "trap 'echo \"open2gpu: stop requested\"' TERM INT HUP",
                 f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} pre {q(str(run_dir))}; g=$?",
                 f'echo "{GUARD_PRE_TAG}$g"',
-                f'if [ $g -ne 0 ]; then echo "open2gpu: the GPU guard refused this run"; '
+                f'if [ $g -ne 0 ]; then echo "{REFUSED_TAG}the GPU guard refused this run"; '
                 f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     out += [" ".join(q(c) for c in wrapped), "rc=$?"]
     if guard:
@@ -244,13 +260,25 @@ def prefix_procs(prefix, since_ticks):
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
+        # Filter on /proc/<pid>/stat first. Reading another process's environ can block forever
+        # when that process is stuck in the driver, so only Wine-looking processes started after
+        # the run, and not in uninterruptible sleep, are read at all.
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                raw = f.read()
+            comm = raw[raw.index("(") + 1:raw.rindex(")")]
+            rest = raw.rsplit(")", 1)[1].split()
+            state, st = rest[0], int(rest[19])
+        except (OSError, ValueError, IndexError):
+            continue
+        if st < since_ticks or state == "D" or not (comm.endswith(".exe") or comm.startswith("wine")):
+            continue
         try:
             with open(f"/proc/{d}/environ", "rb") as f:
                 env = f.read().split(b"\0")
         except OSError:
             continue
-        st = _proc_start(int(d))
-        if want in env and st is not None and st >= since_ticks:
+        if want in env:
             out.append((int(d), st))
     return out
 
@@ -329,12 +357,25 @@ def settle_dead(rec):
     return rec
 
 
+def _refused_from_log(log_path):
+    try:
+        with open(log_path, "rb") as f:
+            head = f.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    for line in head.splitlines():
+        if line.startswith(REFUSED_TAG):
+            return line[len(REFUSED_TAG):].strip()
+    return ""
+
+
 def _guard_fields(rec):
     log = Path(rec["dir"]) / "log.txt"
     rec["guard_pre_rc"] = tag_from_log(log, GUARD_PRE_TAG)
     rec["guard_rc"] = tag_from_log(log, GUARD_TAG)
-    if rec.get("exit_code") == REFUSED_EXIT and rec["guard_pre_rc"] not in (None, 0):
-        rec["state"] = "refused"
+    why = _refused_from_log(log)
+    if why:
+        rec["state"], rec["refused"] = "refused", why
     return rec
 
 
