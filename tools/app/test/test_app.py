@@ -1103,5 +1103,61 @@ class TestOverlayModel(unittest.TestCase):
         self.assertEqual(m.snapshot()["gpus"][0]["util_pct"], 41)
 
 
+class TestFeedTail(Base):
+    """Following a live frame CSV: half-written lines, truncation, replacement, missing file."""
+
+    def tail(self):
+        from o2gapp import overlay
+        self.csv = self.root / "frames.csv"
+        m = overlay.OverlayModel(split="2:3")
+        return overlay.FeedTail(str(self.csv), m), m
+
+    def test_partial_last_line_waits_for_its_newline(self):
+        t, m = self.tail()
+        self.assertEqual(t.poll(), 0)                          # no file yet
+        self.csv.write_text("frame,present_ns,gpu\n0,1000000,0\n1,17")
+        self.assertEqual(t.poll(), 1)
+        with open(self.csv, "a") as f:
+            f.write("000000,1\n2,33000000,1\n")
+        self.assertEqual(t.poll(), 2)
+        self.assertEqual([(r.frame, r.present_ns, r.gpu) for r in m.frames],
+                         [(0, 1000000, 0), (1, 17000000, 1), (2, 33000000, 1)])
+        self.assertEqual(t.poll(), 0)
+        self.assertLess(t.idle_s(), 5)
+
+    def test_broken_lines_are_skipped(self):
+        t, m = self.tail()
+        self.csv.write_text("frame,present_ns,gpu\n0,1000000,0\nxx,yy\n1,2000000,1\n")
+        self.assertEqual(t.poll(), 2)
+        self.assertEqual(t.bad_lines, 1)
+
+    def test_truncated_file_starts_over(self):
+        t, m = self.tail()
+        self.csv.write_text("frame,present_ns,gpu\n" + "".join(f"{i},{(i + 1) * 10**7},{i % 2}\n" for i in range(50)))
+        self.assertEqual(t.poll(), 50)
+        with open(self.csv, "w") as f:                         # same file, truncated and rewritten
+            f.write("frame,present_ns,gpu\n0,500,0\n1,600,1\n")
+        self.assertEqual(t.poll(), 2)
+        self.assertEqual(t.resets, 1)
+        self.assertEqual(m.total, 2)
+
+    def test_replaced_file_starts_over(self):
+        t, m = self.tail()
+        self.csv.write_text("frame,present_ns,gpu\n" + "".join(f"{i},{(i + 1) * 10**7},0\n" for i in range(5)))
+        self.assertEqual(t.poll(), 5)
+        new = self.root / "frames.new"
+        new.write_text("frame,present_ns,gpu\n" + "".join(f"{i},{(i + 1) * 10**6},1\n" for i in range(9)))
+        os.replace(new, self.csv)                              # a new file under the same name
+        self.assertEqual(t.poll(), 9)
+        self.assertEqual(t.resets, 1)
+        self.assertEqual({r.gpu for r in m.frames}, {1})
+
+    def test_foreign_file_gives_nothing(self):
+        t, m = self.tail()
+        self.csv.write_text("a,b,c\n1,2,3\n")
+        self.assertEqual(t.poll(), 0)
+        self.assertEqual(m.total, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

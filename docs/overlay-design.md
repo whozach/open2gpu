@@ -53,13 +53,18 @@ everything including AFR pacing. It is not visible inside a fullscreen game on a
 
 Code: `tools/app/o2gapp/overlay.py` (model) and `tools/app/qml/OverlayPanel.qml` (panel). Nothing is drawn in
 the game, no layer is loaded and no game process is touched: the model reads frame records and the panel is
-an ordinary app item. It is not shown in the app yet.
+an ordinary app item, shown on the app's Live page.
 
 - **Input record** (`FrameRecord`): `frame`, `present_ns`, `gpu`, and optional `present_call_ns`, `gpu_done_ns`
   and a copy time (`copy_ns`, or `wait_copy_ns` as the AFR test programs write it). These are the frame CSV
   columns the render build writes today (`frame,present_ns,gpu,present_call_ns,gpu_done_ns`), so the same
   reader serves the CSV, the bench runner and a future live feed. `FeedParser` reads CSV lines; unknown columns
   are ignored, broken lines skipped.
+- **Live feed today** (`FeedTail`): follows the run's growing frame CSV, the file the render build already
+  writes. A last line without its newline waits for the rest; a file truncated in place or replaced by a new
+  one (new inode) is read again from the start and the model is cleared; a missing file gives nothing yet.
+  The app polls it with the Live page's frame reader (about 4 times a second), so the panel lags the game by
+  up to a quarter second plus the build's write buffering.
 - **Model** (`OverlayModel`): keeps the last 5 s of frames and gives a snapshot: mode (`off`, `waiting`,
   `single`, `afr`: AFR when frames from two GPUs are seen), split and pacer as configured, FPS, average frame
   time, 1 % low (from the 99th-percentile frame time), worst frame time, the last 240 frame intervals with the
@@ -67,13 +72,16 @@ an ordinary app item. It is not shown in the app yet.
   sampler, and `stale` when no frame arrived for 1 s. A value the feed does not carry is `None` and the panel
   says "not measured"; nothing is estimated.
 - **Panel** (`OverlayPanel.qml`): header with the mode, FPS and frame figures, a bar per frame interval coloured
-  by the GPU that rendered it, a share bar, and a line with copy time and GPU load.
+  by the GPU that rendered it (as many of the newest as fit at 3 px a bar), a share bar, the copy time and the
+  GPU load. The header says "Waiting for frames", "No new frames" (amber border) or "Run ended"; with `GPU_STOP`
+  set the GPU line says the readings are paused.
 - **Tests**: model tests on synthetic frames (`overlay.fake_frames`: 2:3 split, slow frames, copy time, one GPU,
   stale feed, out-of-order records) and an offscreen render test (software Qt) that checks the bar colours follow
-  the split and that a waiting panel draws no bars. CPU only.
+  the split and that a waiting panel draws no bars. Feed tests: half-written lines, truncation, replacement,
+  missing file, broken lines; the app's Live overlay with a growing log, an ended run and `GPU_STOP`. CPU only.
 
-Still to decide with the render-core owners: the live transport (shared-memory ring or Unix socket) and whether
-the build adds a copy-time column.
+Still to decide with the render-core owners: a lower-latency transport than the file (shared-memory ring or
+Unix socket) and whether the build adds a copy-time column.
 
 ## Open points
 - Checked: MangoHud's `gpu_list` index matches NVML's order on this PC (0 = the desktop GPU, 1 = the

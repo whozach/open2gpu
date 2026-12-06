@@ -8,6 +8,8 @@ Nothing here hooks a game, injects code or loads a Vulkan layer; it reads record
 A field the feed does not carry is None ("not measured"), never a guess.
 """
 import collections
+import os
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -67,6 +69,80 @@ class FeedParser:
             return None
 
 
+class FeedTail:
+    """Follows a growing frame CSV and feeds an OverlayModel.
+
+    Handles what a live file does: a last line still being written (kept until its newline arrives),
+    a file truncated in place or replaced by a new one (inode change; reading starts over and the model
+    is cleared), and a file that does not exist yet. Reads at most `chunk` bytes per poll.
+    """
+
+    def __init__(self, path, model, chunk=4 << 20):
+        self.path = path
+        self.model = model
+        self.chunk = chunk
+        self.pos = 0
+        self.ino = None
+        self.partial = b""
+        self.parser = FeedParser()
+        self.resets = 0
+        self.bad_lines = 0
+        self.last_new = None
+
+    def _restart(self):
+        self.pos = 0
+        self.partial = b""
+        self.parser = FeedParser()
+        self.model.reset()
+        self.resets += 1
+
+    def poll(self):
+        """Read what was appended since the last poll; returns the number of new frame records."""
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return 0
+        if self.ino is not None and (st.st_ino != self.ino or st.st_size < self.pos):
+            self._restart()                       # replaced or truncated: start over
+        self.ino = st.st_ino
+        if st.st_size == self.pos:
+            return 0
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read(self.chunk)
+                self.pos = f.tell()
+        except OSError:
+            return 0
+        data = self.partial + data
+        lines = data.split(b"\n")
+        self.partial = lines.pop()                # no newline yet: maybe half a line, wait for the rest
+        n = 0
+        for raw in lines:
+            text = raw.decode("utf-8", "replace")
+            was_header = self.parser.cols is None and text.strip() != ""
+            try:
+                rec = self.parser.line(text)
+            except ValueError:                    # not a frame feed header
+                self.bad_lines += 1
+                continue
+            if rec is None:
+                if text.strip() and not was_header:
+                    self.bad_lines += 1           # a broken line is skipped, the feed goes on
+                continue
+            if self.model.add(rec):
+                n += 1
+        if n:
+            self.last_new = time.monotonic()
+        return n
+
+    def idle_s(self, now=None):
+        """Seconds since the last new frame arrived (receipt time, not the frame clock); inf if none yet."""
+        if self.last_new is None:
+            return float("inf")
+        return (now if now is not None else time.monotonic()) - self.last_new
+
+
 def _pct(sorted_vals, p):
     return sorted_vals[min(len(sorted_vals) - 1, int(len(sorted_vals) * p))]
 
@@ -83,6 +159,11 @@ class OverlayModel:
         self.frames = collections.deque()
         self.total = 0
         self.gpus = []                    # [{index, util_pct, vram_used_mib, vram_total_mib}] from a sampler
+        self.gpu_note = ""                # why GPU readings are missing (e.g. GPU_STOP is set)
+
+    def reset(self):
+        self.frames.clear()
+        self.total = 0
 
     def add(self, rec):
         if self.frames and rec.present_ns <= self.frames[-1].present_ns:
@@ -94,10 +175,14 @@ class OverlayModel:
             self.frames.popleft()
         return True
 
-    def set_gpus(self, rows):
-        """GPU readings from the app's sampler (NVML on its own thread) or None when not available."""
-        self.gpus = [{"index": r.get("index"), "util_pct": r.get("util_pct"),
-                      "vram_used_mib": r.get("vram_used_mib"), "vram_total_mib": r.get("vram_total_mib")}
+    def set_gpus(self, rows, note=""):
+        """GPU readings from the app's sampler (NVML on its own thread); `note` says why there are none."""
+        self.gpu_note = note
+        def val(v):
+            return None if v is None or v < 0 else v       # the sampler uses -1 for "no reading"
+        self.gpus = [{"index": r.get("index"), "util_pct": val(r.get("util_pct")),
+                      "vram_used_mib": val(r.get("vram_used_mib", r.get("mem_used_mib"))),
+                      "vram_total_mib": val(r.get("vram_total_mib"))}
                      for r in (rows or [])]
 
     def mode(self):
@@ -112,7 +197,7 @@ class OverlayModel:
         fr = list(self.frames)
         out = {"mode": self.mode(), "split": self.split, "pacer": self.pacer, "frames_total": self.total,
                "fps": None, "frame_ms": None, "low1_fps": None, "worst_ms": None, "graph": [],
-               "share": [], "copy_ms": None, "gpus": self.gpus, "stale": True}
+               "share": [], "copy_ms": None, "gpus": self.gpus, "gpu_note": self.gpu_note, "stale": True}
         if now_ns is not None and fr:
             out["stale"] = now_ns - fr[-1].present_ns > STALE_S * 1e9
         elif fr:

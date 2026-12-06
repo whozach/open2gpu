@@ -139,6 +139,54 @@ class TestBackend(Base):
         self.assertFalse(self.b.exportReport("nope")["ok"])
         self.assertFalse(self.b.exportReport("")["ok"])
 
+    def fake_running_run(self):
+        from o2gapp import launcher, paths
+        d = paths.runs_dir() / "20260101-000000-live"
+        d.mkdir(parents=True)
+        (d / "env.txt").write_text("O2G_AFR=afr\nO2G_SPLIT=2:3\nO2G_PACER=tick\nO2G_PACER_HZ=60\n")
+        csv = d / "frames.csv"
+        rec = {"id": d.name, "dir": str(d), "profile_name": "Live", "kind": "native", "enabled": True,
+               "split": "2:3", "frames_csv": str(csv), "state": "running", "started": time.time()}
+        launcher.write_record(rec)
+        return rec, csv
+
+    def test_overlay_follows_the_frame_feed(self):
+        from o2gapp import overlay
+        rec, csv = self.fake_running_run()
+        self.b._attach(rec)
+        self.assertTrue(self.b.overlay["stale"])               # nothing written yet
+        fr = overlay.fake_frames(300, split=(2, 3))
+        csv.write_text("frame,present_ns,gpu\n" + "".join(f"{f.frame},{f.present_ns},{f.gpu}\n" for f in fr)
+                       + "300,99")                             # half-written last line
+        self.b._poll_frames(force=True)
+        ov = self.b.overlay
+        self.assertEqual(ov["mode"], "afr")
+        self.assertEqual(ov["split"], "2:3")
+        self.assertEqual(ov["pacer"], "tick 60 Hz")
+        self.assertEqual(ov["frames_total"], 300)
+        self.assertFalse(ov["stale"])
+        self.assertTrue(ov["running"])
+
+    def test_overlay_under_gpu_stop(self):
+        rec, csv = self.fake_running_run()
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        self.b._attach(rec)
+        self.b._update_gpu_state()
+        self.b._update_live()
+        ov = self.b.overlay
+        self.assertEqual(ov["gpus"], [])
+        self.assertIn("GPU_STOP", ov["gpu_note"])
+
+    def test_overlay_of_an_ended_run_is_not_live(self):
+        rec, csv = self.fake_running_run()
+        csv.write_text("frame,present_ns,gpu\n0,1000,0\n1,2000000,1\n")
+        rec["state"] = "ended"
+        self.b._attach(rec)
+        self.assertFalse(self.b.overlay["running"])
+        self.assertTrue(self.b.overlay["stale"])
+
     def test_health_check_slot(self):
         r = self.b.healthCheck()
         self.assertIn(r["state"], ("ok", "warn", "error"))

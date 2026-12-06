@@ -8,10 +8,23 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, paths, profiles, safety
+from . import brand, checks, doctor, launcher, live, overlay, paths, profiles, safety
 
 PAGES = ("games", "live", "runs", "settings", "health")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _run_env(run_dir):
+    """Variables a run was started with (its env.txt), {} if none."""
+    out = {}
+    try:
+        for line in (Path(run_dir) / "env.txt").read_text().splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                out[k] = v
+    except OSError:
+        pass
+    return out
 
 
 def _fmt_dur(s):
@@ -43,6 +56,9 @@ class Backend(QObject):
         self._live = {}
         self._cur = None                      # run record shown on the Live page
         self._tail = None
+        self._ov = None                       # overlay model and feed of the run on the Live page
+        self._ovtail = None
+        self._overlay = overlay.OverlayModel(enabled=False).snapshot()
         self.runner = launcher.Runner(on_change=self._runChanged.emit)
         self._runChanged.connect(self._on_run_changed)
         self._gpuSample.connect(self._on_gpu_sample)
@@ -67,6 +83,7 @@ class Backend(QObject):
     def _get_reduced(self): return self._reduced
     def _get_gpu_error(self): return self.sampler.error
     def _get_gpu_state(self): return self._gpu_state
+    def _get_overlay(self): return self._overlay
 
     profiles = Property("QVariantList", _get_profiles, notify=profilesChanged)
     settings = Property("QVariantMap", _get_settings, notify=settingsChanged)
@@ -76,6 +93,7 @@ class Backend(QObject):
     reducedMotion = Property(bool, _get_reduced, constant=True)
     gpuError = Property(str, _get_gpu_error, notify=gpuStateChanged)
     gpuState = Property("QVariantMap", _get_gpu_state, notify=gpuStateChanged)
+    overlay = Property("QVariantMap", _get_overlay, notify=liveChanged)
     appName = Property(str, lambda self: brand.NAME, constant=True)
     version = Property(str, lambda self: brand.VERSION, constant=True)
     folders = Property("QVariantMap", lambda self: {
@@ -274,6 +292,12 @@ class Backend(QObject):
         self._cur = rec
         csv = rec.get("frames_csv")
         self._tail = live.FramesTail(csv) if csv else None
+        env = _run_env(rec.get("dir", ""))
+        pacer = env.get("O2G_PACER", "")
+        self._ov = overlay.OverlayModel(enabled=bool(rec.get("enabled")) or rec.get("kind") == "test",
+                                        split=env.get("O2G_SPLIT", rec.get("split", "")),
+                                        pacer=pacer + (f" {env['O2G_PACER_HZ']} Hz" if pacer == "tick" and env.get("O2G_PACER_HZ") else ""))
+        self._ovtail = overlay.FeedTail(csv, self._ov) if csv else None
         self.sampler.interval = 0.5 if rec.get("state") == "running" else 1.0
         self._poll_frames(force=True)
 
@@ -391,6 +415,8 @@ class Backend(QObject):
         running = self._cur and self._cur.get("state") == "running"
         if running or force:
             n = self._tail.poll()
+            if self._ovtail:
+                n += self._ovtail.poll()
             if n or force:
                 self._update_live()
 
@@ -445,7 +471,25 @@ class Backend(QObject):
         else:
             st["run"] = {}
         self._live = st
+        self._overlay = self._overlay_snapshot()
         self.liveChanged.emit()
+
+    def _overlay_snapshot(self):
+        """The overlay panel's data: the run's frame feed plus GPU readings (none while work is stopped)."""
+        if self._ov is None:
+            return overlay.OverlayModel(enabled=False).snapshot()
+        gs = self._gpu_state.get("state")
+        if gs == "stop":
+            self._ov.set_gpus([], "GPU readings paused: GPU_STOP is set")
+        elif gs == "down":
+            self._ov.set_gpus([g for g in self._gpus if not g.get("down")], "a GPU does not answer")
+        else:
+            self._ov.set_gpus([g for g in self._gpus if not g.get("paused")])
+        snap = self._ov.snapshot()
+        running = bool(self._cur and self._cur.get("state") == "running")
+        snap["stale"] = not running or self._ovtail is None or self._ovtail.idle_s() > overlay.STALE_S
+        snap["running"] = running
+        return snap
 
     def shutdown(self):
         self.sampler.stop()

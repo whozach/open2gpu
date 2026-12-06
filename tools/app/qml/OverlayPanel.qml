@@ -6,7 +6,8 @@ Rectangle {
     id: ov
     property var snap: ({})
     readonly property var s: snap || ({})
-    readonly property var graph: s.graph || []
+    // as many of the newest frame intervals as fit at 3 px a bar (2 px bar, 1 px gap)
+    readonly property var graph: (s.graph || []).slice(-Math.max(1, Math.floor((width - 2 * Theme.s12) / 3)))
     readonly property var share: s.share || []
     function num(v, digits, unit) { return v === null || v === undefined ? "—" : Number(v).toFixed(digits) + (unit || "") }
     implicitWidth: 380
@@ -14,7 +15,7 @@ Rectangle {
     radius: Theme.radius
     color: Theme.surface
     border.width: 1
-    border.color: s.stale ? Theme.amber : Theme.line
+    border.color: s.stale && s.running !== false ? Theme.amber : Theme.line
     onGraphChanged: bars.requestPaint()
 
     Column {
@@ -38,8 +39,10 @@ Rectangle {
             }
             Txt {
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                text: ov.s.stale ? (ov.s.frames_total ? "No new frames" : "Waiting for frames") : (ov.s.pacer ? "pacer " + ov.s.pacer : "")
-                color: ov.s.stale ? Theme.amber : Theme.muted; font.pixelSize: Theme.fs12
+                text: ov.s.running === false ? (ov.s.frames_total ? "Run ended" : "No run")
+                      : ov.s.stale ? (ov.s.frames_total ? "No new frames" : "Waiting for frames")
+                      : (ov.s.pacer ? "pacer " + ov.s.pacer : "")
+                color: ov.s.stale && ov.s.running !== false ? Theme.amber : Theme.muted; font.pixelSize: Theme.fs12
             }
         }
 
@@ -132,11 +135,16 @@ Rectangle {
         Txt {
             width: parent.width; elide: Text.ElideRight
             font.pixelSize: Theme.fs12; color: Theme.muted
-            text: (ov.s.copy_ms ? "copy " + ov.num(ov.s.copy_ms.avg, 2, " ms") + " avg, " + ov.num(ov.s.copy_ms.max, 2, " ms") + " max"
-                                : "copy time: not measured")
-                  + "   ·   "
-                  + ((ov.s.gpus || []).length ? ov.s.gpus.map(g => "GPU" + g.index + " load " + (g.util_pct === null || g.util_pct === undefined || g.util_pct < 0 ? "—" : g.util_pct + " %")).join(", ")
-                                              : "GPU load: not measured")
+            text: ov.s.copy_ms ? "copy " + ov.num(ov.s.copy_ms.avg, 2, " ms") + " avg, " + ov.num(ov.s.copy_ms.max, 2, " ms") + " max"
+                               : "copy time: not measured"
+        }
+        Txt {
+            objectName: "gpuLine"
+            width: parent.width; wrapMode: Text.Wrap
+            font.pixelSize: Theme.fs12
+            color: ov.s.gpu_note && !(ov.s.gpus || []).length ? Theme.amber : Theme.muted
+            text: (ov.s.gpus || []).length ? ov.s.gpus.map(g => "GPU" + g.index + " load " + (g.util_pct === null || g.util_pct === undefined || g.util_pct < 0 ? "—" : g.util_pct + " %")).join("  ·  ")
+                                           : (ov.s.gpu_note ? ov.s.gpu_note : "GPU load: not measured")
         }
     }
 }

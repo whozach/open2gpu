@@ -21,7 +21,7 @@ A narrow rail on the left switches between five screens.
 | Screen | Shows | Actions |
 |---|---|---|
 | **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add, edit, delete, switch on/off, Launch, Test hidden |
-| **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). | Stop (only processes the app started) |
+| **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). Below, the overlay view: the compact out-of-game panel (docs/overlay-design.md) fed by the run's growing frame log; it says "No new frames" when the log stops growing and "GPU readings paused" under `GPU_STOP`. | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live, Export report |
 | **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
 | **Health check** | Is this machine ready? One row per check with a green, amber, red or grey dot, and for every warning or failure a plain "What to do". Checks: render build DLLs, Wine, gamescope, smoke test program, two display GPUs (sysfs PCI class files only, no NVML), a driver bound to each, the second-GPU address, GPU guard, `GPU_STOP`, free space for run folders (warn under 2 GiB, fail under 200 MiB), PySide6. Read-only (`doctor.py`): nothing is started and no GPU or driver call is made. Opens by itself on first start (no settings file yet). Same from the command line: `open2gpu doctor [--json]` (exit 1 = something to fix). | Check again, Open Settings |
@@ -183,9 +183,9 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 
 ## 7. Later (notes only)
 
-- Overlay: per `docs/overlay-design.md`, a MangoHud preset now. The out-of-game panel (option C) has its data
-  model and panel in code (`overlay.py`, `OverlayPanel.qml`, tested offscreen) but is not shown yet; it waits
-  for a live frame feed from the render build. Later, if needed, a text line drawn by our DXVK fork at
+- Overlay: per `docs/overlay-design.md`, a MangoHud preset now. The out-of-game panel (option C) is on the
+  Live page, fed by tailing the run's frame log; a panel on its own on a second screen and a lower-latency feed
+  than the file wait for the render-core owners. Later, if needed, a text line drawn by our DXVK fork at
   present. Not a separate Vulkan layer.
 - Steam games: only through a wrapper the user adds to a game's launch options by hand
   (`open2gpu run <profile> -- %command%`); the app would never edit Steam's config.
@@ -212,9 +212,11 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
 
 - `test/test_app.py`: profiles, variables, safety, plans and dry run, runner and guard (fake guard
   scripts), GPU states (fake NVML), frame figures, health check (synthetic sysfs), run reports (synthetic
-  run folders), overlay model (synthetic frames).
+  run folders), overlay model (synthetic frames), following a growing frame log (half-written last line,
+  truncated or replaced file, missing file, broken lines).
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
-  every page, the overlay panel drawn offscreen, the command line, paths, and packaging files.
+  every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
+  `GPU_STOP`), the command line, paths, and packaging files.
 - `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
   `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
 

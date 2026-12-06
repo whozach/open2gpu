@@ -197,14 +197,42 @@ Item {
                 }
             }
 
+            // overlay view: the out-of-game panel from docs/overlay-design.md, fed by the same frame log
             FadeIn {
                 order: 3; replay: lp.replay
+                visible: lp.hasRun
+                width: body.width; height: oRow.height
+                Row {
+                    id: oRow
+                    width: parent.width
+                    spacing: Theme.s24
+                    OverlayPanel {
+                        id: ovPanel
+                        objectName: "liveOverlay"
+                        width: 380
+                        snap: app.overlay
+                    }
+                    Column {
+                        width: parent.width - ovPanel.width - Theme.s24
+                        spacing: Theme.s8
+                        SectionTitle { text: "Overlay view" }
+                        Txt {
+                            width: parent.width; wrapMode: Text.Wrap
+                            color: Theme.sub; font.pixelSize: Theme.fs12
+                            text: "The compact panel a second screen would show during a game: frame times coloured by the GPU that rendered each frame, the split, and each GPU's load. It reads the run's frame log; nothing is drawn inside the game."
+                        }
+                    }
+                }
+            }
+
+            FadeIn {
+                order: 4; replay: lp.replay
                 width: body.width; height: note.height
                 Txt {
                     id: note
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: "GPU data: NVML, every 0.5 s during a run. Frames: the run's frame log, written by the DXVK build. An in-game overlay is planned, see docs/overlay-design.md."
+                    text: "GPU data: NVML, every 0.5 s during a run. Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
                 }
             }
         }
