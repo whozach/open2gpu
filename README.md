@@ -31,7 +31,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
   can cross between the cards each frame.
 - Effects that reuse previous frames (TAA, DLSS/FSR upscalers) are hard for AFR.
 - CPU-bound games won't get faster.
-- Each GPU keeps its own copy of the game's data, so usable VRAM stays the size of one card.
+- AFR adds frames per second, not memory. Each GPU keeps its own copy of the game's data, so usable VRAM stays the size of one card (two 16 GB cards are not 32 GB). Pooling memory over the second slot is not practical: that link is about 6 GB/s, local VRAM about 900 GB/s. Splitting work by render pass is a later idea, not planned yet.
 
 ## License
 
