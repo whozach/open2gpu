@@ -38,7 +38,10 @@ Options: `--list` (adapters only), `--adapter N`, `--size WxH`, `--frames N`, `-
 (shader cost), `--swapchain` (Windows build only: window + FLIP_DISCARD swap chain, 2 buffers,
 `Present(0,0)` every frame; run it inside headless gamescope so nothing shows), `--hash-csv FILE`
 (expected FNV-1a over RGBA for every frame, `frame,expected_hash`), `--dump-dxbc DIR` (Windows
-only), `--dxbc DIR` (load shaders).
+only), `--dxbc DIR` (load shaders), `--ramp N` (the shader cost rises from 1/16 to full over
+the first N frames and falls back over the last N, so a GPU sees no sharp load edge at the start
+or end of a run. The image and hashes are unchanged. An extra `result: ramp=... steady_fps=...`
+line covers the full-cost frames only).
 
 Output: `rgb_fnv1a` (RGB bytes of the last frame, comparable with older runs), `rgba_fnv1a`
 (all four bytes) and `expected` (CPU-computed `rgba_fnv1a`).

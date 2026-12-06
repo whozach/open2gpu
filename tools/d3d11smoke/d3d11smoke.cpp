@@ -73,6 +73,7 @@ struct Args {
   int height = 720;
   int frames = 300;
   int loops = 64;
+  int ramp = 0;          // --ramp N: shader cost rises over the first N frames and falls over the last N
   bool listOnly = false;
   bool swapchain = false;
   bool history = false;  // bind last frame's copy as PS t0 (an inter-frame dependency)
@@ -85,7 +86,7 @@ void usage() {
   std::printf(
       "usage: d3d11smoke [--list] [--adapter N] [--size WxH] [--frames N]\n"
       "                  [--loops N] [--swapchain] [--history] [--hash-csv FILE]\n"
-      "                  [--dump-dxbc DIR] [--dxbc DIR]\n");
+      "                  [--dump-dxbc DIR] [--dxbc DIR] [--ramp N]\n");
 }
 
 bool parseArgs(int argc, char** argv, Args& a) {
@@ -99,6 +100,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     else if (s == "--adapter" && (v = next())) a.adapter = std::atoi(v);
     else if (s == "--frames" && (v = next())) a.frames = std::atoi(v);
     else if (s == "--loops" && (v = next())) a.loops = std::atoi(v);
+    else if (s == "--ramp" && (v = next())) a.ramp = std::atoi(v);
     else if (s == "--size" && (v = next())) {
       if (std::sscanf(v, "%dx%d", &a.width, &a.height) != 2) return false;
     }
@@ -110,7 +112,20 @@ bool parseArgs(int argc, char** argv, Args& a) {
 #ifndef _WIN32
   if (a.swapchain) { std::printf("error: --swapchain needs the Windows build\n"); return false; }
 #endif
-  return a.width > 0 && a.height > 0 && a.frames > 0 && a.loops >= 0;
+  return a.width > 0 && a.height > 0 && a.frames > 0 && a.loops >= 0 && a.ramp >= 0 &&
+         2 * a.ramp < a.frames;
+}
+
+// Loop count of frame f. With --ramp N the GPU load has no sharp edge at the
+// start or the end of a run: frames 0..N-1 rise from loops/16 to loops, the last
+// N frames fall back to loops/16. The image does not depend on the loop count
+// (see the shader), so hashes are unchanged.
+int loopsFor(const Args& a, int f) {
+  if (a.ramp <= 0) return a.loops;
+  int edge = f < a.ramp ? f + 1 : (f >= a.frames - a.ramp ? a.frames - f : a.ramp + 1);
+  if (edge > a.ramp) return a.loops;
+  double share = 1.0 / 16.0 + (15.0 / 16.0) * double(edge - 1) / double(a.ramp);
+  return int(double(a.loops) * share + 0.5);
 }
 
 std::string narrow(const WCHAR* w) {
@@ -348,6 +363,7 @@ int main(int argc, char** argv) {
     D3D11_VIEWPORT vp = { 0.0f, 0.0f, float(a.width), float(a.height), 0.0f, 1.0f };
 
     auto t0 = std::chrono::steady_clock::now();
+    auto tSteady0 = t0, tSteady1 = t0;  // submit times of the first and last full-cost frame
     ctx->Begin(disjoint);
     for (int f = 0; f < a.frames; f++) {
 #ifdef _WIN32
@@ -364,7 +380,9 @@ int main(int argc, char** argv) {
 
       D3D11_MAPPED_SUBRESOURCE m = {};
       if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { std::printf("error: map\n"); break; }
-      float params[4] = { float(f), float(a.loops), float(a.width), float(a.height) };
+      if (f == a.ramp) tSteady0 = std::chrono::steady_clock::now();
+      if (f == a.frames - a.ramp) tSteady1 = std::chrono::steady_clock::now();
+      float params[4] = { float(f), float(loopsFor(a, f)), float(a.width), float(a.height) };
       std::memcpy(m.pData, params, sizeof(params));
       ctx->Unmap(cb, 0);
 
@@ -405,6 +423,7 @@ int main(int argc, char** argv) {
     }
     double sum = 0.0, mx = 0.0;
     for (double v : gpuMs) { sum += v; if (v > mx) mx = v; }
+    if (a.ramp == 0) tSteady1 = std::chrono::steady_clock::now();
 
     // Check the last frame: RGB depends only on pixel position and frame.
     D3D11_MAPPED_SUBRESOURCE m = {};
@@ -429,6 +448,15 @@ int main(int argc, char** argv) {
     std::printf("result: wall_ms=%.1f wall_fps=%.1f gpu_ms_avg=%.3f gpu_ms_max=%.3f disjoint=%d\n",
                 wallMs, a.frames * 1000.0 / wallMs, gpuMs.empty() ? -1.0 : sum / gpuMs.size(),
                 gpuMs.empty() ? -1.0 : mx, int(dj.Disjoint));
+    if (a.ramp > 0) {
+      // Full-cost frames only, by submit time (ramp frames left out).
+      int n = a.frames - 2 * a.ramp;
+      double ms = std::chrono::duration<double, std::milli>(tSteady1 - tSteady0).count();
+      double g = 0.0; int gn = 0;
+      for (int f = a.ramp; f < a.frames - a.ramp && f < int(gpuMs.size()); f++) { g += gpuMs[f]; gn++; }
+      std::printf("result: ramp=%d steady_frames=%d steady_ms=%.1f steady_fps=%.1f steady_gpu_ms_avg=%.3f\n",
+                  a.ramp, n, ms, ms > 0.0 ? n * 1000.0 / ms : -1.0, gn ? g / gn : -1.0);
+    }
     std::printf("result: pixels_bad=%ld rgb_fnv1a=%016llx rgba_fnv1a=%016llx expected=%016llx %s\n",
                 bad, (unsigned long long)hash, (unsigned long long)rgba,
                 (unsigned long long)expectedHash(a.width, a.height, a.frames - 1),

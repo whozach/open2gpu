@@ -4,7 +4,7 @@
 #
 #   WINE=<proton>/files/bin/wine WINEPREFIX=<private prefix> \
 #   DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-bench \
-#   LOOPS=<shader loops for ~12 ms per frame> [SIZE=2560x1440] [FRAMES=1500] \
+#   LOOPS=<shader loops for ~12 ms per frame> [SIZE=2560x1440] [FRAMES=1500] [RAMP=<frames>] \
 #   ./bench-afr.sh [runs...]
 #
 # runs (default: gpu0 gpu1 afr): gpu0 = fork without O2G on GPU0 (the GPU that
@@ -16,6 +16,11 @@
 # LOOPS=0, to see the CPU cost of the tee per frame. Nothing is verified per frame here (no
 # O2G_VERIFY_CSV), so the numbers have no readback cost; use afr-check.sh for
 # correctness. Ends with `o2g-bench table` and `o2g-bench compare`.
+# RAMP=N passes --ramp N to d3d11smoke: the shader cost rises over the first N
+# frames and falls over the last N, so the GPUs see no sharp load edge at the
+# start or end of a run. Its `result: ramp ... steady_fps` line leaves the ramp
+# frames out; the tools/bench averages include them. Run one run per call when a
+# GPU guard runs around each run.
 # Headless gamescope presents immediately (no vsync), so frame pacing here is
 # the renderer's own, not a display's.
 # SPDX-License-Identifier: MIT
@@ -40,10 +45,10 @@ one() {  # label gpu-pin mode loops [env...]
   env "$@" "$bench" run --label "$label" --gpu "$pin" --mode "$mode" --scene "d3d11smoke-loops$loops" \
     --resolution "$size" --frames o2g --skip-seconds 2 --timeout 400 --out "$out/$label" -- \
     env RUN_DIR="{APPDIR}" GS_SIZE="$size" RUN_TIMEOUT=380 \
-    "$here/run-wine.sh" --swapchain --size "$size" --frames "$frames" --loops "$loops" \
+    "$here/run-wine.sh" --swapchain --size "$size" --frames "$frames" --loops "$loops" ${RAMP:+--ramp "$RAMP"} \
     > "$out/$label.log" 2>&1 || true
   echo "== $label: pre-launch GPU0 util $(awk -F', ' '$2==0{s+=$3;n++} END{printf "%.0f%%", s/n}' "$out/$label.pre.csv")"
-  echo "   $(grep -h -E '^result: wall|d3d11smoke exit=' "$out/$label/stdout.log" 2>/dev/null | tr '\n' ' ')"
+  echo "   $(grep -h -E '^result: (wall|ramp)|d3d11smoke exit=' "$out/$label/stdout.log" 2>/dev/null | tr '\n' ' ')"
   grep -h -E 'summary|frame link' "$out/$label"/app/*.log 2>/dev/null | sed 's/^.*O2G:/   O2G:/' || true
 }
 
