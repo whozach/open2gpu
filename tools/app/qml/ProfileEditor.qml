@@ -36,11 +36,11 @@ Item {
     onDryOpenChanged: if (dryOpen) dryClose.forceActiveFocus()
 
     Shortcut {
-        sequence: "Escape"; enabled: ed.modal
+        sequence: "Escape"; enabled: ed.modal && ed.enabled
         onActivated: { if (leaveDlg.open) ed.finishLeave("keep"); else if (confirmDel.open) confirmDel.open = false; else ed.dryOpen = false }
     }
     Shortcut {
-        sequence: "Ctrl+S"; enabled: ed.visible && ed.has && !ed.modal && (ed.dirty || ed.isNew)
+        sequence: "Ctrl+S"; enabled: ed.visible && ed.enabled && ed.has && !ed.modal && (ed.dirty || ed.isNew)
         onActivated: { ed.tried = true; const r = ed.save(); ed.launchErrors = r.errors }
     }
 

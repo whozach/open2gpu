@@ -385,6 +385,74 @@ class TestKeyboard(Base):
         ed = self.win.findChild(QObject_(), "editor")
         self.assertTrue(self.js(ed, "dirty"))
 
+    def key(self, k, mod=None):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        QTest.keyClick(self.win, k, mod if mod is not None else Qt.KeyboardModifier.NoModifier)
+        self.pump(250)
+
+    def test_help_opens_with_f1_and_keeps_tab_inside(self):
+        from PySide6.QtCore import Qt
+        help_ = self.win.findChild(QObject_(), "help")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        self.assertFalse(help_.property("open"))
+        self.key(Qt.Key.Key_F1)
+        self.assertTrue(help_.property("open"))
+        ctrls = self.controls()
+        self.assertEqual([c.property("text") for c in ctrls], ["Close"])    # rail and page are out of the chain
+        if self.win.isActive():
+            self.assertTrue(ctrls[0].hasActiveFocus())
+            self.key(Qt.Key.Key_Tab)
+            self.assertTrue(ctrls[0].hasActiveFocus())
+        # every row of the list is shown
+        from o2gapp import shortcuts
+        shown = self.js(help_, "groups.reduce((n, g) => n + g.rows.length, 0)")
+        self.assertEqual(int(shown), len(shortcuts.SHORTCUTS))
+        if self.win.isActive():
+            self.key(Qt.Key.Key_Escape)
+        else:
+            self.js(help_, "open = false")
+        self.assertFalse(help_.property("open"))
+        self.key(Qt.Key.Key_Slash, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(help_.property("open"))
+        self.key(Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)          # a page shortcut closes it
+        self.assertFalse(help_.property("open"))
+        self.assertEqual(self.win.property("page"), 2)
+        self.assertEqual(self.warns, [])
+
+    def test_save_shortcut_is_off_behind_help(self):
+        from PySide6.QtCore import Qt
+        ed = self.win.findChild(QObject_(), "editor")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        self.js(ed, 'set("name", "Renamed")')
+        self.pump(100)
+        self.assertTrue(self.js(ed, "dirty"))
+        self.key(Qt.Key.Key_F1)
+        self.key(Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(self.js(ed, "dirty"))                                 # not saved behind the dialog
+        self.key(Qt.Key.Key_F1)
+        self.key(Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(self.js(ed, "dirty"))
+
+    def test_escape_closes_help_over_an_editor_dialog(self):
+        from PySide6.QtCore import Qt
+        if not self.win.isActive():
+            self.skipTest("keyboard focus needs an active window")
+        ed = self.win.findChild(QObject_(), "editor")
+        help_ = self.win.findChild(QObject_(), "help")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        self.js(ed, "dryOpen = true")
+        self.pump(200)
+        self.key(Qt.Key.Key_F1)
+        self.key(Qt.Key.Key_Escape)
+        self.assertFalse(help_.property("open"))
+        self.assertTrue(self.js(ed, "dryOpen"))                               # one Escape, one layer
+        self.key(Qt.Key.Key_Escape)
+        self.assertFalse(self.js(ed, "dryOpen"))
+
 
 def QObject_():
     from PySide6.QtCore import QObject
@@ -538,6 +606,24 @@ class TestBrandAndPackaging(unittest.TestCase):
         self.assertIn(f"\npkgver={brand.VERSION} ", text)
         self.assertEqual(subprocess.run(["bash", "-n", str(self.pk / "PKGBUILD")]).returncode, 0)
         self.assertNotIn("source=(http", text)                 # draft builds from the checkout only
+
+    def test_shortcut_list_matches_qml_and_docs(self):
+        import re
+        from o2gapp import shortcuts
+        rows = {k for _, k, _ in shortcuts.SHORTCUTS}
+        found = set()
+        for f in (HERE.parent / "qml").glob("*.qml"):
+            t = f.read_text()
+            found |= set(re.findall(r'\bsequence:\s*"([^"]+)"', t))
+            for seqs in re.findall(r'\bsequences:\s*\[([^\]]*)\]', t):
+                found |= set(re.findall(r'"([^"]+)"', seqs))
+        self.assertTrue(found)
+        self.assertEqual(sorted(found - set(shortcuts.SEQUENCES)), [], "QML shortcut missing from shortcuts.py")
+        self.assertEqual(sorted(set(shortcuts.SEQUENCES) - found), [], "shortcuts.py lists a sequence no QML uses")
+        self.assertTrue(set(shortcuts.SEQUENCES.values()) <= rows)
+        doc = (HERE.parent.parent.parent / "docs" / "app-design.md").read_text()
+        self.assertIn(shortcuts.markdown(), doc)
+        self.assertTrue(all("|" not in k + w for _, k, w in shortcuts.SHORTCUTS))
 
     def test_desktop_entry_validates(self):
         v = shutil.which("desktop-file-validate")

@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, overlay, paths, profiles, safety
+from . import brand, checks, doctor, launcher, live, overlay, paths, profiles, safety, shortcuts
 
 PAGES = ("games", "live", "runs", "settings", "health")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -172,6 +172,10 @@ class Backend(QObject):
             return float(scr.refreshRate()) if scr else 0.0
         except Exception:
             return 0.0
+
+    @Slot(result="QVariantList")
+    def shortcuts(self):
+        return shortcuts.groups()
 
     @Slot(result="QVariantList")
     def pacerOptions(self):

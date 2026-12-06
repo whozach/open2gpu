@@ -23,6 +23,7 @@ Window {
     property int replay: 0
 
     function go(i) {
+        help.open = false
         if (i === page) return
         page = i
         replay++
@@ -36,6 +37,8 @@ Window {
     Shortcut { sequence: "Ctrl+3"; onActivated: win.go(2) }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.go(3) }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.go(4) }
+    // F1 or Ctrl+/: keyboard shortcuts (HelpDialog.qml; the list is o2gapp/shortcuts.py)
+    Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: help.open = !help.open }
 
     Connections {
         target: app
@@ -46,6 +49,7 @@ Window {
     // ---------- rail ----------
     Rectangle {
         id: rail
+        enabled: !help.open
         width: 200
         height: parent.height
         color: Theme.rail
@@ -133,7 +137,30 @@ Window {
             }
         }
 
+        // keyboard shortcuts (F1): a quiet rail row above the GPU readings
+        Item {
+            id: keysItem
+            objectName: "shortcutsButton"
+            readonly property bool o2gControl: true
+            readonly property string text: "Keyboard shortcuts"
+            activeFocusOnTab: true
+            Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { help.open = true; e.accepted = true } }
+            x: Theme.s8
+            anchors.bottom: gpuMini.top; anchors.bottomMargin: Theme.s12
+            width: rail.width - 2 * Theme.s8; height: 32
+            FocusRing { target: keysItem; inset: 0 }
+            Rectangle {
+                anchors.fill: parent; radius: Theme.radiusSmall
+                color: Theme.hover
+                opacity: keysMa.containsMouse ? 0.6 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+            }
+            Txt { x: Theme.s16; anchors.verticalCenter: parent.verticalCenter; text: keysItem.text; font.pixelSize: Theme.fs12; color: Theme.sub }
+            Txt { anchors.right: parent.right; anchors.rightMargin: Theme.s12; anchors.verticalCenter: parent.verticalCenter; text: "F1"; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.muted }
+            MouseArea { id: keysMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: help.open = true }
+        }
         Column {
+            id: gpuMini
             x: Theme.s16
             anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
             width: rail.width - 2 * Theme.s16
@@ -160,6 +187,7 @@ Window {
         anchors.right: parent.right
         height: parent.height
         clip: true
+        enabled: !help.open
 
         property int shown: win.page
         opacity: 1
@@ -177,5 +205,6 @@ Window {
         HealthPage { anchors.fill: parent; visible: stage.shown === 4; replay: win.replay; active: stage.shown === 4 }
     }
 
+    HelpDialog { id: help; anchors.fill: parent }
     Toast { id: toast; anchors.horizontalCenter: stage.horizontalCenter; y: win.height - height - Theme.s24 }
 }

@@ -65,10 +65,26 @@ Keyboard: every control is reachable with Tab, in reading order: the rail, then 
 editor). Buttons press with Enter or Space, switches flip with Space, segmented choices move with the
 arrow keys (Home and End jump to the ends), steppers change with the arrow keys or + and -. List rows
 (games, runs) and rail items select with Enter. A blue outline marks keyboard focus only (mouse clicks
-do not take focus), and a focused control scrolls into view. Ctrl+1 to Ctrl+5 switch pages; Ctrl+S saves
-the profile being edited. An open dialog (dry run, unsaved changes, delete) takes focus on its safe
-button, keeps Tab inside itself and closes with Escape. A test walks the focus chain of every page
-offscreen and fails if a visible control cannot be reached.
+do not take focus), and a focused control scrolls into view. An open dialog (dry run, unsaved changes,
+delete, shortcuts) takes focus on its safe button, keeps Tab inside itself and closes with Escape. A test
+walks the focus chain of every page offscreen and fails if a visible control cannot be reached.
+
+Keyboard shortcuts, also in the app (F1, Ctrl+/ or "Keyboard shortcuts" at the foot of the rail). The list lives in
+`o2gapp/shortcuts.py`; a test checks that this table matches it and that every shortcut in the QML is in it.
+
+| Where | Keys | What it does |
+|---|---|---|
+| Anywhere | Ctrl+1 … Ctrl+5 | Go to Games, Live, Runs, Settings, Health check |
+| Anywhere | F1 or Ctrl+/ | Show or hide the shortcut list |
+| Anywhere | Tab or Shift+Tab | Next or previous control (a blue outline shows keyboard focus) |
+| Anywhere | Escape | Close a dialog, the shortcut list or the Add menu |
+| Controls | Enter or Space | Press a button, open a list row or rail item, flip a switch |
+| Controls | Left or Up | Choices (such as Windows, Linux, Smoke test): previous option |
+| Controls | Right or Down | Choices: next option |
+| Controls | Home or End | Choices: first or last option |
+| Controls | Left, Down or - | Number steppers: one smaller |
+| Controls | Right, Up or + | Number steppers: one larger |
+| Games | Ctrl+S | Save the profile being edited (when it has changes) |
 
 ## 3. Profiles
 
@@ -208,7 +224,8 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Health check | `o2gapp/doctor.py` | Machine check from files and sysfs |
 | Run report | `o2gapp/report.py` | report.md without personal paths |
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
-| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
+| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, the shortcut list (`HelpDialog`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:
