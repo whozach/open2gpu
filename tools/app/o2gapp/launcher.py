@@ -1,0 +1,383 @@
+"""Turn a profile into a run: a run folder with run.sh, env.txt, log.txt, run.json, then start/stop it.
+
+Every run is a new process group started by the app. Nothing else is ever signalled, and nothing is
+killed by name. The generated run.sh is the whole launch, so a run can be repeated by hand.
+"""
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import paths, profiles, safety
+
+EXIT_TAG = "open2gpu: exit="
+TEST_TIMEOUT_S = 300
+
+
+@dataclass
+class Plan:
+    run_id: str
+    run_dir: Path
+    argv: list
+    env: dict              # full environment of the run
+    shown_env: dict        # the variables the app sets (for env.txt and the editor preview)
+    script: str
+    frames_csv: str = ""
+    prefix: str = ""
+    wineserver: str = ""
+    errors: list = field(default_factory=list)
+
+
+def wine_for(p, s):
+    return (p.wine or s.wine or "").strip()
+
+
+def prefix_for(p):
+    if p.prefix.strip():
+        return str(Path(p.prefix).expanduser())
+    name = "test" if p.kind == "test" else p.id
+    return str(paths.prefixes_dir() / name)
+
+
+def clock_offset_ns():
+    return str(time.clock_gettime_ns(time.CLOCK_MONOTONIC) - time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW))
+
+
+def preview_env(p, s):
+    """What the editor shows: the variables a launch would set, with run paths shortened."""
+    try:
+        pl = plan(p, s, check=False)
+    except (ValueError, IndexError):
+        return {}
+    out = {}
+    for k, v in pl.shown_env.items():
+        out[k] = v.replace(str(pl.run_dir), "<run folder>")
+    if p.hidden or p.kind == "test":
+        out["(hidden)"] = "gamescope headless; DISPLAY and WAYLAND_DISPLAY removed"
+    return out
+
+
+def plan(p, s, now=None, check=True):
+    """Build the run without starting it. plan.errors non-empty = refused."""
+    wine = str(Path(wine_for(p, s)).expanduser()) if wine_for(p, s) else ""
+    errs = (profiles.validate(p) + safety.check(p, s, wine)) if check else []
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    run_id = f"{stamp}-{p.id or profiles.slug(p.name)}"
+    run_dir = paths.runs_dir() / run_id
+    if errs:
+        return Plan(run_id, run_dir, [], {}, {}, "", errors=errs)
+
+    hidden = p.hidden or p.kind == "test"
+    use_dlls = p.kind == "test" or (p.kind == "wine" and p.enabled)
+    frames_csv = str(run_dir / "frames.csv") if (use_dlls or (p.kind == "native" and p.enabled)) else ""
+
+    shown = {}
+    shown.update(profiles.render_env(p, s, frames_csv or None))
+    if p.kind == "test" and not p.enabled:
+        shown["O2G_FRAMES_CSV"] = frames_csv     # the fork logs frames even with AFR off
+    lines = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.", "set -u"]
+    prefix = wineserver = ""
+    q = shlex.quote
+    extra = shlex.split(p.args)
+
+    if p.kind in ("wine", "test"):
+        prefix = prefix_for(p)
+        wineserver = str(Path(wine).parent / "wineserver")
+        shown["WINEPREFIX"] = prefix
+        shown["WINEDEBUG"] = "-all"
+        shown["WINEDLLOVERRIDES"] = f"d3d11,dxgi={'n' if use_dlls else 'b'};mscoree=d;mshtml=d;winemenubuilder.exe=d"
+        if use_dlls:
+            shown["DXVK_LOG_PATH"] = str(run_dir)
+            shown["DXVK_LOG_LEVEL"] = "info"
+        if frames_csv:
+            shown["O2G_CLOCK_OFFSET_NS"] = clock_offset_ns()
+        lines.append(f'if [ ! -f {q(prefix + "/system.reg")} ]; then echo "open2gpu: making Wine prefix"; '
+                     f'mkdir -p {q(prefix)} && {q(wine)} wineboot -i; {q(wineserver)} -w; fi')
+        dlls = Path(s.dxvk_dlls).expanduser()
+        if p.kind == "test":
+            cwd = str(run_dir)
+            lines.append(f"cp {q(str(Path(s.smoke_exe).expanduser()))} ./d3d11smoke.exe")
+            lines.append(f"cp {q(str(dlls / 'd3d11.dll'))} {q(str(dlls / 'dxgi.dll'))} .")
+            vkd3d = Path(wine).parent.parent / "lib/vkd3d/x86_64-windows"
+            lines.append(f"[ -d {q(str(vkd3d))} ] && cp {q(str(vkd3d))}/libvkd3d*.dll . 2>/dev/null")
+            w, h = p.hidden_size.split("x")
+            cmd = [wine, "./d3d11smoke.exe", "--swapchain", "--size", p.hidden_size,
+                   "--frames", str(p.test_frames)] + extra
+            cap = f"dxvk.maxFrameRate = {p.test_fps}"      # keeps the test light on both GPUs
+            shown["DXVK_CONFIG"] = f"{shown['DXVK_CONFIG']}; {cap}" if "DXVK_CONFIG" in shown else cap
+        else:
+            exe = Path(p.exe).expanduser()
+            cwd = str(Path(p.workdir).expanduser()) if p.workdir else str(exe.parent)
+            if use_dlls:
+                sys32 = Path(prefix) / "drive_c/windows/system32"
+                lines.append(f"cp {q(str(dlls / 'd3d11.dll'))} {q(str(dlls / 'dxgi.dll'))} {q(str(sys32))}/")
+            cmd = [wine, str(exe)] + extra
+    else:
+        cwd = str(Path(p.workdir).expanduser()) if p.workdir else str(Path.home())
+        cmd = shlex.split(p.command) + extra
+
+    lines.append(f"cd {q(cwd)} || exit 1")
+    lines.append(" ".join(q(c) for c in cmd))
+    lines.append("rc=$?")
+    lines.append(f'echo "{EXIT_TAG}$rc"')
+    if wineserver:
+        lines.append(f"{q(wineserver)} -k 2>/dev/null")
+    lines.append("exit $rc")
+    script = "\n".join(lines) + "\n"
+
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("O2G_") or k in ("DXVK_CONFIG", "DXVK_CONFIG_FILE", "WINEDLLOVERRIDES", "WINEPREFIX",
+                                         "QT_QUICK_BACKEND", "QT_QPA_PLATFORM"):
+            env.pop(k)
+    env.update(shown)
+    argv = ["sh", str(run_dir / "run.sh")]
+    if hidden:
+        for k in ("DISPLAY", "WAYLAND_DISPLAY"):
+            env.pop(k, None)
+        w, h = p.hidden_size.split("x")
+        argv = [s.gamescope or "gamescope", "--backend", "headless", "-W", w, "-H", h, "--"] + argv
+    if p.kind == "test":
+        argv = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + argv
+    return Plan(run_id, run_dir, argv, env, shown, script, frames_csv, prefix, wineserver)
+
+
+# ---------- run records ----------
+
+def _proc_start(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _children_map():
+    kids = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(d))
+    return kids
+
+
+def descendants(pid):
+    """(pid, start time) of every process below pid, so later signals hit only those exact processes."""
+    kids, out, todo = _children_map(), [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            st = _proc_start(c)
+            if st is not None:
+                out.append((c, st))
+                todo.append(c)
+    return out
+
+
+def prefix_procs(prefix, since_ticks):
+    """Processes running in an app-made Wine prefix that started after the run did (wine services
+    such as winedevice.exe outlive their parent). Only for prefixes inside the app's own folder."""
+    if not prefix or paths.prefixes_dir() not in Path(prefix).parents:
+        return []
+    want = f"WINEPREFIX={prefix}".encode()
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/environ", "rb") as f:
+                env = f.read().split(b"\0")
+        except OSError:
+            continue
+        st = _proc_start(int(d))
+        if want in env and st is not None and st >= since_ticks:
+            out.append((int(d), st))
+    return out
+
+
+def _signal_exact(procs, sig):
+    for pid, st in procs:
+        if _proc_start(pid) == st:          # still the same process, not a reused pid
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+
+
+def alive(rec):
+    pid = rec.get("pid")
+    if not pid or rec.get("state") != "running":
+        return False
+    st = _proc_start(pid)
+    return st is not None and st == rec.get("pid_start")
+
+
+def read_record(run_dir):
+    try:
+        return json.loads((Path(run_dir) / "run.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_record(rec):
+    d = Path(rec["dir"])
+    tmp = d / "run.json.tmp"
+    tmp.write_text(json.dumps(rec, indent=1))
+    os.replace(tmp, d / "run.json")
+
+
+def exit_from_log(log_path):
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    code = None
+    for line in tail.splitlines():
+        if line.startswith(EXIT_TAG):
+            try:
+                code = int(line[len(EXIT_TAG):].strip())
+            except ValueError:
+                pass
+    return code
+
+
+def settle_dead(rec):
+    """A run whose process is gone but whose record still says running (started by another app
+    instance or the CLI): take the result from the log and the end time from the log's last write."""
+    log = Path(rec["dir"]) / "log.txt"
+    rec["state"] = "stopped" if rec.get("stopped_by_user") else "ended"
+    if rec.get("exit_code") is None:
+        rec["exit_code"] = exit_from_log(log)
+    if not rec.get("ended"):
+        try:
+            rec["ended"] = log.stat().st_mtime
+        except OSError:
+            rec["ended"] = time.time()
+    try:
+        write_record(rec)                   # so other readers (and the next start) see the result
+    except OSError:
+        pass
+    return rec
+
+
+def list_runs(limit=60):
+    d = paths.runs_dir()
+    if not d.is_dir():
+        return []
+    out = []
+    for sub in sorted(d.iterdir(), reverse=True):
+        rec = read_record(sub) if sub.is_dir() else None
+        if rec:
+            if rec.get("state") == "running" and not alive(rec):
+                settle_dead(rec)
+            out.append(rec)
+        if len(out) >= limit:
+            break
+    return out
+
+
+class Runner:
+    """Starts plans and watches the process it started (one waiter thread per run)."""
+
+    def __init__(self, on_change=None):
+        self.on_change = on_change or (lambda rec: None)
+        self._procs = {}
+        self._lock = threading.Lock()
+
+    def start(self, pl, profile):
+        if pl.errors:
+            raise ValueError("; ".join(pl.errors))
+        pl.run_dir.mkdir(parents=True, exist_ok=True)
+        (pl.run_dir / "run.sh").write_text(pl.script)
+        (pl.run_dir / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in pl.shown_env.items()))
+        (pl.run_dir / "argv.txt").write_text(" ".join(shlex.quote(a) for a in pl.argv) + "\n")
+        log = open(pl.run_dir / "log.txt", "ab", buffering=0)
+        proc = subprocess.Popen(pl.argv, env=pl.env, cwd=str(pl.run_dir), stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        log.close()
+        rec = {
+            "id": pl.run_id, "dir": str(pl.run_dir), "profile_id": profile.id, "profile_name": profile.name,
+            "kind": profile.kind, "enabled": profile.enabled, "split": profile.split,
+            "hidden": profile.hidden or profile.kind == "test",
+            "frames_csv": pl.frames_csv, "prefix": pl.prefix, "wineserver": pl.wineserver,
+            "pid": proc.pid, "pid_start": _proc_start(proc.pid), "started": time.time(),
+            "ended": None, "exit_code": None, "state": "running", "stopped_by_user": False,
+        }
+        write_record(rec)
+        with self._lock:
+            self._procs[pl.run_id] = (proc, rec)
+        threading.Thread(target=self._wait, args=(proc, rec), daemon=True, name=f"wait-{pl.run_id}").start()
+        self.on_change(rec)
+        return rec
+
+    def _wait(self, proc, rec):
+        rc = proc.wait()
+        # wine services of an app-made prefix can outlive the run; end them too
+        _signal_exact(prefix_procs(rec.get("prefix"), rec.get("pid_start") or 0), signal.SIGTERM)
+        logged = exit_from_log(Path(rec["dir"]) / "log.txt")
+        rec["exit_code"] = logged if logged is not None else rc
+        rec["outer_exit"] = rc
+        rec["ended"] = time.time()
+        rec["state"] = "stopped" if rec.get("stopped_by_user") else "ended"
+        write_record(rec)
+        with self._lock:
+            self._procs.pop(rec["id"], None)
+        self.on_change(rec)
+
+    def stop(self, rec, grace=5.0):
+        """SIGTERM the run's own process group, SIGKILL after grace, then stop its Wine prefix."""
+        with self._lock:
+            mine = self._procs.get(rec["id"])
+        if mine:
+            rec = mine[1]                 # the waiter thread's own record object
+        pid = rec.get("pid")
+        if not pid or not (mine or alive(rec)):
+            return False
+        rec["stopped_by_user"] = True
+        write_record(rec)
+
+        def _do():
+            start = rec.get("pid_start") or 0
+            ours = ([(pid, start)] if _proc_start(pid) == start else []) + descendants(pid) \
+                + prefix_procs(rec.get("prefix"), start)
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            _signal_exact(ours, signal.SIGTERM)
+            t0 = time.time()
+            while time.time() - t0 < grace and any(_proc_start(p) == s for p, s in ours):
+                time.sleep(0.1)
+            ws, pfx = rec.get("wineserver"), rec.get("prefix")
+            if ws and pfx and Path(ws).is_file():
+                try:
+                    subprocess.run([ws, "-k"], env={**os.environ, "WINEPREFIX": pfx}, timeout=15,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            # whatever ignored SIGTERM (gamescope's reaper does), plus late wine services
+            left = [(p, s) for p, s in ours if _proc_start(p) == s] + prefix_procs(pfx, start)
+            _signal_exact(left, signal.SIGKILL)
+            if not mine:                          # adopted run (app restarted): no waiter thread
+                rec["state"], rec["ended"] = "stopped", time.time()
+                write_record(rec)
+                self.on_change(rec)
+        threading.Thread(target=_do, daemon=True).start()
+        return True
+
+    def active(self):
+        with self._lock:
+            return [r for _, r in self._procs.values()]

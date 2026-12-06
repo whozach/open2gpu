@@ -1,0 +1,225 @@
+"""Per-game profiles and app settings as plain TOML files, and the profile -> environment mapping."""
+import os
+import re
+import shlex
+import tomllib
+from dataclasses import dataclass, field, fields, asdict
+
+from . import paths
+
+KINDS = ("wine", "native", "test")
+CROSS = ("link", "staging")
+SPLIT_RX = re.compile(r"^([1-9][0-9]?):([1-9][0-9]?)$")
+# Variables the current render build does not read yet (shown as such in the editor).
+RESERVED = ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT")
+
+
+@dataclass
+class Profile:
+    id: str = ""
+    name: str = ""
+    kind: str = "wine"
+    exe: str = ""            # wine: path to the .exe
+    command: str = ""        # native: command line
+    args: str = ""           # extra arguments (shell-style quoting)
+    workdir: str = ""        # default: the exe's folder
+    wine: str = ""           # default: settings.wine
+    prefix: str = ""         # default: an app-made prefix for this profile
+    enabled: bool = True
+    split: str = "2:3"
+    split_auto: bool = False
+    pacing: bool = True
+    frames_in_flight: int = 2
+    cross: str = "link"
+    hidden: bool = False
+    hidden_size: str = "1280x720"
+    test_frames: int = 600   # test: frames to render
+    test_fps: int = 60       # test: frame cap (DXVK_FRAME_RATE), keeps the test light
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class Settings:
+    dxvk_dlls: str = ""      # folder with our d3d11.dll and dxgi.dll (out/win64/bin)
+    wine: str = ""           # default Wine binary, e.g. <proton>/files/bin/wine
+    gamescope: str = "gamescope"
+    smoke_exe: str = ""      # d3d11smoke.exe for the built-in test
+    gpu1_pci: str = ""       # O2G_GPU1, empty = the render build picks
+
+    def to_dict(self):
+        return asdict(self)
+
+
+# ---------- TOML (flat tables only) ----------
+
+def _toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    s = str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{s}"'
+
+
+def dumps(d, header=None):
+    out = [f"# {header}"] if header else []
+    for k, v in d.items():
+        out.append(f"{k} = {_toml_value(v)}")
+    return "\n".join(out) + "\n"
+
+
+def _coerce(cls, raw):
+    """Build a dataclass from a dict, keeping only known keys with the right type."""
+    obj = cls()
+    for f in fields(cls):
+        if f.name not in raw:
+            continue
+        v, default = raw[f.name], getattr(obj, f.name)
+        if isinstance(default, bool):
+            if isinstance(v, bool):
+                setattr(obj, f.name, v)
+        elif isinstance(default, int):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                setattr(obj, f.name, int(v))
+            elif isinstance(v, str) and v.strip().lstrip("-").isdigit():
+                setattr(obj, f.name, int(v))
+        elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            setattr(obj, f.name, str(v))
+    return obj
+
+
+def _atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+# ---------- profiles ----------
+
+def slug(name):
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s[:40] or "game"
+
+
+def unique_id(name, existing):
+    base = slug(name)
+    i, pid = 2, base
+    while pid in existing:
+        pid = f"{base}-{i}"
+        i += 1
+    return pid
+
+
+def validate(p):
+    """List of problems (empty = valid). Paths are checked for existence at launch, not here."""
+    errs = []
+    if not p.name.strip():
+        errs.append("Name is empty.")
+    if p.kind not in KINDS:
+        errs.append(f"Unknown kind '{p.kind}'.")
+    if p.kind == "wine" and not p.exe.strip():
+        errs.append("Choose the game's .exe.")
+    if p.kind == "native" and not p.command.strip():
+        errs.append("Enter the command to run.")
+    if not SPLIT_RX.match(p.split):
+        errs.append("Split must look like 2:3 (1 to 99 frames each).")
+    if not 1 <= p.frames_in_flight <= 4:
+        errs.append("Frames in flight must be 1 to 4.")
+    if p.cross not in CROSS:
+        errs.append("Frame copy must be link or staging.")
+    if not re.match(r"^\d{2,5}x\d{2,5}$", p.hidden_size):
+        errs.append("Hidden size must look like 1280x720.")
+    if p.kind == "test" and not (1 <= p.test_frames <= 100000 and 1 <= p.test_fps <= 1000):
+        errs.append("Test frames 1-100000 and frame cap 1-1000.")
+    for label, s in (("Arguments", p.args), ("Command", p.command)):
+        try:
+            shlex.split(s)
+        except ValueError as e:
+            errs.append(f"{label}: {e}.")
+    return errs
+
+
+def load_profiles():
+    out = []
+    d = paths.profiles_dir()
+    if not d.is_dir():
+        return out
+    for f in sorted(d.glob("*.toml")):
+        try:
+            raw = tomllib.loads(f.read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        p = _coerce(Profile, raw)
+        p.id = f.stem
+        out.append(p)
+    out.sort(key=lambda p: p.name.lower())
+    return out
+
+
+def get_profile(pid):
+    for p in load_profiles():
+        if p.id == pid:
+            return p
+    return None
+
+
+def save_profile(p):
+    errs = validate(p)
+    if errs:
+        return errs
+    if not re.match(r"^[a-z0-9][a-z0-9-]{0,47}$", p.id or ""):
+        p.id = unique_id(p.name, {q.id for q in load_profiles()})
+    d = p.to_dict()
+    d.pop("id")
+    _atomic_write(paths.profiles_dir() / f"{p.id}.toml", dumps(d, "Open2GPU game profile"))
+    return []
+
+
+def delete_profile(pid):
+    if not re.match(r"^[a-z0-9][a-z0-9-]{0,47}$", pid):
+        return False
+    f = paths.profiles_dir() / f"{pid}.toml"
+    if f.is_file():
+        f.unlink()
+        return True
+    return False
+
+
+def profile_from_dict(d):
+    return _coerce(Profile, d) if d else Profile()
+
+
+# ---------- settings ----------
+
+def load_settings():
+    f = paths.settings_file()
+    try:
+        return _coerce(Settings, tomllib.loads(f.read_text()))
+    except (OSError, tomllib.TOMLDecodeError):
+        return Settings()
+
+
+def save_settings(s):
+    _atomic_write(paths.settings_file(), dumps(s.to_dict(), "Open2GPU settings"))
+
+
+# ---------- environment ----------
+
+def render_env(p, s, frames_csv=None, under_wine=True):
+    """The variables our DXVK build reads for this profile (ordered). Off = nothing."""
+    if not p.enabled:
+        return {}
+    env = {"O2G_AFR": "afr", "O2G_SPLIT": p.split, "O2G_CROSS": p.cross}
+    if s.gpu1_pci.strip():
+        env["O2G_GPU1"] = s.gpu1_pci.strip()
+    env["DXVK_CONFIG"] = f"dxgi.maxFrameLatency = {p.frames_in_flight}"
+    env["O2G_FRAMES_IN_FLIGHT"] = str(p.frames_in_flight)
+    env["O2G_PACING"] = "1" if p.pacing else "0"
+    if p.split_auto:
+        env["O2G_SPLIT_AUTO"] = "1"
+    if frames_csv:
+        env["O2G_FRAMES_CSV"] = str(frames_csv)
+    return env

@@ -1,0 +1,307 @@
+"""Unit tests for the app's logic (no window, no GPU, no Wine). Run from tools/app:
+    python3 -m unittest test.test_app
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.dont_write_bytecode = True
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")}
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")
+        os.environ["XDG_STATE_HOME"] = str(self.root / "s")
+        os.environ["XDG_DATA_HOME"] = str(self.root / "d")
+        from o2gapp import paths
+        paths.ensure()
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def fake_build(self):
+        """Settings pointing at fake (empty) files: enough for planning, never executed."""
+        from o2gapp import profiles
+        dl = self.root / "dxvk"
+        dl.mkdir()
+        (dl / "d3d11.dll").write_bytes(b"")
+        (dl / "dxgi.dll").write_bytes(b"")
+        wine = self.root / "wine/bin/wine"
+        wine.parent.mkdir(parents=True)
+        wine.write_text("#!/bin/sh\n")
+        smoke = self.root / "d3d11smoke.exe"
+        smoke.write_bytes(b"")
+        return profiles.Settings(dxvk_dlls=str(dl), wine=str(wine), smoke_exe=str(smoke), gamescope="/bin/true")
+
+
+class TestProfiles(Base):
+    def test_roundtrip_and_defaults(self):
+        from o2gapp import profiles
+        p = profiles.Profile(name='Game "One"', kind="native", command="./run --x 'a b'")
+        self.assertEqual(profiles.save_profile(p), [])
+        self.assertEqual(p.id, "game-one")
+        q = profiles.get_profile("game-one")
+        self.assertEqual(q.name, 'Game "One"')
+        self.assertEqual(q.command, "./run --x 'a b'")
+        self.assertEqual((q.split, q.frames_in_flight, q.pacing, q.split_auto, q.cross), ("2:3", 2, True, False, "link"))
+        text = (profiles.paths.profiles_dir() / "game-one.toml").read_text()
+        self.assertIn('split = "2:3"', text)
+
+    def test_unique_ids_and_delete(self):
+        from o2gapp import profiles
+        for _ in range(2):
+            profiles.save_profile(profiles.Profile(name="Same", kind="native", command="x"))
+        ids = sorted(p.id for p in profiles.load_profiles())
+        self.assertEqual(ids, ["same", "same-2"])
+        self.assertTrue(profiles.delete_profile("same-2"))
+        self.assertFalse(profiles.delete_profile("../settings"))
+
+    def test_validation(self):
+        from o2gapp import profiles
+        bad = profiles.Profile(name="", kind="wine", split="0:3", frames_in_flight=7, cross="x", args="'open")
+        errs = " ".join(profiles.validate(bad))
+        for frag in ("Name", ".exe", "Split", "Frames in flight", "Frame copy", "Arguments"):
+            self.assertIn(frag, errs)
+
+    def test_hand_edited_file_with_wrong_types(self):
+        from o2gapp import profiles
+        (profiles.paths.profiles_dir() / "hand.toml").write_text(
+            'name = "Hand"\nkind = "native"\ncommand = "x"\nenabled = "yes"\nframes_in_flight = "3"\nunknown = 1\n')
+        p = profiles.get_profile("hand")
+        self.assertTrue(p.enabled)              # a non-bool keeps the default
+        self.assertEqual(p.frames_in_flight, 3)
+
+    def test_env_on_off(self):
+        from o2gapp import profiles
+        s = profiles.Settings(gpu1_pci="0000:07:00.0")
+        self.assertEqual(profiles.render_env(profiles.Profile(enabled=False), s), {})
+        env = profiles.render_env(profiles.Profile(split="1:2", pacing=False, frames_in_flight=3, cross="staging"), s, "/x.csv")
+        self.assertEqual(env["O2G_AFR"], "afr")
+        self.assertEqual(env["O2G_SPLIT"], "1:2")
+        self.assertEqual(env["O2G_CROSS"], "staging")
+        self.assertEqual(env["O2G_GPU1"], "0000:07:00.0")
+        self.assertEqual(env["DXVK_CONFIG"], "dxgi.maxFrameLatency = 3")
+        self.assertEqual(env["O2G_PACING"], "0")
+        self.assertEqual(env["O2G_FRAMES_CSV"], "/x.csv")
+        self.assertNotIn("O2G_SPLIT_AUTO", env)
+
+
+class TestSafety(Base):
+    def test_steam_library_refused(self):
+        from o2gapp import profiles, safety
+        exe = self.root / "SteamLibrary/steamapps/common/G/G.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        s = self.fake_build()
+        errs = safety.check(profiles.Profile(name="G", exe=str(exe)), s, s.wine)
+        self.assertTrue(any("Steam" in e for e in errs), errs)
+
+    def test_steam_prefix_refused(self):
+        from o2gapp import profiles, safety
+        s = self.fake_build()
+        exe = self.root / "games/G.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        errs = safety.check(profiles.Profile(name="G", exe=str(exe), prefix="/x/steamapps/compatdata/1/pfx"), s, s.wine)
+        self.assertTrue(any("prefix" in e for e in errs), errs)
+
+    def test_anticheat_refused(self):
+        from o2gapp import profiles, safety
+        s = self.fake_build()
+        for marker in ("EasyAntiCheat", "BattlEye", "start_protected_game.exe"):
+            game = self.root / f"g-{marker}" / "bin"
+            game.mkdir(parents=True)
+            (game / "G.exe").write_bytes(b"")
+            m = game.parent / marker
+            (m.mkdir() if "." not in marker else m.write_bytes(b""))
+            errs = safety.check(profiles.Profile(name="G", exe=str(game / "G.exe")), s, s.wine)
+            self.assertTrue(any("Anti-cheat" in e for e in errs), (marker, errs))
+
+    def test_clean_game_passes(self):
+        from o2gapp import profiles, safety
+        s = self.fake_build()
+        exe = self.root / "games/Fine/Fine.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        self.assertEqual(safety.check(profiles.Profile(name="Fine", exe=str(exe)), s, s.wine), [])
+
+    def test_missing_build_and_files(self):
+        from o2gapp import profiles, safety
+        errs = safety.check(profiles.Profile(name="T", kind="test"), profiles.Settings(gamescope="/bin/true"), "")
+        joined = " ".join(errs)
+        self.assertIn("Wine", joined)
+        self.assertIn("DXVK", joined)
+        self.assertIn("d3d11smoke", joined)
+
+
+class TestPlan(Base):
+    def test_test_kind_is_hidden_capped_and_timed(self):
+        from o2gapp import launcher, profiles
+        s = self.fake_build()
+        p = profiles.Profile(id="smoke", name="Smoke", kind="test", test_fps=30)
+        os.environ["DISPLAY"] = ":0"
+        try:
+            pl = launcher.plan(p, s)
+        finally:
+            os.environ.pop("DISPLAY", None)
+        self.assertEqual(pl.errors, [])
+        self.assertEqual(pl.argv[:3], ["timeout", "-k", "5"])
+        self.assertIn("--backend", pl.argv)
+        self.assertEqual(pl.argv[pl.argv.index("--backend") + 1], "headless")
+        self.assertNotIn("DISPLAY", pl.env)
+        self.assertNotIn("WAYLAND_DISPLAY", pl.env)
+        self.assertIn("dxvk.maxFrameRate = 30", pl.env["DXVK_CONFIG"])
+        self.assertTrue(pl.env["O2G_FRAMES_CSV"].endswith("/frames.csv"))
+        self.assertIn("d3d11,dxgi=n", pl.env["WINEDLLOVERRIDES"])
+        self.assertIn("./d3d11smoke.exe", pl.script)
+        self.assertIn(launcher.EXIT_TAG, pl.script)
+
+    def test_wine_off_uses_builtin_and_no_o2g(self):
+        from o2gapp import launcher, profiles
+        s = self.fake_build()
+        exe = self.root / "games/G/G.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        os.environ["O2G_AFR"] = "broadcast"      # leftovers from the caller must not leak in
+        try:
+            pl = launcher.plan(profiles.Profile(id="g", name="G", exe=str(exe), enabled=False), s)
+        finally:
+            os.environ.pop("O2G_AFR")
+        self.assertEqual(pl.errors, [])
+        self.assertFalse(any(k.startswith("O2G_") for k in pl.env))
+        self.assertIn("d3d11,dxgi=b", pl.env["WINEDLLOVERRIDES"])
+        self.assertNotIn("system32", pl.script)          # off: our DLLs are not copied
+        self.assertEqual(pl.argv[0], "sh")               # not hidden
+
+    def test_wine_on_copies_into_own_prefix(self):
+        from o2gapp import launcher, paths, profiles
+        s = self.fake_build()
+        exe = self.root / "games/G/G.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        pl = launcher.plan(profiles.Profile(id="g", name="G", exe=str(exe)), s)
+        self.assertEqual(pl.prefix, str(paths.prefixes_dir() / "g"))
+        self.assertIn(str(paths.prefixes_dir() / "g") + "/drive_c/windows/system32", pl.script)
+        self.assertEqual(pl.env["O2G_AFR"], "afr")
+
+    def test_refused_plan_has_no_argv(self):
+        from o2gapp import launcher, profiles
+        pl = launcher.plan(profiles.Profile(id="x", name="X", kind="wine", exe="/nope.exe"), profiles.Settings())
+        self.assertTrue(pl.errors)
+        self.assertEqual(pl.argv, [])
+
+
+class TestRunner(Base):
+    def test_start_wait_and_exit_tag(self):
+        from o2gapp import launcher, profiles
+        p = profiles.Profile(id="echo", name="Echo", kind="native", command="sh -c 'echo hi; exit 4'", enabled=False)
+        r = launcher.Runner()
+        rec = r.start(launcher.plan(p, profiles.Settings()), p)
+        for _ in range(100):
+            if not r.active():
+                break
+            time.sleep(0.05)
+        rec = launcher.read_record(rec["dir"])
+        self.assertEqual(rec["state"], "ended")
+        self.assertEqual(rec["exit_code"], 4)
+        self.assertIn("hi", (Path(rec["dir"]) / "log.txt").read_text())
+
+    def test_stop_kills_only_its_own_group(self):
+        from o2gapp import launcher, profiles
+        bystander = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            p = profiles.Profile(id="sl", name="Sleep", kind="native", command="sh -c 'sleep 30 & sleep 30'", enabled=False)
+            r = launcher.Runner()
+            rec = r.start(launcher.plan(p, profiles.Settings()), p)
+            time.sleep(0.3)
+            self.assertTrue(r.stop(rec, grace=2))
+            for _ in range(100):
+                if not r.active():
+                    break
+                time.sleep(0.05)
+            rec = launcher.read_record(rec["dir"])
+            self.assertEqual(rec["state"], "stopped")
+            out = subprocess.run(["pgrep", "-g", str(rec["pid"])], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(out, "")                      # the whole group is gone
+            self.assertIsNone(bystander.poll())            # an unrelated process is untouched
+        finally:
+            bystander.kill()
+            bystander.wait()
+
+    def test_stop_reaches_term_ignoring_child_in_other_group(self):
+        from o2gapp import launcher, profiles
+        cmd = "sh -c 'trap \"\" TERM; setsid sh -c \"trap \\\"\\\" TERM; sleep 30\" & sleep 30'"
+        p = profiles.Profile(id="stub", name="Stubborn", kind="native", command=cmd, enabled=False)
+        r = launcher.Runner()
+        rec = r.start(launcher.plan(p, profiles.Settings()), p)
+        time.sleep(0.4)
+        below = launcher.descendants(rec["pid"])
+        self.assertGreaterEqual(len(below), 2)
+        self.assertTrue(r.stop(rec, grace=0.5))
+        for _ in range(100):
+            if not r.active() and not any(launcher._proc_start(q) == s for q, s in below):
+                break
+            time.sleep(0.05)
+        self.assertFalse([q for q, s in below if launcher._proc_start(q) == s])
+
+    def test_list_runs_marks_dead_runs_ended(self):
+        from o2gapp import launcher, paths
+        d = paths.runs_dir() / "20260101-000000-old"
+        d.mkdir(parents=True)
+        (d / "log.txt").write_text(f"x\n{launcher.EXIT_TAG}0\n")
+        launcher.write_record({"id": d.name, "dir": str(d), "pid": 999999, "pid_start": 1, "state": "running",
+                               "started": 1.0, "exit_code": None})
+        runs = launcher.list_runs()
+        self.assertEqual(runs[0]["state"], "ended")
+        self.assertEqual(runs[0]["exit_code"], 0)
+
+
+class TestFrames(Base):
+    def test_tail_and_stats(self):
+        from o2gapp import live
+        f = self.root / "frames.csv"
+        rows = ["frame,present_ns,gpu,present_call_ns"]
+        t = 1_000_000_000
+        for i in range(300):                       # 60 fps, 2:3 split pattern
+            rows.append(f"{i},{t},{[0, 1, 0, 1, 1][i % 5]},{t}")
+            t += 16_666_667
+        text = "\n".join(rows) + "\n"
+        f.write_text(text[:5000])                  # first part, cut mid-line
+        tail = live.FramesTail(str(f))
+        n1 = tail.poll()
+        with open(f, "a") as fh:
+            fh.write(text[5000:])
+        n2 = tail.poll()
+        self.assertEqual(n1 + n2, 300)
+        st = tail.stats()
+        self.assertAlmostEqual(st["fps"], 60.0, delta=0.5)
+        self.assertAlmostEqual(st["avg_ms"], 16.667, delta=0.01)
+        shares = {s["gpu"]: round(s["pct"]) for s in st["share"]}
+        self.assertEqual(shares, {0: 40, 1: 60})
+        self.assertEqual(len(st["graph"]), 240)
+
+    def test_missing_or_foreign_file(self):
+        from o2gapp import live
+        self.assertEqual(live.FramesTail(str(self.root / "none.csv")).poll(), 0)
+        f = self.root / "other.csv"
+        f.write_text("a,b\n1,2\n")
+        t = live.FramesTail(str(f))
+        t.poll()
+        self.assertFalse(t.stats()["has_frames"])
+
+
+if __name__ == "__main__":
+    unittest.main()
