@@ -33,7 +33,8 @@ AFR options:
   engines, sync_fd; `--link-sync cpu` = CPU-wait fallback) or the CPU memcpy stand-in.
 - `--pacer tick|ema|off`: frame pacing (default: `$O2G_PACER`, else `tick` for AFR,
   `off` for one GPU). `tick` shows frames on the display refresh grid (`--tick-hz`,
-  default 165; headless this is a virtual clock); `ema` is `FramePacer` (opt-in);
+  default `$O2G_PACER_HZ`, else 165; headless the grid is a virtual display clock on
+  `CLOCK_MONOTONIC`, `--tick-phase first` starts it at the first frame); `ema` is `FramePacer` (opt-in);
   `off` shows each frame when ready. Invalid values exit 2. See docs/afr-design.md section 5.
 - `--print-config`: print the resolved pacer and exit without touching a GPU
   (`tools/afrtest/test_pacer_cli.sh` tests the setting this way).

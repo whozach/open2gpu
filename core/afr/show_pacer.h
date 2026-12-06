@@ -27,10 +27,24 @@ const char* pacerName(PacerMode m);
 bool parsePacer(const std::string& s, PacerMode& out);
 // O2G_PACER: unset or empty -> kDefaultPacer; an invalid value -> false.
 bool pacerFromEnv(PacerMode& out);
+// Tick rate in Hz, 1..1000 (same range as the DXVK fork's O2G_PACER_HZ); false otherwise.
+bool parsePacerHz(const std::string& s, double& hz);
+// O2G_PACER_HZ: unset or empty -> true with hz untouched (no setting); invalid -> false.
+bool pacerHzFromEnv(double& hz);
+// Tick divisor N, 1..8: the tick rate is the refresh rate / N, i.e. the period is
+// N x the refresh period (a lower rate). N is a user or profile setting; no
+// tool sets it from GPU timings.
+bool parsePacerDiv(const std::string& s, uint32_t& div);
+// O2G_PACER_DIV: unset or empty -> true with div untouched; invalid -> false.
+bool pacerDivFromEnv(uint32_t& div);
+// Tick period for a refresh rate and a divisor.
+int64_t tickPeriodNs(double refreshHz, uint32_t divisor);
 
 struct ShowPacerOptions {
     uint32_t gpuCount = 2;
     int64_t tickPeriodNs = 0;     // tick: the display's refresh period (required, > 0)
+    bool tickPhaseFixed = false;  // tick: grid at tickPhaseNs + k * period (a display clock), else from the first frame
+    int64_t tickPhaseNs = 0;
     FramePacer::Options ema;      // ema only (gpuCount is taken from above)
 };
 

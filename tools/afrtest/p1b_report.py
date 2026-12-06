@@ -5,6 +5,7 @@
   p1b_report.py lowcost OUTDIR   where time goes per frame at low cost (run_p1b_lowcost.sh)
   p1b_report.py latency OUTDIR   submit -> shown latency table (run_p1b_latency.sh)
   p1b_report.py repeat  OUTDIR   mean and spread over repeats (run_p1b_repeat.sh)
+  p1b_report.py pacer   OUTDIR   tick vs ema, pass/fail (run_pacer_compare.sh; exit 0/1/2)
   p1b_report.py accept  OUTDIR   snapped auto split vs 2:3, pass/fail (run_p1b_snap_accept.sh; exit 0/1/2)
 
 Reads the bench runner folders (<label>/summary.json, <label>/app/...).
@@ -318,13 +319,149 @@ def report_accept(outdir):
     return verdict
 
 
+# ----------------------------------------------------------------- pacer
+def report_pacer(outdir):
+    """tick vs ema on two GPUs (run_pacer_compare.sh). Rules (GPU-PLAN.md):
+      C0 check: AFR 2:3 tick hashes == GPU1-alone hashes for every common counted frame (>= 200)
+      T1 tick on the grid: >= 99% of shown intervals within 0.5 ms of a whole number of ticks
+      T2 tick never runts: 0 runts in every tick run (repeat and burn)
+      T3 tick caps at the tick rate: 6 ms runs, tick avg fps within 1.5% of the tick rate
+      T4 tick keeps throughput below it: 12 and 24 ms runs, tick avg fps >= 97% of ema's
+    Reported, no pass/fail: 1% low, interval cv, latency p50/p99 of tick vs ema, burn windows, and an
+    advisory suggested tick rate per cost (text only; nothing reads or applies it).
+    Returns 0 all pass, 1 a rule failed, 2 runs missing."""
+    results, missing = [], []
+    mean = statistics.mean
+
+    def hashes(run):
+        counted = set()
+        p = os.path.join(run, "app", "frames.csv")
+        if os.path.exists(p):
+            with open(p) as f:
+                counted = {int(r["frame"]) for r in csv.DictReader(f)}
+        return {int(r["frame"]): r["hash"] for r in detail(run)
+                if int(r["frame"]) in counted and r["hash"].strip("0")}
+
+    chk = os.path.join(outdir, "check")
+    a, b = os.path.join(chk, "check-gpu1"), os.path.join(chk, "check-afr-2-3-tick")
+    if os.path.exists(os.path.join(a, "summary.json")) and os.path.exists(os.path.join(b, "summary.json")):
+        ha, hb = hashes(a), hashes(b)
+        common = sorted(set(ha) & set(hb))
+        bad = [f for f in common if ha[f] != hb[f]]
+        results.append(("C0", "AFR tick hashes = GPU1 alone", len(common) >= 200 and not bad,
+                        f"{len(common)} common frames, {len(bad)} differ" + (f" (first {bad[0]})" if bad else "")))
+    else:
+        missing.append("check runs")
+
+    groups = {}
+    for run in runs_in(os.path.join(outdir, "repeat")):
+        m = re.match(r"(\d+ms)-afr-2-3-(tick|ema)-r\d+$", label(run))
+        if m:
+            groups.setdefault((m.group(1), m.group(2)), []).append(run)
+    burns = {p: os.path.join(outdir, "burn", f"burn-12ms-afr-2-3-{p}") for p in ("tick", "ema")}
+
+    def tick_hz(run):  # the tick rate the run used: refresh / divisor
+        cfg = load(os.path.join(run, "app", "summary.json")).get("config", {})
+        div = cfg.get("tick_div")
+        return float(cfg.get("tick_hz") or 0) / (float(div) if div not in (None, "null") else 1.0)
+
+    tick_runs = [r for (c, p), rs in groups.items() if p == "tick" for r in rs]
+    tick_runs += [r for p, r in burns.items() if p == "tick" and os.path.exists(os.path.join(r, "summary.json"))]
+    if tick_runs:
+        on, tot, runts = 0, 0, 0
+        for run in tick_runs:
+            hz = tick_hz(run)
+            if hz <= 0:
+                continue
+            per = 1000.0 / hz
+            warm = int(load(os.path.join(run, "app", "summary.json"))["config"].get("warmup", 30))
+            pres = [int(r["present_ns"]) for r in detail(run) if int(r["frame"]) >= warm]
+            for x, y in zip(pres, pres[1:]):
+                iv = (y - x) / 1e6
+                tot += 1
+                on += abs(iv - round(iv / per) * per) <= 0.5
+            runts += load(os.path.join(run, "summary.json"))["runts"]
+        results.append(("T1", "tick intervals on the grid", tot > 0 and on >= 0.99 * tot,
+                        f"{on} of {tot} within 0.5 ms of whole ticks ({100.0 * on / max(1, tot):.2f}%)"))
+        results.append(("T2", "tick runts", runts == 0, f"{runts} in {len(tick_runs)} tick runs"))
+    else:
+        missing.append("tick runs")
+
+    rows = []
+    for cost in ("6ms", "12ms", "24ms"):
+        t, e = groups.get((cost, "tick"), []), groups.get((cost, "ema"), [])
+        if len(t) < 3 or len(e) < 3:
+            missing.append(f"{cost}: tick {len(t)} / ema {len(e)} runs (need 3 each)")
+            continue
+        st = [load(os.path.join(r, "summary.json")) for r in t]
+        se = [load(os.path.join(r, "summary.json")) for r in e]
+        at = [load(os.path.join(r, "app", "summary.json")) for r in t]
+        ae = [load(os.path.join(r, "app", "summary.json")) for r in e]
+        ft, fe = mean(s["avg_fps"] for s in st), mean(s["avg_fps"] for s in se)
+        if cost == "6ms":
+            hz = tick_hz(t[0])
+            results.append(("T3", "6ms tick capped at tick rate", abs(ft - hz) <= 0.015 * hz,
+                            f"tick {ft:.1f} fps vs tick rate {hz:.1f} (ema {fe:.1f})"))
+        else:
+            results.append(("T4", f"{cost} tick throughput", ft >= 0.97 * fe, f"tick {ft:.1f} vs ema {fe:.1f} fps ({100 * (ft / fe - 1):+.1f}%)"))
+        rows.append((cost, ft, fe, mean(s["fps_1pct_low"] for s in st), mean(s["fps_1pct_low"] for s in se),
+                     mean(s["interval_cv"] for s in st), mean(s["interval_cv"] for s in se),
+                     mean(x.get("latency_ms_p50", 0) for x in at), mean(x.get("latency_ms_p50", 0) for x in ae),
+                     mean(x.get("latency_ms_p99", 0) for x in at), mean(x.get("latency_ms_p99", 0) for x in ae)))
+
+    print("## tick vs ema: rules")
+    print("| rule | check | result | values |")
+    print("|---|---|---|---|")
+    for c, what, ok, vals in results:
+        print(f"| {c} | {what} | {'PASS' if ok else 'FAIL'} | {vals} |")
+    for m in missing:
+        print(f"| - | missing | MISSING | {m} |")
+    print("\n## tick vs ema: numbers (means over 3 runs; no pass/fail)")
+    print("| cost | avg fps tick / ema | 1% low tick / ema | interval cv tick / ema | latency p50 ms tick / ema | latency p99 ms tick / ema |")
+    print("|---|---|---|---|---|---|")
+    for c, ft, fe, lt, le, ct, ce, pt, pe, qt, qe in rows:
+        print(f"| {c} | {ft:.1f} / {fe:.1f} | {lt:.1f} / {le:.1f} | {ct:.3f} / {ce:.3f} | {pt:.1f} / {pe:.1f} | {qt:.1f} / {qe:.1f} |")
+    # Advisory only: the highest refresh / N (N = 1..8) at or below the stream's 1% low fps
+    # (both GPUs together, ema runs). A person may set O2G_PACER_DIV from it; no tool does.
+    print("\n## suggested tick rate (advisory; report text only, never applied)")
+    for c, ft, fe, lt, le, *_ in rows:
+        cfg = load(os.path.join(groups[(c, "tick")][0], "app", "summary.json")).get("config", {})
+        hz = float(cfg.get("tick_hz") or 0)  # the refresh rate (before any divisor)
+        if hz <= 0:
+            continue
+        n = next((k for k in range(1, 9) if hz / k <= le), None)
+        sug = f"refresh / {n} = {hz / n:.1f} Hz" if n else f"none (1% low {le:.1f} is below refresh / 8)"
+        print(f"- {c}: stream avg {fe:.1f} fps, 1% low {le:.1f} fps -> {sug}")
+    for p, run in burns.items():
+        ws = burn_windows(run, os.path.join(outdir, "burn")) if os.path.exists(os.path.join(run, "summary.json")) else None
+        w = [x for x in (ws or []) if x[0] == "burn rest"]
+        if w:
+            print(f"- burn (12 ms, GPU0 load, after its first second), {p}: fps {w[0][2]['fps']:.1f}, 1% low {w[0][2]['low1']:.1f}, cv {w[0][2]['cv']:.3f}, runts {w[0][2]['runts']}")
+    opts = runs_in(os.path.join(outdir, "options"))
+    if opts:
+        print("\n## tick options (1 run each; for the record, no pass/fail)")
+        print("| run | avg fps | 1% low | interval cv | latency p50 / p99 ms | dropped |")
+        print("|---|---|---|---|---|---|")
+        for run in opts:
+            st, ap = load(os.path.join(run, "summary.json")), load(os.path.join(run, "app", "summary.json"))
+            print(f"| {label(run)} | {st['avg_fps']:.1f} | {st['fps_1pct_low']:.1f} | {st['interval_cv']:.3f} | "
+                  f"{ap.get('latency_ms_p50', 0):.1f} / {ap.get('latency_ms_p99', 0):.1f} | {ap.get('dropped_frames_counted', '-')} |")
+    verdict = 2 if missing else (0 if all(ok for _, _, ok, _ in results) else 1)
+    print("\nVerdict: " + {0: "PASS - tick behaves as designed on two GPUs",
+                           1: "FAIL - see the failed rule; stop and report before more pacer runs",
+                           2: "INCOMPLETE - runs missing, no verdict"}[verdict])
+    return verdict
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat", "accept"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat", "accept", "pacer"):
         print(__doc__)
         return 64
     print(pacers_line(sys.argv[2]))
     if sys.argv[1] == "accept":
         return report_accept(sys.argv[2])
+    if sys.argv[1] == "pacer":
+        return report_pacer(sys.argv[2])
     {"split": report_split, "lowcost": report_lowcost, "latency": report_latency,
      "repeat": report_repeat}[sys.argv[1]](sys.argv[2])
     return 0

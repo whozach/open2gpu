@@ -25,6 +25,7 @@ add_library(o2g_core STATIC
   afr/pacer.cpp
   afr/show_pacer.cpp
   afr/tick_pacer.cpp
+  afr/latest_ready.cpp
   afr/split.cpp
   afr/cpu_transport.cpp
   metrics/dist.cpp
@@ -43,6 +44,11 @@ if(O2G_CORE_TESTS)
   target_link_libraries(o2g_core_tests PRIVATE o2g_core)
   target_compile_options(o2g_core_tests PRIVATE -Wall -Wextra)
   add_test(NAME o2g_core_tests COMMAND o2g_core_tests)
+  # CPU study of pacing with simulated GPUs (not a test; prints tables): docs/tick-pacing.md
+  add_executable(o2g_tick_study tests/tick_study.cpp)
+  target_link_libraries(o2g_tick_study PRIVATE o2g_core)
+  target_compile_options(o2g_tick_study PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_pacer_firewall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacer_firewall.sh ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()
 
 # Cross-GPU link (frame transfer, paired allocations, GPU monitor): core/link.
