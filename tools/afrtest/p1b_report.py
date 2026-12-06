@@ -369,21 +369,34 @@ def report_pacer(outdir):
     tick_runs += [r for p, r in burns.items() if p == "tick" and os.path.exists(os.path.join(r, "summary.json"))]
     if tick_runs:
         on, tot, runts = 0, 0, 0
+        late_runts, other_runts = 0, 0  # runts split by cause (report text only; T2 unchanged)
         for run in tick_runs:
             hz = tick_hz(run)
             if hz <= 0:
                 continue
             per = 1000.0 / hz
             warm = int(load(os.path.join(run, "app", "summary.json"))["config"].get("warmup", 30))
-            pres = [int(r["present_ns"]) for r in detail(run) if int(r["frame"]) >= warm]
+            rows = [r for r in detail(run) if int(r["frame"]) >= warm]
+            pres = [int(r["present_ns"]) for r in rows]
             for x, y in zip(pres, pres[1:]):
                 iv = (y - x) / 1e6
                 tot += 1
                 on += abs(iv - round(iv / per) * per) <= 0.5
             runts += load(os.path.join(run, "summary.json"))["runts"]
+            # A runt right after a frame whose present woke up late (sleep_late_ns > 1 ms) comes
+            # from the CPU side (the thread was not running at its show time), not from the pacer.
+            ivs = [(y - x) / 1e6 for x, y in zip(pres, pres[1:])]
+            if ivs:
+                med = statistics.median(ivs)
+                for i, iv in enumerate(ivs):
+                    if iv < 0.5 * med:
+                        late = int(rows[i].get("sleep_late_ns") or 0) > 1_000_000
+                        late_runts += late
+                        other_runts += not late
         results.append(("T1", "tick intervals on the grid", tot > 0 and on >= 0.99 * tot,
                         f"{on} of {tot} within 0.5 ms of whole ticks ({100.0 * on / max(1, tot):.2f}%)"))
-        results.append(("T2", "tick runts", runts == 0, f"{runts} in {len(tick_runs)} tick runs"))
+        results.append(("T2", "tick runts", runts == 0, f"{runts} in {len(tick_runs)} tick runs "
+                        f"({late_runts} right after a late wake-up of the present thread, {other_runts} other)"))
     else:
         missing.append("tick runs")
 

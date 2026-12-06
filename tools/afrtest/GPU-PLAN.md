@@ -64,7 +64,7 @@ Pass/fail (`p1b_report.py pacer`, exit 0 pass / 1 fail / 2 incomplete):
 |---|---|
 | C0 | Every counted frame of the AFR `tick` run hashes the same as GPU1 alone (at least 200 common frames). |
 | T1 | At least 99% of `tick` intervals are within 0.5 ms of a whole number of ticks. |
-| T2 | 0 runts in every `tick` run. |
+| T2 | 0 runts in every `tick` run. The report also says how many came right after a late wake-up of the present thread (CPU side, `sleep_late_ns` > 1 ms on the frame before; docs/p1b-runt-and-stall.md); the rule itself is unchanged. |
 | T3 | 6 ms scene (GPUs above 165 fps): `tick` average fps within 1.5% of 165. |
 | T4 | 12 and 24 ms scenes: `tick` average fps at least 97% of `ema`'s. |
 
@@ -115,3 +115,27 @@ intervals are whole ticks, so the split criteria mostly measure the grid.
 - Memory: resident memory over about 30,000 frames (flat after warm-up).
 - Every run: guard result, GPU0 desktop load before the run, pacer name and
   tick rate (in `app/summary.json`).
+
+## 5. Proposed, not scheduled: which call holds the submit stall
+
+Only a plan; the test lead decides whether and when it runs. Background:
+docs/p1b-runt-and-stall.md (from the P1b logs, no new runs): a submit takes
+about 2 ms longer at roughly every 1,020th queue submission on a GPU, on both
+GPUs, independent of time, cost and split. What is unknown is which call holds
+the time.
+
+Needs a small afrtest change first (CPU side, not written yet): a
+`--trace-submit` option that times each Vulkan call of the submit path
+(command buffer reset and record, `vkQueueSubmit2`, sync-fd export and import)
+and writes the longest per frame to frames-detail.csv. Checked on the CPU with
+`--print-config` and the argument fuzz like every option.
+
+| Run | Command (plus the usual guard, idle gap and ramp) | Frames | Expect |
+|---|---|---|---|
+| A | `--gpu gpu1 --steps <1.5 ms> --frames 5200 --warmup 30 --trace-submit` | 5,230 | stalls near submissions 1,018 / 2,039 / 3,060 / 4,081, and the call that holds them |
+| B | `--gpus gpu0,gpu1 --split 2:3 --steps 584 --frames 2070 --warmup 30 --trace-submit` | 2,100 | stalls at frames ~850 and ~1,700; same call as in A, or the copy-out path |
+| C | as B plus `--submit-thread` | 2,100 | the stall moves to the submit thread; shown intervals unchanged |
+
+Pass/fail: none; for the record. About 40 s of GPU time in total, no NVML
+beyond what step 3 allows (`GPU_SAMPLING`).
+
