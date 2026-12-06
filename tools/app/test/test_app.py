@@ -824,5 +824,96 @@ class TestFieldProblems(Base):
         self.assertEqual(sum("exe" in e or "game file" in e for e in errs), 1)
 
 
+class TestDoctor(Base):
+    """Health check on a synthetic sysfs tree: files only, no GPU, no NVML."""
+
+    def sysfs(self, devs):
+        """devs: [(pci, class, vendor, driver or "")] -> a fake /sys/bus/pci/devices."""
+        root = self.root / "sys"
+        for pci, cls, vendor, drv in devs:
+            d = root / pci
+            d.mkdir(parents=True)
+            (d / "class").write_text(cls + "\n")
+            (d / "vendor").write_text(vendor + "\n")
+            if drv:
+                (self.root / "drv" / drv).mkdir(parents=True, exist_ok=True)
+                (d / "driver").symlink_to(self.root / "drv" / drv)
+        return str(root)
+
+    def by_id(self, rows):
+        return {r["id"]: r for r in rows}
+
+    def test_two_gpus_and_all_set_is_ready(self):
+        from o2gapp import doctor
+        sp = self.sysfs([("0000:01:00.0", "0x030000", "0x10de", "nvidia"),
+                         ("0000:07:00.0", "0x030200", "0x10de", "nvidia"),
+                         ("0000:00:1f.3", "0x040300", "0x8086", "snd")])
+        g = self.root / "guard.sh"
+        g.write_text("#!/bin/sh\nexit 0\n")
+        g.chmod(0o755)
+        s = self.fake_build()
+        s.gpu_guard = str(g)
+        Path(s.wine).chmod(0o755)
+        rows = doctor.run(s, sys_pci=sp, free_bytes=50 << 30)
+        r = self.by_id(rows)
+        self.assertEqual(r["gpus"]["state"], "ok")
+        self.assertIn("0000:07:00.0 NVIDIA (nvidia)", r["gpus"]["text"])
+        self.assertEqual(r["gpu_stop"]["state"], "ok")
+        self.assertEqual(r["disk"]["state"], "ok")
+        self.assertNotIn("gpu_driver", r)
+        self.assertEqual(doctor.summary(rows)[0], "ok", doctor.text(rows))
+        self.assertTrue(all(x["fix"] == "" for x in rows if x["state"] in ("ok", "info")))
+
+    def test_failures_each_say_what_to_do(self):
+        from o2gapp import doctor, profiles
+        sp = self.sysfs([("0000:01:00.0", "0x030000", "0x10de", "")])
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        os.environ["O2G_GPU_GUARD"] = str(self.root / "missing-guard.sh")
+        s = profiles.Settings(dxvk_dlls=str(self.root / "nodlls"), wine=str(self.root / "nowine"),
+                              gamescope=str(self.root / "nogs"))
+        rows = doctor.run(s, sys_pci=sp, free_bytes=100 << 20)
+        r = self.by_id(rows)
+        for k in ("gpus", "gpu_stop", "dxvk_dlls", "wine", "gpu_guard", "disk"):
+            self.assertEqual(r[k]["state"], "error", k)
+            self.assertTrue(r[k]["fix"], k)
+        self.assertEqual(r["gpu_driver"]["state"], "warn")
+        self.assertEqual(r["gamescope"]["state"], "warn")
+        state, text = doctor.summary(rows)
+        self.assertEqual(state, "error")
+        self.assertIn("6 problems", text)
+        self.assertIn("what to do:", doctor.text(rows))
+
+    def test_no_sysfs_and_low_disk_warning(self):
+        from o2gapp import doctor, profiles
+        rows = doctor.run(profiles.Settings(), sys_pci=str(self.root / "none"), free_bytes=1 << 30)
+        r = self.by_id(rows)
+        self.assertEqual(r["gpus"]["state"], "error")
+        self.assertEqual(r["disk"]["state"], "warn")
+        self.assertEqual(doctor.display_gpus(str(self.root / "none")), [])
+
+    def test_reads_no_device_files(self):
+        """Only class, vendor and the driver link are opened: a config or link file is never read."""
+        from o2gapp import doctor
+        sp = self.sysfs([("0000:01:00.0", "0x030000", "0x10de", "nvidia")])
+        bad = Path(sp) / "0000:01:00.0"
+        for name in ("config", "current_link_speed", "resource0"):
+            (bad / name).mkdir()                    # reading any of these as a file would fail loudly
+        self.assertEqual(len(doctor.display_gpus(sp)), 1)
+
+    def test_cli_json(self):
+        import contextlib
+        import io
+        import json
+        from o2gapp import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main.main(["doctor", "--json"])
+        d = json.loads(buf.getvalue())
+        self.assertEqual(rc, 1 if d["state"] == "error" else 0)
+        self.assertIn("gpus", [c["id"] for c in d["checks"]])
+
+
 if __name__ == "__main__":
     unittest.main()

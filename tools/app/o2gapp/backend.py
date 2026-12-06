@@ -8,9 +8,9 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, launcher, live, paths, profiles, safety
+from . import brand, checks, doctor, launcher, live, paths, profiles, safety
 
-PAGES = ("games", "live", "runs", "settings")
+PAGES = ("games", "live", "runs", "settings", "health")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -206,6 +206,13 @@ class Backend(QObject):
     @Slot("QVariantMap", result="QVariantMap")
     def checkSettings(self, d):
         return checks.check_settings(profiles._coerce(profiles.Settings, d))
+
+    @Slot(result="QVariantMap")
+    def healthCheck(self):
+        """Read-only machine check for the Health page (no GPU call: sysfs and files only)."""
+        rows = doctor.run(self._settings)
+        state, text = doctor.summary(rows)
+        return {"state": state, "summary": text, "checks": rows}
 
     @Slot("QVariantMap", result="QVariantMap")
     def stopFileState(self, d):

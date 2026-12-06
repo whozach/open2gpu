@@ -127,12 +127,19 @@ class TestBackend(Base):
         self.assertEqual(len(self.b.gpus), 2)
         self.assertEqual(self.b.gpuState["state"], "ok")
 
+    def test_health_check_slot(self):
+        r = self.b.healthCheck()
+        self.assertIn(r["state"], ("ok", "warn", "error"))
+        self.assertTrue(r["summary"])
+        self.assertIn("disk", [c["id"] for c in r["checks"]])
+
     def test_show_page_and_clipboard(self):
         got = []
         self.b.pageRequested.connect(got.append)
         self.b.showPage("settings")
+        self.b.showPage("health")
         self.b.showPage("nowhere")
-        self.assertEqual(got, ["settings"])
+        self.assertEqual(got, ["settings", "health"])
         toasts = []
         self.b.toast.connect(lambda t, k: toasts.append(t))
         self.b.copyText("hello")

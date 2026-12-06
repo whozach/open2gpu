@@ -1,12 +1,13 @@
 """Entry point: the window (single instance) and a small command line.
 
     open2gpu                     open the window (or bring the open one to the front)
-    open2gpu --page live         open on a page: games | live | runs | settings
+    open2gpu --page live         open on a page: games | live | runs | settings | health
     open2gpu run <profile-id>    start a profile without the window; the window shows it if open
     open2gpu list                list profiles
     open2gpu env <profile-id>    print the variables a launch would set
     open2gpu dry-run <profile-id> [--json]
                                  the exact command, run.sh, game.sh and variables; starts nothing
+    open2gpu doctor [--json]     health check of this machine (read-only; exit 1 = something to fix)
 """
 import argparse
 import json
@@ -74,6 +75,17 @@ def cmd_env(a):
     return 0
 
 
+def cmd_doctor(a):
+    from . import doctor
+    rows = doctor.run()
+    if a.json:
+        state, text = doctor.summary(rows)
+        print(json.dumps({"state": state, "summary": text, "checks": rows}, indent=2))
+    else:
+        sys.stdout.write(doctor.text(rows))
+    return 1 if doctor.summary(rows)[0] == "error" else 0
+
+
 def cmd_dry_run(a):
     p = profiles.get_profile(a.profile)
     if not p:
@@ -113,6 +125,8 @@ def run_window(page=None, select=None):
     icon_path = paths.app_root() / "packaging" / f"{brand.APP_ID}.svg"
     app.setWindowIcon(QIcon(str(icon_path)))
 
+    if not page and not paths.settings_file().exists():
+        page = "health"                                         # first run: show what is missing
     from .backend import Backend
     backend = Backend(reduced_motion=_reduced_motion())
 
@@ -185,7 +199,7 @@ def _save_geometry(win):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=brand.APP_ID, description=f"{brand.NAME}: {brand.TAGLINE}")
-    ap.add_argument("--page", choices=("games", "live", "runs", "settings"))
+    ap.add_argument("--page", choices=("games", "live", "runs", "settings", "health"))
     ap.add_argument("--select", help="profile id to select on the Games page")
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run", help="start a profile without the window")
@@ -197,7 +211,11 @@ def main(argv=None):
     dr = sub.add_parser("dry-run", help="show the exact command, scripts and variables of a launch; starts nothing")
     dr.add_argument("profile")
     dr.add_argument("--json", action="store_true")
+    dc = sub.add_parser("doctor", help="health check: is this machine ready? (read-only, no GPU call)")
+    dc.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "doctor":
+        return cmd_doctor(a)
     if a.cmd == "dry-run":
         return cmd_dry_run(a)
     if a.cmd == "run":

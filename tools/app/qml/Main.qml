@@ -16,7 +16,8 @@ Window {
         { key: "games", label: "Games" },
         { key: "live", label: "Live" },
         { key: "runs", label: "Runs" },
-        { key: "settings", label: "Settings" }
+        { key: "settings", label: "Settings" },
+        { key: "health", label: "Health check" }
     ]
     property int page: Math.max(0, pages.findIndex(p => p.key === startPage))
     property int replay: 0
@@ -161,6 +162,7 @@ Window {
         LivePage { anchors.fill: parent; visible: stage.shown === 1; replay: win.replay; onStopRequested: app.stopRun() }
         RunsPage { anchors.fill: parent; visible: stage.shown === 2; replay: win.replay; onOpenLive: win.goKey("live") }
         SettingsPage { anchors.fill: parent; visible: stage.shown === 3; replay: win.replay }
+        HealthPage { anchors.fill: parent; visible: stage.shown === 4; replay: win.replay; active: stage.shown === 4 }
     }
 
     Toast { id: toast; anchors.horizontalCenter: stage.horizontalCenter; y: win.height - height - Theme.s24 }
