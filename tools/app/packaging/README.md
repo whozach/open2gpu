@@ -11,7 +11,19 @@ Nothing here is published. The files make a local package or a per-user install 
 ## Per-user install (no package, no root)
 
 `tools/app/install.sh` puts a menu entry, the icon and `~/.local/bin/open2gpu` in the user's home, all
-pointing at this folder. `install.sh --uninstall` removes exactly those three files.
+pointing at this folder. `install.sh --uninstall` removes exactly those three files (the command link only
+if it points at this folder).
+
+It refuses, and writes nothing, when: it runs as root; PySide6 is missing; something that is not a link
+already sits at `~/.local/bin/open2gpu`; or this folder's path holds a quote, backtick, dollar sign, backslash
+or newline (a menu entry cannot point at it reliably). `XDG_DATA_HOME` and `OPEN2GPU_BIN_DIR` move the
+targets. It does not check `GPU_STOP`: it touches no GPU and starts nothing, and the app itself refuses GPU
+runs while that file is set.
+
+Tested in a temporary home (`test/test_backend.py`, `TestInstall`): the three files and their contents,
+the menu entry validated, the command run through the link, uninstall, folders with spaces and `&`/`%`,
+each refusal, and `PKGBUILD`'s `prepare` and `package` into a temporary package folder (no `makepkg`, no
+install). The real home is checked to be unchanged.
 
 ## Arch package (draft)
 

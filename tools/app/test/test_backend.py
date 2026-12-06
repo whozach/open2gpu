@@ -550,5 +550,175 @@ class TestBrandAndPackaging(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class TestInstall(unittest.TestCase):
+    """install.sh and the package layout in a temp prefix: nothing is written to the real home or system."""
+    APP = HERE.parent
+    REAL = [Path.home() / ".local/share/applications/open2gpu.desktop",
+            Path.home() / ".local/share/icons/hicolor/scalable/apps/open2gpu.svg",
+            Path.home() / ".local/bin/open2gpu"]
+
+    @staticmethod
+    def _state(paths):
+        out = []
+        for p in paths:
+            try:
+                st = os.lstat(p)
+                out.append((str(p), st.st_mtime_ns, st.st_ino))
+            except OSError:
+                out.append((str(p), None, None))
+        return out
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.t = Path(self._td.name)
+        self.home = self.t / "home"
+        self.home.mkdir()
+        self.real_before = self._state(self.REAL)
+        self.app = self.copy_app(self.t / "src" / "app")
+
+    def tearDown(self):
+        self.assertEqual(self._state(self.REAL), self.real_before, "the real home was touched")
+        self._td.cleanup()
+
+    def copy_app(self, dest):
+        ign = shutil.ignore_patterns("__pycache__", "test")
+        shutil.copytree(self.APP, dest, ignore=ign)
+        return dest
+
+    def env(self, **kw):
+        e = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_"))}
+        e.update(HOME=str(self.home), XDG_DATA_HOME=str(self.home / ".local/share"),
+                 XDG_CONFIG_HOME=str(self.home / ".config"), XDG_STATE_HOME=str(self.home / ".local/state"),
+                 OPEN2GPU_BIN_DIR=str(self.home / ".local/bin"), PYTHONDONTWRITEBYTECODE="1")
+        e.update(kw)
+        return e
+
+    def install(self, app=None, *args, **env):
+        return subprocess.run(["bash", str((app or self.app) / "install.sh"), *args], env=self.env(**env),
+                              capture_output=True, text=True, timeout=60)
+
+    def paths(self):
+        d = self.home / ".local/share"
+        return (d / "applications/open2gpu.desktop", d / "icons/hicolor/scalable/apps/open2gpu.svg",
+                self.home / ".local/bin/open2gpu")
+
+    def files_in_home(self):
+        return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*") if p.is_file() or p.is_symlink())
+
+    def test_install_writes_entry_icon_and_command(self):
+        from o2gapp import brand
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        desk, icon, link = self.paths()
+        self.assertEqual(self.files_in_home(), [".local/bin/open2gpu",
+                                                ".local/share/applications/open2gpu.desktop",
+                                                ".local/share/icons/hicolor/scalable/apps/open2gpu.svg"])
+        text = desk.read_text()
+        self.assertIn(f"\nName={brand.NAME}\n", text)
+        self.assertIn(f"\nIcon={brand.APP_ID}\n", text)
+        self.assertIn(f'\nExec="{self.app}/open2gpu"\n', text)
+        self.assertEqual(icon.read_bytes(), (self.APP / "packaging/open2gpu.svg").read_bytes())
+        self.assertEqual(os.readlink(link), str(self.app / "open2gpu"))
+        v = shutil.which("desktop-file-validate")
+        if v:
+            self.assertEqual(subprocess.run([v, str(desk)]).returncode, 0)
+        # the command works through the link and reads the temp home only
+        c = subprocess.run([str(link), "list"], env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+        self.assertNotIn("__pycache__", " ".join(self.files_in_home()))
+        # a second install over the first is fine
+        self.assertEqual(self.install().returncode, 0)
+
+    def test_uninstall_removes_exactly_those_files(self):
+        self.assertEqual(self.install().returncode, 0)
+        keep = self.home / ".config/open2gpu/profiles/mine.toml"
+        keep.parent.mkdir(parents=True)
+        keep.write_text('name = "Mine"\n')
+        r = self.install(None, "--uninstall")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.files_in_home(), [".config/open2gpu/profiles/mine.toml"])
+
+    def test_uninstall_keeps_a_command_of_another_copy(self):
+        other = self.copy_app(self.t / "other" / "app")
+        self.assertEqual(self.install(other).returncode, 0)
+        self.assertEqual(self.install(None, "--uninstall").returncode, 0)
+        self.assertTrue(self.paths()[2].is_symlink())          # it points at the other copy: kept
+
+    def test_never_replaces_a_file_at_the_command_path(self):
+        b = self.home / ".local/bin"
+        b.mkdir(parents=True)
+        (b / "open2gpu").write_text("#!/bin/sh\necho mine\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not a link", r.stderr)
+        self.assertEqual((b / "open2gpu").read_text(), "#!/bin/sh\necho mine\n")
+        self.assertFalse(self.paths()[0].exists())
+
+    def test_folder_with_spaces_and_symbols(self):
+        app = self.copy_app(self.t / "My Games & 100% tools" / "app")
+        r = self.install(app)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = self.paths()[0].read_text()
+        self.assertIn(f'\nExec="{self.t}/My Games & 100%% tools/app/open2gpu"\n', text)
+        v = shutil.which("desktop-file-validate")
+        if v:
+            self.assertEqual(subprocess.run([v, str(self.paths()[0])]).returncode, 0)
+
+    def test_refuses_a_folder_a_menu_entry_cannot_quote(self):
+        app = self.copy_app(self.t / "a$b" / "app")
+        r = self.install(app)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.files_in_home(), [])
+
+    def test_without_pyside6_nothing_is_written(self):
+        fake = self.t / "fakebin"
+        fake.mkdir()
+        (fake / "python3").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "python3").chmod(0o755)
+        r = self.install(None, PATH=f"{fake}:{os.environ.get('PATH', '/usr/bin')}")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("PySide6", r.stderr)
+        self.assertEqual(self.files_in_home(), [])
+
+    def test_gpu_stop_does_not_block_install(self):
+        """install.sh touches no GPU and starts nothing, so GPU_STOP does not matter to it."""
+        stop = self.t / "GPU_STOP"
+        stop.write_text("test\n")
+        r = self.install(None, O2G_GPU_STOP_FILE=str(stop))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(stop.exists())
+        self.assertNotIn("nvidia", (self.app / "install.sh").read_text().lower())
+
+    def test_package_layout(self):
+        """PKGBUILD's prepare() and package() into a temp pkgdir (no makepkg, nothing installed)."""
+        if not shutil.which("desktop-file-validate"):
+            self.skipTest("desktop-file-validate not installed")
+        tools = self.t / "src"
+        shutil.copytree(self.APP.parent / "bench" / "o2gbench", tools / "bench" / "o2gbench",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (self.t / "LICENSE").write_text("MIT\n")
+        pk, work = self.t / "pkg", self.t / "work"
+        work.mkdir()
+        script = (f'set -e; startdir="{self.app}/packaging"; source "$startdir/PKGBUILD"; '
+                  f'pkgdir="{pk}"; prepare; package')
+        r = subprocess.run(["bash", "-c", script], cwd=work, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = sorted(str(p.relative_to(pk)) for p in pk.rglob("*") if p.is_file() or p.is_symlink())
+        for want in ("usr/bin/open2gpu", "usr/lib/open2gpu/app/open2gpu", "usr/lib/open2gpu/app/o2gapp/main.py",
+                     "usr/lib/open2gpu/app/qml/Main.qml", "usr/lib/open2gpu/app/packaging/open2gpu.svg",
+                     "usr/lib/open2gpu/bench/o2gbench/__init__.py",
+                     "usr/share/applications/open2gpu.desktop",
+                     "usr/share/icons/hicolor/scalable/apps/open2gpu.svg",
+                     "usr/share/licenses/open2gpu-app/LICENSE"):
+            self.assertIn(want, got)
+        self.assertFalse([g for g in got if "__pycache__" in g])
+        self.assertEqual(os.readlink(pk / "usr/bin/open2gpu"), "/usr/lib/open2gpu/app/open2gpu")
+        self.assertIn("\nExec=open2gpu\n", (pk / "usr/share/applications/open2gpu.desktop").read_text())
+        # the packaged copy runs from its own folder
+        c = subprocess.run([str(pk / "usr/lib/open2gpu/app/open2gpu"), "list"], env=self.env(),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
