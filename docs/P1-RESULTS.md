@@ -1,5 +1,8 @@
 # P1 results (synthetic AFR)
 
+Pacer in all runs below: `ema` (`FramePacer`; then called "pacer on"), or `off` where a
+run says so. The default is now `tick` (docs/afr-design.md section 5); it has no GPU results yet.
+
 Status: F1-F5 done. Two-GPU AFR on the synthetic scene is 1.63-1.66x faster
 than the clean GPU alone and 1.87-2.25x faster than the GPU that also drives
 the desktop, with better 1% lows and no runts, from 6 to 24 ms per frame.

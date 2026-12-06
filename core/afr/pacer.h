@@ -38,6 +38,10 @@ public:
     double gpuFrameTimeNs(uint32_t gpu) const;
     void reset();
 
+    // Process-wide counters (for tests: the default pacer must never use this class).
+    static uint64_t instancesCreated();
+    static uint64_t scheduleCalls();
+
 private:
     Options opts_;
     std::vector<int64_t> lastReady_;   // per GPU, -1 = none

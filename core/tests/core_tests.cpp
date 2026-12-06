@@ -1,5 +1,7 @@
 // Open2GPU core unit tests (no GPU needed). SPDX-License-Identifier: MIT
 #include "afr/pacer.h"
+#include "afr/show_pacer.h"
+#include "afr/tick_pacer.h"
 #include "afr/router.h"
 #include "afr/split.h"
 #include "metrics/dist.h"
@@ -360,6 +362,114 @@ static void testDist() {
     }
 }
 
+// Pacer choice: tick (default), ema (opt-in), off.
+static void testPacerChoice() {
+    // Two GPUs at 20 ms each, phases 3 ms apart: raw spacing 3 / 17 ms, 10 ms average.
+    std::mt19937 rng{1234u};
+    std::uniform_real_distribution<double> jit(-0.5e6, 0.5e6);
+    std::vector<int64_t> ready;
+    for (int f = 0; f < 600; ++f)
+        ready.push_back(int64_t(f / 2) * 20'000'000 + (f % 2 ? 3'000'000 : 0) + int64_t(jit(rng)));
+    const int64_t tick165 = 6'060'606;
+    auto run = [&](ShowPacer& p) {
+        std::vector<int64_t> s;
+        for (size_t i = 0; i < ready.size(); ++i) s.push_back(p.schedule(uint32_t(i % 2), ready[i]));
+        bool ordered = true;
+        for (size_t i = 0; i < s.size(); ++i) ordered &= s[i] >= ready[i] && (i == 0 || s[i] >= s[i - 1]);
+        CHECK(ordered);
+        return s;
+    };
+
+    // Names and parsing.
+    PacerMode m = PacerMode::Off;
+    CHECK(kDefaultPacer == PacerMode::Tick && std::string(pacerName(kDefaultPacer)) == "tick");
+    CHECK(parsePacer("tick", m) && m == PacerMode::Tick);
+    CHECK(parsePacer("ema", m) && m == PacerMode::Ema);
+    CHECK(parsePacer("off", m) && m == PacerMode::Off);
+    for (const char* bad : {"", "on", "Tick", "EMA", "alt-tick", "tick ", "1"}) CHECK(!parsePacer(bad, m));
+    unsetenv("O2G_PACER");
+    CHECK(pacerFromEnv(m) && m == PacerMode::Tick);
+    setenv("O2G_PACER", "", 1);
+    CHECK(pacerFromEnv(m) && m == PacerMode::Tick);
+    setenv("O2G_PACER", "ema", 1);
+    CHECK(pacerFromEnv(m) && m == PacerMode::Ema);
+    setenv("O2G_PACER", "bogus", 1);
+    CHECK(!pacerFromEnv(m));
+    unsetenv("O2G_PACER");
+
+    ShowPacerOptions o;
+    o.gpuCount = 2;
+    o.tickPeriodNs = tick165;
+
+    // (a) The default path never creates or calls FramePacer.
+    {
+        const uint64_t made = FramePacer::instancesCreated(), calls = FramePacer::scheduleCalls();
+        PacerMode def;
+        CHECK(pacerFromEnv(def));
+        auto p = makeShowPacer(def, o);
+        CHECK(p->mode() == PacerMode::Tick);
+        const auto s = run(*p);
+        bool onTicks = true;
+        for (size_t i = 1; i < s.size(); ++i) onTicks &= (s[i] - s[0]) % tick165 == 0 && s[i] > s[i - 1];
+        CHECK(onTicks);
+        const FrameStats st = computeStats({s.begin() + 100, s.end()});
+        CHECK(st.runts == 0 && std::fabs(st.avgFps - 100.0) < 2.0);
+        CHECK(FramePacer::instancesCreated() == made && FramePacer::scheduleCalls() == calls);
+        std::printf("pacer default: %s, FramePacer created %llu called %llu times by it; cv %.3f runts %zu fps %.1f\n",
+                    pacerName(p->mode()), (unsigned long long)(FramePacer::instancesCreated() - made),
+                    (unsigned long long)(FramePacer::scheduleCalls() - calls), st.intervalCv, st.runts, st.avgFps);
+    }
+    // (b) ema selects FramePacer, and gives the same times as using FramePacer directly.
+    {
+        const uint64_t made = FramePacer::instancesCreated(), calls = FramePacer::scheduleCalls();
+        auto p = makeShowPacer(PacerMode::Ema, o);
+        CHECK(p->mode() == PacerMode::Ema);
+        const auto s = run(*p);
+        CHECK(FramePacer::instancesCreated() == made + 1 && FramePacer::scheduleCalls() == calls + ready.size());
+        FramePacer direct({});
+        bool same = true;
+        for (size_t i = 0; i < ready.size(); ++i) same &= direct.schedule(uint32_t(i % 2), ready[i]) == s[i];
+        CHECK(same);
+        std::printf("pacer ema: FramePacer created 1, called %zu times, same times as FramePacer: %s\n",
+                    ready.size(), same ? "yes" : "no");
+    }
+    // (c) off paces nothing: every frame is shown when ready.
+    {
+        const uint64_t made = FramePacer::instancesCreated();
+        auto p = makeShowPacer(PacerMode::Off, o);
+        const auto s = run(*p);
+        CHECK(s == ready && FramePacer::instancesCreated() == made);
+        std::printf("pacer off: %zu of %zu frames shown at their ready time\n", ready.size(), s.size());
+    }
+    // tick without a period is refused.
+    {
+        ShowPacerOptions bad;
+        bool threw = false;
+        try {
+            makeShowPacer(PacerMode::Tick, bad);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+    // TickPacer: one frame per tick, never before ready, late frames on the next free tick.
+    {
+        TickPacer t(10);
+        CHECK(t.schedule(-5) == -5);   // first frame sets the grid (a negative time is fine)
+        CHECK(t.schedule(-5) == 5);    // same ready time: next tick
+        CHECK(t.schedule(6) == 15);    // ready after tick 1: tick 2
+        CHECK(t.schedule(40) == 45);   // a gap: first tick at or after ready
+        CHECK(t.schedule(45) == 55);   // that tick is taken: the next one
+        bool threw = false;
+        try {
+            TickPacer z(0);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
 // Resident memory (VmRSS, KiB) of this process.
 static long rssKib() {
     FILE* f = std::fopen("/proc/self/status", "r");
@@ -423,6 +533,7 @@ int main() {
     testSplit();
     testDist();
     testFrameLogMemory();
+    testPacerChoice();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

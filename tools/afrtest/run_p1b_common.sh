@@ -4,6 +4,9 @@
 #      O2G_PRERUN,
 #      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
+#      PACER (tick | ema | off; unset = afrtest's default: tick with 2 GPUs, off with 1). Passed to
+#        afrtest as O2G_PACER, so a script's own --pacer for one run still wins. Every run's
+#        pacer is printed and stored (app/summary.json config.pacer).
 #      GPU_SAMPLING (none | 5 | 2 | 1, default 5): NVML sampling of the second GPU by the bench runner,
 #        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000.
 #        Needs a bench runner with those flags (tools/bench from the app branch, b5c87d0 or later).
@@ -30,6 +33,14 @@ esac
 # runner with its own guard is told not to run it a second time.
 BENCH_GUARD_ARGS=()
 case $BENCH_HELP in *--no-guard*) BENCH_GUARD_ARGS=(--no-guard) ;; esac
+
+# Frame pacing for every run (see PACER above).
+case ${PACER:-} in
+  "") unset O2G_PACER ;;
+  tick|ema|off) export O2G_PACER=$PACER ;;
+  *) echo "PACER must be tick|ema|off or unset (got '$PACER')" >&2; exit 2 ;;
+esac
+echo "pacer: ${PACER:-default (tick with 2 GPUs, off with 1)}"
 
 prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 
@@ -78,6 +89,7 @@ run() {  # label, mode, afrtest args...   (needs OUT; BG_CMD = command started n
   guard_post "$OUT/$label"
   [ "$brc" -eq 0 ] || { echo "FAILED: $label (see $OUT/$label.log)"; return 1; }
   grep -E '^result|1% low|split ' "$OUT/$label/stdout.log" 2>/dev/null | head -3 || true
+  grep -oE 'pacer [a-z]+( \([0-9.]+ Hz\))?' "$OUT/$label/stdout.log" 2>/dev/null | head -1 || true
   echo "ok $label"
 }
 

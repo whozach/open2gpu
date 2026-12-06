@@ -11,7 +11,9 @@
 # the stop file, a >= 10 s idle gap, and the load ramp.
 # Usage: tools/afrtest/run_p1b_snap_accept.sh OUTDIR
 # Env:   O2G_GUARD, O2G_STOP_FILE (both required), O2G_PRERUN, RAMP_S, IDLE_GAP,
-#        PARTS ("repeat burn lowcost rss": a subset reruns parts into the same OUTDIR)
+#        PARTS ("repeat burn lowcost rss": a subset reruns parts into the same OUTDIR),
+#        PACER (tick | ema | off; unset = afrtest's default, tick). Both splits run with the same pacer;
+#        the report names it.
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

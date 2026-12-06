@@ -30,7 +30,7 @@ for nb in "$@"; do
   wait "$pid" || brc=$?
   guard_post "$OUT/$name"
   [ "$brc" -eq 0 ] || { echo "FAILED: $name (see $OUT/$name/stdout.log)"; exit 1; }
-  grep -E '^result|1% low' "$OUT/$name/stdout.log" | head -2
+  grep -E '^result|1% low' "$OUT/$name/stdout.log" | head -2 || echo "no result line in $OUT/$name/stdout.log"
 done
 python3 - "$OUT" "$@" <<'EOF'
 import csv, sys

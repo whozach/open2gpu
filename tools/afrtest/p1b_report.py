@@ -109,6 +109,21 @@ def burn_windows(run, outdir):
     return out
 
 
+def pacers_line(outdir):
+    """Which pacer the runs under outdir used (afrtest's config.pacer), e.g. 'tick x 18'."""
+    seen = {}
+    for sj in glob.glob(os.path.join(outdir, "**", "app", "summary.json"), recursive=True):
+        try:
+            cfg = load(sj).get("config", {})
+        except (OSError, ValueError):
+            continue
+        name = str(cfg.get("pacer", "?"))
+        if name == "tick" and cfg.get("tick_hz") not in (None, "null"):
+            name += f" ({float(cfg['tick_hz']):.0f} Hz)"
+        seen[name] = seen.get(name, 0) + 1
+    return "Pacer: " + (", ".join(f"{k} x {v}" for k, v in sorted(seen.items())) or "unknown (no run summaries)")
+
+
 # ----------------------------------------------------------------- split
 def report_split(outdir):
     rows = []
@@ -307,6 +322,7 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat", "accept"):
         print(__doc__)
         return 64
+    print(pacers_line(sys.argv[2]))
     if sys.argv[1] == "accept":
         return report_accept(sys.argv[2])
     {"split": report_split, "lowcost": report_lowcost, "latency": report_latency,

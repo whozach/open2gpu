@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: MIT
 #include "afr/cpu_transport.h"
 #include "afr/pacer.h"
+#include "afr/show_pacer.h"
 #include "afr/router.h"
 #include "afr/split.h"
 #include "afr/transport.h"
@@ -58,7 +59,9 @@ struct Args {
     bool submitThread = false;              // submit frames on their own thread (present loop never blocks on a submit)
     std::string transport = "link";         // link | cpu
     std::string linkSync = "syncfd";        // syncfd | cpu
-    int pacer = -1;                         // -1 = on for 2+ GPUs, off for one
+    std::string pacer;                      // tick | ema | off; "" = O2G_PACER, else tick (2 GPUs) / off (1)
+    double tickHz = 165.0;                  // pacer tick: display refresh rate (a virtual clock headless)
+    bool printConfig = false;               // print the resolved settings and exit (no GPU use)
     uint32_t width = 2560, height = 1440;
     uint32_t steps = 0;                     // 0 = calibrate to targetMs (single GPU only)
     double targetMs = 12.0;
@@ -90,7 +93,13 @@ void usage() {
         "                         showing a finished frame (default: one loop does both)\n"
         "  --transport link|cpu   how B's frames reach A: pinned host ring (default) or CPU memcpy\n"
         "  --link-sync syncfd|cpu hand-off inside the link (default syncfd)\n"
-        "  --pacer on|off         even frame spacing (default on with 2 GPUs, off with 1)\n"
+        "  --pacer tick|ema|off   frame pacing (default: $O2G_PACER, else tick with 2 GPUs, off with 1):\n"
+        "                         tick = show on the display refresh grid, one frame per tick;\n"
+        "                         ema = hold early frames to an even spacing from recent per-GPU frame times;\n"
+        "                         off = show every frame when ready\n"
+        "  --tick-hz X            pacer tick: display refresh rate in Hz (default 165; headless this is a\n"
+        "                         virtual clock, not the real display)\n"
+        "  --print-config         print the resolved pacer settings and exit (touches no GPU)\n"
         "  --size WxH             render size (default 2560x1440)\n"
         "  --steps N              cost knob: raymarch steps per pixel\n"
         "  --target-ms X          single GPU: calibrate steps to X ms/frame first (default 12)\n"
@@ -140,10 +149,15 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--transport") a.transport = val();
         else if (k == "--link-sync") a.linkSync = val();
         else if (k == "--pacer") {
-            const std::string v = val();
-            if (v != "on" && v != "off") return false;
-            a.pacer = v == "on";
-        } else if (k == "--size") {
+            a.pacer = val();
+            PacerMode m;
+            if (!parsePacer(a.pacer, m)) {
+                std::fprintf(stderr, "invalid --pacer value '%s' (tick | ema | off)\n", a.pacer.c_str());
+                return false;
+            }
+        } else if (k == "--tick-hz") a.tickHz = std::strtod(val(), nullptr);
+        else if (k == "--print-config") a.printConfig = true;
+        else if (k == "--size") {
             if (std::sscanf(val(), "%ux%u", &a.width, &a.height) != 2) return false;
         } else if (k == "--steps") a.steps = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--target-ms") a.targetMs = std::strtod(val(), nullptr);
@@ -169,6 +183,20 @@ bool parseArgs(int argc, char** argv, Args& a) {
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
     if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000 || a.snap > 12 || a.rampS < 0.0 || a.rampS > 10.0) return false;
     if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
+    if (!(a.tickHz >= 10.0 && a.tickHz <= 1000.0)) return false;
+    if (a.pacer.empty()) {  // no --pacer: O2G_PACER, else the default for the GPU count
+        const char* env = std::getenv("O2G_PACER");
+        if (env && *env) {
+            PacerMode m;
+            if (!parsePacer(env, m)) {
+                std::fprintf(stderr, "invalid O2G_PACER value '%s' (tick | ema | off)\n", env);
+                return false;
+            }
+            a.pacer = env;
+        } else {
+            a.pacer = a.gpus.size() > 1 ? pacerName(kDefaultPacer) : "off";  // one GPU: nothing to even out
+        }
+    }
     if (a.gpus.size() > 1 && a.steps == 0) {
         std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
         return false;
@@ -346,6 +374,17 @@ int main(int argc, char** argv) {
         usage();
         return 2;
     }
+    PacerMode pacerMode = PacerMode::Off;
+    parsePacer(a.pacer, pacerMode);  // checked in parseArgs
+    char pacerLabel[64];
+    if (pacerMode == PacerMode::Tick)
+        std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz)", a.tickHz);
+    else
+        std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
+    if (a.printConfig) {
+        std::printf("pacer %s tick_hz %.3f gpus %zu\n", pacerName(pacerMode), a.tickHz, a.gpus.size());
+        return 0;
+    }
     try {
         Instance inst({a.validation, "o2g-afrtest"});
         if (a.list) {
@@ -356,7 +395,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const bool afr = a.gpus.size() > 1;
-        const bool pacerOn = a.pacer < 0 ? afr : a.pacer == 1;
+        const bool pacerOn = pacerMode != PacerMode::Off;
         const bool autoSplit = a.split == "auto";
         if (autoSplit && !afr) throw std::runtime_error("--split auto needs two GPUs (--gpus)");
         const FrameRouter router = (a.split.empty() || autoSplit)
@@ -424,13 +463,13 @@ int main(int argc, char** argv) {
                         double(gpus[i].dev->deviceLocalAllocated()) / (1 << 20));
         std::printf("mode %s, split %s, transport %s, pacer %s, steps %u, %ux%u, %u in flight per GPU\n",
                     afr ? "afr" : "single", splitName.c_str(),
-                    transport ? transport->name() : "none", pacerOn ? "on" : "off", steps, a.width,
+                    transport ? transport->name() : "none", pacerLabel, steps, a.width,
                     a.height, a.inflight);
 
-        FramePacer::Options popts;
+        ShowPacerOptions popts;
         popts.gpuCount = uint32_t(gpus.size());
-        popts.enabled = pacerOn;
-        FramePacer pacer(popts);
+        popts.tickPeriodNs = int64_t(1e9 / a.tickHz);
+        const std::unique_ptr<ShowPacer> pacer = makeShowPacer(pacerMode, popts);
         std::unique_ptr<Readback> readback;
         if (a.hashEvery > 0 || a.dumpFrame >= 0) readback = std::make_unique<Readback>(disp, a.width, a.height);
         std::filesystem::create_directories(a.out);
@@ -630,7 +669,7 @@ int main(int argc, char** argv) {
                 split.observe(x.gpu, rec.costNs);
             }
 
-            int64_t show = pacer.schedule(x.gpu, readyNs);
+            int64_t show = pacer->schedule(x.gpu, readyNs);
             if (a.maxFps > 0.0)  // frame-rate cap (burn load): never faster than maxFps
                 show = std::max(show, runStart + int64_t(double(f) * 1e9 / a.maxFps));
             if (show > monotonicNs()) rec.sleepLateNs = sleepUntil(show, int64_t(a.spinUs) * 1000);
@@ -697,7 +736,8 @@ int main(int argc, char** argv) {
             {"snap", autoSplit ? std::to_string(a.snap) : "null"},
             {"max_fps", std::to_string(a.maxFps)}, {"spin_us", std::to_string(a.spinUs)},
             {"submit_thread", a.submitThread ? "true" : "false"}, {"ramp_s", std::to_string(a.rampS)},
-            {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},
+            {"transport", transport ? transport->name() : "none"}, {"pacer", pacerName(pacerMode)},
+            {"tick_hz", pacerMode == PacerMode::Tick ? std::to_string(a.tickHz) : "null"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};
@@ -715,14 +755,15 @@ int main(int argc, char** argv) {
                       "\"sleep_late_ms_p50\": %.4f, \"sleep_late_ms_p99\": %.4f, \"sleep_late_ms_max\": %.4f, "
                       "\"split_final\": \"%s\", \"split_updates\": %llu, "
                       "\"cost_ms_gpu0\": %.4f, \"cost_ms_gpu1\": %.4f, "
-                      "\"wall_s\": %.3f",
+                      "\"wall_s\": %.3f, \"ema_pacer_instances\": %llu",
                       copyMs.pct(50), copyMs.pct(95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
                       (unsigned long long)ts.slowCopies, holdMs.pct(50), holdMs.pct(95), holdMs.pct(100),
                       latMs.pct(50), latMs.pct(95), latMs.pct(99), readyLatMs.pct(50), readyLatMs.pct(95),
                       waitRMs.pct(50), waitRMs.pct(99), waitCMs.pct(50), waitCMs.pct(99), lateMs.pct(50),
                       lateMs.pct(99), lateMs.pct(100), split.sharesString().c_str(),
                       (unsigned long long)split.updates(), split.costNs(0) / 1e6,
-                      gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0, wallS);
+                      gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0, wallS,
+                      (unsigned long long)FramePacer::instancesCreated());
         log.writeSummaryJson(a.out + "/summary.json", s, cfg,
                              gpus[0].info->driverName + " " + gpus[0].info->driverInfo, gpusJson, extra);
 

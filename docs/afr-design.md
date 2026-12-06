@@ -32,7 +32,7 @@ flowchart LR
 | `Device` | `core/vk/device.h` | One `VkDevice` per GPU: graphics queue, dedicated copy-engine queue when present, command pools, VRAM cap + budget check (allocations past the cap fail with a clear message), GPU-timestamp to `CLOCK_MONOTONIC` mapping. |
 | Resources | `core/vk/resources.h` | Buffer/image/shader/barrier/timeline helpers. Plain structs, no hidden state. |
 | `FrameRouter` | `core/afr/router.h` | `deviceFor(frame) = frame % deviceCount`. One device = plain single-GPU path through the same code. |
-| `FramePacer` | `core/afr/pacer.h` | Decides when each finished frame is shown (section 5). |
+| `makeShowPacer` | `core/afr/show_pacer.h` | Picks the frame pacer by the `pacer` setting: `tick` (default, `TickPacer`, `core/afr/tick_pacer.h`), `ema` (`FramePacer`, `core/afr/pacer.h`, opt-in) or `off` (section 5). |
 | `FrameLog` | `core/metrics/frame_log.h` | Frame CSV + summary JSON in the shared format (`specs/METRICS.md`), same stat definitions as the baseline harness. |
 | `FrameTransport` | `core/afr/transport.h` | Interface for moving a finished frame to the display GPU: `send(frame, src, srcReady, value, dst, dstLayout) -> Done{sem, value}`. Implemented by core/link's `FrameLink` (through a small adapter) and by `CpuCopyTransport` (`core/afr/cpu_transport.h`, CPU memcpy stand-in). |
 | Link | `core/link/` | `FrameLink`: ring of pinned host slots imported into both GPUs, copy engines, sync_fd; also paired allocations, keep-alive, monitor. |
@@ -90,6 +90,32 @@ Without pacing, two GPUs that each take T ms can finish frames in uneven pairs
 the single-GPU rate (classic AFR micro-stutter). GPU1's frames are also ~3 ms
 later because of the copy, which makes the pairs worse.
 
+### Setting
+
+One setting chooses the pacer everywhere: `pacer` = `tick` | `ema` | `off`
+(environment variable `O2G_PACER`, `afrtest --pacer`, app profile key `pacer`).
+`core::makeShowPacer(mode, options)` is the only place a pacer is created.
+
+| `pacer` | Default | How a finished frame's show time is chosen |
+|---|---|---|
+| `tick` | **yes** | The first tick of a fixed grid at or after the frame is ready, one frame per tick, in order. The grid period is the display's refresh period (`afrtest --tick-hz`, default 165; headless it is a virtual clock, not the real display). On a real swapchain this is what FIFO present does. |
+| `ema` | no, only when named | `FramePacer`, below: holds early frames to an even spacing derived from recent per-GPU frame times. |
+| `off` | no | Shown when ready (`afrtest` uses this for one-GPU runs unless told otherwise). |
+
+The default path never creates a `FramePacer`: `core/tests` checks it with
+the class's instance and call counters, and `afrtest` writes
+`ema_pacer_instances` into every `summary.json`. CPU tests of the command
+line: `tools/afrtest/test_pacer_cli.sh`.
+
+`tick`, CPU test (same arrivals as below, 165 Hz grid): interval CV 0.44, 0
+runts, 100.2 fps. The CV is high because 100 fps on a 165 Hz grid is a mix
+of 1-tick and 2-tick intervals. Above the refresh rate `tick` shows one frame
+per tick (capped at the refresh rate); below it, intervals are whole ticks.
+Not measured on GPUs yet. **All P1 and P1b results in `docs/P1-RESULTS.md`
+and `docs/P1b-RESULTS.md` used `ema`** (then called "pacer on").
+
+### `ema` (`FramePacer`)
+
 `FramePacer::schedule(gpu, readyNs)` returns the time to show a frame:
 
 - `readyNs` = when the frame is presentable **on GPU0** (for GPU1 frames: after
@@ -110,7 +136,7 @@ GPU-free unit test (`core/tests`): two GPUs at 20 ms each, GPU1 finishing
 0 runts, same average FPS (100.0 vs 100.1). After a speed-up from 20 to
 14 ms per GPU, the hold returns to 0 ms.
 
-Where the pacer runs: on the thread that presents. Headless (P1), the frame
+Where the pacer runs (any mode): on the thread that presents. Headless (P1), the frame
 loop sleeps until `show` (`clock_nanosleep`, absolute `CLOCK_MONOTONIC`) and
 logs that time as `present_ns`. With a swapchain (the link builder), the present call
 for a frame is issued at `show`. In DXVK the present already runs on its own
@@ -203,7 +229,7 @@ brings back runts (1% low 79.6 vs 122.6 fps at 12 ms).
 - F1 core skeleton, F2 single-GPU scene + calibration + frame CSV, F3 this note.
 - F4: `afrtest --gpus gpu0,gpu1`: two `Device`s, weighted router, frames of
   GPU1 to GPU0 through a `FrameTransport` (FrameLink or the CPU stand-in),
-  pacer on; `present_ns` = paced completion time on GPU0.
+  pacer on (now `ema`); `present_ns` = paced completion time on GPU0.
 - F5: results vs one GPU in `docs/P1-RESULTS.md`: 1.63-1.66x the clean GPU
   and 1.87-2.25x the desktop GPU with a 2:3 split at 6-24 ms per frame, better
   1% lows, 0 runts, every frame hash-identical to single-GPU rendering.

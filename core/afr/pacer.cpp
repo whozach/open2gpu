@@ -2,11 +2,20 @@
 #include "afr/pacer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 
 namespace o2g::core {
 
+namespace {
+std::atomic<uint64_t> g_created{0}, g_scheduled{0};
+}
+
+uint64_t FramePacer::instancesCreated() { return g_created.load(std::memory_order_relaxed); }
+uint64_t FramePacer::scheduleCalls() { return g_scheduled.load(std::memory_order_relaxed); }
+
 FramePacer::FramePacer(const Options& opts) : opts_(opts) {
+    g_created.fetch_add(1, std::memory_order_relaxed);
     if (opts_.gpuCount == 0) throw std::invalid_argument("FramePacer needs gpuCount >= 1");
     reset();
 }
@@ -34,6 +43,7 @@ int64_t FramePacer::targetIntervalNs() const {
 }
 
 int64_t FramePacer::schedule(uint32_t gpu, int64_t readyNs) {
+    g_scheduled.fetch_add(1, std::memory_order_relaxed);
     if (gpu >= opts_.gpuCount) throw std::out_of_range("FramePacer: bad gpu index");
 
     // Per-GPU cadence: time between this GPU's consecutive finished frames.

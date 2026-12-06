@@ -1,5 +1,8 @@
 # P1b results (AFR robustness on the test PC)
 
+Pacer in all runs below: `ema` (`FramePacer`; then called "pacer on"), or `off` where a
+run says so. The default is now `tick` (docs/afr-design.md section 5); it has no GPU results yet.
+
 Status: all four parts measured on an idle GPU pair (GPU1 0% other load,
 GPU0 84-90% busy with desktop work), one run at a time under the team's GPU
 lock, 2026-12-06. Earlier runs shared with a game on GPU1, or overlapping

@@ -35,7 +35,7 @@ for sp in $BURN_SPLITS; do
   [ "$BURN_REPEATS" -gt 1 ] && label="$label-r$r"
   # The load starts next to the run (inside its guard window): 3 s idle sample by the
   # runner + ~1 s start-up + the ramp-up, then ~4 s of AFR before the burn.
-  BG_CMD="sleep $(awk -v r="$RAMP_S" 'BEGIN{print r + 8}'); exec \"\$B\" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 --ramp-s $RAMP_S \
+  BG_CMD="sleep $(awk -v r="$RAMP_S" 'BEGIN{print r + 8}'); exec \"\$B\" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 --pacer off --ramp-s $RAMP_S \
       --out \"$OUT/$label-burner\" > \"$OUT/$label-burner.log\" 2>&1"
   # shellcheck disable=SC2046
   BG_CMD=$BG_CMD run "$label" afr --gpus gpu0,gpu1 $(split_args "$sp") --steps 584 --frames 1500 --warmup 30
