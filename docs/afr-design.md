@@ -130,9 +130,28 @@ queue up. `FrameRouter` therefore takes weights (`--split 2:3` = GPU0 renders
 2 of every 5 frames, spread evenly); the pacer's target `1 / sum(1/T_g)`
 already handles unequal rates. Measured (P1 F5): 2:3 gives the evenest
 spacing on this PC, because GPU1 sets the pace and GPU0 keeps slack for the
-desktop. 4:5 gives the most fps but uneven spacing. Choosing the split
-automatically from the measured `T_g` is a later step. Every 1-GPU vs 2-GPU
-result names the baseline GPU and the desktop state.
+desktop. 4:5 gives the most fps but uneven spacing. Every 1-GPU vs 2-GPU result names
+the baseline GPU and the desktop state.
+
+Policy (P1b, `docs/P1b-RESULTS.md`):
+
+- **Default split on the test PC: fixed 2:3.** It had the best 1% lows at 6,
+  12 and 24 ms per frame (3 repeats each, GPU0 84-90% busy with the desktop).
+- **`--split auto` is opt-in.** `SplitController` measures each GPU's busy
+  time per frame and moves the display GPU's share so GPU1 sets the pace and
+  GPU0 stays under a target load. With free (fractional) shares it reacted
+  well to extra GPU0 load but lost 1% lows to 2:3 on an idle desktop: the
+  frame order becomes irregular. It now snaps to short patterns (2:3, 1:2,
+  1:3, ...; `--snap`), still to be accepted on an idle pair.
+- **Below ~4 ms of GPU time per frame, use one GPU (GPU1, not the display
+  GPU) instead of AFR.** At such costs a GPU0 frame is due every few ms, and
+  each burst of desktop work on GPU0 shows up as a slow interval: AFR 2:3 gave
+  1% lows of 0.39x / 0.62x / 0.82x of GPU1 alone at 1.5 / 3 / 4.5 ms, 1.36x
+  at 6 ms (the automatic split: better from ~4 ms). Average fps still gains
+  from ~3 ms (1.37x), none at 1.5 ms. The threshold was measured with GPU0
+  85-90% busy with desktop work and will move with that load. `afrtest`
+  prints a warning when the fastest GPU's median render time is under 4 ms.
+  Switching automatically is a later step.
 
 ## 7. Temporal effects (later, P2+)
 
@@ -161,6 +180,14 @@ afrtest already hashes frames (`--hash-every`).
 AFR does not lower latency. Each frame still takes T to render, plus up to one
 pacer hold (<= T/2 with two GPUs), plus ~3 ms copy for GPU1 frames. We report
 it, we do not hide it.
+
+Measured (P1b-3, submit to shown, p50): with 2 frames queued per GPU and the
+pacer on, AFR adds +2.4 / +4.8 / +9.4 ms over one GPU with 2 queued at 6 / 12 /
+24 ms per frame, almost all pacer hold; it is still lower than one GPU with
+the usual 3 queued (14.4 vs 18.0, 28.9 vs 36.1, 57.5 vs 72.2 ms), with the same
+1% lows as 3 queued. Recommended: 2 frames in flight per GPU, pacer on
+(`afrtest` keeps `--inflight 3` as its default so earlier results stay comparable). Pacer off gives one-GPU latency but
+brings back runts (1% low 79.6 vs 122.6 fps at 12 ms).
 
 ## 9. Failure handling
 

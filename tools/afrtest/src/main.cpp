@@ -193,6 +193,9 @@ void writePpm(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t
     std::fclose(f);
 }
 
+// Below this GPU time per frame, AFR loses 1% lows against one GPU (P1b-2, test PC).
+constexpr double kAfrMinFrameMs = 4.0;
+
 double pct(std::vector<double> v, double p) {
     if (v.empty()) return 0.0;
     std::sort(v.begin(), v.end());
@@ -680,6 +683,15 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < gpus.size(); ++i)
             std::printf("        gpu%d: %llu frames, render %.3f ms median\n", gpus[i].info->ordinal,
                         (unsigned long long)perGpu[i], renderMs[i].pct(50));
+        // P1b-2 policy (docs/afr-design.md, section 6): below ~4 ms of GPU time per frame
+        // one GPU alone gave better 1% lows than AFR on the test PC.
+        double fastestMs = 0.0;
+        for (size_t i = 0; i < gpus.size(); ++i)
+            if (perGpu[i] && (fastestMs == 0.0 || renderMs[i].pct(50) < fastestMs)) fastestMs = renderMs[i].pct(50);
+        if (fastestMs > 0.0 && fastestMs < kAfrMinFrameMs)
+            std::printf("        warning: %.2f ms of GPU time per frame is under %.0f ms: here one GPU alone (not the "
+                        "display GPU) gives better 1%% lows than AFR (docs/afr-design.md, section 6)\n",
+                        fastestMs, kAfrMinFrameMs);
         if (afr)
             std::printf("        copy to display GPU (render end -> ready) p50 %.3f p95 %.3f ms; %s copies %llu p50 %.3f p95 %.3f slow %llu\n",
                         copyMs.pct(50), copyMs.pct(95), transport->name(), (unsigned long long)ts.copies,
