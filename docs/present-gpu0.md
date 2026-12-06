@@ -5,7 +5,7 @@ below were read on the owner's PC (vulkaninfo, hyprctl, sysfs); nothing was chan
 
 ## Facts on this PC
 
-- **Both screens are on GPU0** (`0000:01:00.0`, both outputs). Each is
+- **Both screens are on GPU0** (`0000:01:00.0`, two DisplayPort outputs). Each is
   2560x1440 at 165 Hz and VRR-capable. Hyprland 0.57.2 runs on GPU0 only
   (`AQ_DRM_DEVICES` = the NVIDIA primary node).
 - Current desktop settings (we leave them alone):
@@ -138,7 +138,7 @@ Only worth it if T1/T3 show the blit matters.
   plus ~2.6 ms (p50) of link time for odd frames (L1). `VK_NV_low_latency2`
   exists on GPU0, for later.
 
-## Test plan (nothing on the owner's screens until he says so)
+## Test plan (nothing on the owner's screens until they say so)
 
 | # | Test | How | Pass |
 |---|---|---|---|

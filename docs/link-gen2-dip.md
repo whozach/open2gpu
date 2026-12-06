@@ -122,7 +122,7 @@ runs) and changes the whole PC. Where it lives (not tried here):
   (`NVreg_RegistryDwords` with PowerMizer keys) in a modprobe config. This
   needs root and a driver reload or reboot, and affects both GPUs.
 
-All three are system changes. They would need the owner's OK through the manager. The
+All three are system changes. They would need the owner's OK. The
 `KeepAlive` helper avoids them.
 
 Raw data: `build/l2/*.json` and per-frame `build/l2/*.csv` (not committed;
