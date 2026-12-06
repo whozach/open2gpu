@@ -1,8 +1,11 @@
 # P1b results (AFR robustness on the test PC)
 
-Status: P1b-3 (latency) done on an idle GPU pair. P1b-1 (automatic split),
-P1b-2 (low-cost case) and P1b-4 (repeats) are waiting for a clean rerun:
-their first idle-pair runs overlapped another test on the same GPUs.
+Status: all four parts measured on an idle GPU pair (GPU1 0% other load,
+GPU0 84-90% busy with desktop work), one run at a time under the team's GPU
+lock, 2026-12-06. Earlier runs shared with a game on GPU1, or overlapping
+another team test, are not used. Open item: the automatic split loses 1% lows
+against a fixed 2:3 split (P1b-1); a fix (snap to short patterns) is proposed,
+not built.
 Program: `tools/afrtest` (headless). Scripts: `tools/afrtest/run_p1b_*.sh`,
 report helper `tools/afrtest/p1b_report.py`.
 
@@ -82,22 +85,168 @@ Not checked: input-to-photon latency (no display, no input path in a headless
 test); latency with a real swapchain on GPU0; the automatic split (runs used
 2:3).
 
-## P1b-1, P1b-2, P1b-4: waiting for a clean rerun
+## P1b-2: the low-cost case (done, idle pair)
 
-Code and scripts are in place: `--split auto` (`core/afr/split.h`),
-`--submit-thread`, per-frame wait/sleep/submit columns in `frames-detail.csv`.
-The first runs (one series shared with a game on GPU1, one series on an idle
-pair that overlapped another test) are not used for results. Preliminary
-observations, to be checked by the rerun:
+Question: why are AFR's 1% lows below GPU1 alone at 3 ms per frame, and from
+what frame cost on does AFR pay off? 28 runs, 2026-12-06 00:17-00:21, one at
+a time under the GPU lock, GPU1 idle (0%) before each run, GPU0 desktop load
+86-89% before / 95-100% during. Folder `build/p1b-idle2-lowcost`, report
+`tools/afrtest/p1b_report.py lowcost`.
 
-- The automatic split moves the display GPU's share in the right direction
-  when either GPU gets extra load (e.g. GPU0 share 0.48 -> 0.34 during a
-  burn on GPU0, then back up after it; up to 0.66 when GPU1 was loaded).
-- At 3 ms per frame the slow 1% of intervals are GPU0 frames still rendering:
-  desktop work runs between them (GPU0 cost per frame about 9 ms p99 for a
-  3 ms frame). CPU sleep overshoot (0.06 ms p99) and copy waits (0 ms)
-  are not the cause on an idle pair. Under CPU load (a game running) the
-  sleep overshoot grew to 3.5-9.7 ms p99.
-- One run with a game on GPU1 showed a 93 ms freeze of the frame loop inside
-  one submit call to GPU1; `--submit-thread` keeps such a stall away from the
-  pacing of already finished frames.
+| Cost | GPU1 alone fps / 1% low | GPU0 alone fps / 1% low | AFR 2:3 fps / 1% low | AFR auto fps / 1% low | AFR 2:3 vs GPU1: fps / 1% low |
+|---|---|---|---|---|---|
+| 1.5 ms | 653.8 / 604.2 | 275.3 / 136.7 | 653.8 / 237.7 | 665.4 / 272.3 | 1.00x / 0.39x |
+| 3 ms | 331.0 / 325.2 | 187.9 / 111.0 | 454.7 / 202.2 | 482.1 / 275.3 | 1.37x / 0.62x |
+| 4.5 ms | 220.5 / 217.4 | 141.7 / 95.6 | 347.7 / 177.2 | 343.4 / 258.8 | 1.58x / 0.82x |
+| 6 ms | 166.8 / 165.0 | 115.4 / 79.3 | 271.3 / 225.2 | 270.0 / 196.8 | 1.63x / 1.36x |
+| 12 ms (P1b-1 runs) | 83.1 / 82.8 | - | 137.1 / 120.5 | 143.4 / 103.8 | 1.65x / 1.46x |
+
+### Cause
+
+- **All of the slowest 1% of intervals are GPU0 frames still rendering**
+  (0% from GPU1 frames at 1.5-4.5 ms with 2:3). The frame loop is waiting for
+  GPU0's own render (4.9 ms at 3 ms cost) while copy waits are 0.
+- **GPU0 is shared with the desktop**: a 3 ms frame costs GPU0 5.1 ms median
+  and 9.6 ms p99 of GPU time (desktop work runs between our frames); GPU1
+  needs 3.2 ms. GPU0 alone at 3 ms only reaches 1% low 111 fps (8.95 ms slow
+  intervals). At low cost a GPU0 frame is due every few ms, so each desktop
+  burst on GPU0 becomes a visible slow interval.
+- **Not the cause** (measured): CPU wake-up lateness (sleep late p99
+  0.06 ms), copy waits (0 ms in the slow intervals), submit blocking (separate
+  submit thread: 1% low within 7%), frames in flight (2 / 3 / 4: 1% low
+  201.8 / 202.2 / 223.2), busy-wait timing (`--spin-us 300`: 201.9).
+- **Pacer off is much worse**: 1% low 110 fps, 408 runts in 1000 frames.
+
+### Where AFR stops paying off (this PC, this desktop load)
+
+- **Average fps**: AFR pays from ~3 ms per frame (1.37x); at 1.5 ms it is
+  1.00x (no gain).
+- **1% lows with a fixed 2:3 split**: AFR is worse than GPU1 alone below
+  ~5 ms per frame (GPU1 alone above ~200 fps) and better from 6 ms (1.36x).
+- **1% lows with the automatic split**: AFR is better from ~4 ms (4.5 ms:
+  258.8 vs 217.4, 1.19x), still worse at 3 ms (275.3 vs 325.2). It gives GPU0
+  fewer frames when GPU0's measured cost is high.
+
+### What to do (proposal)
+
+- Use GPU1 alone (AFR off) when GPU1's own frame time is under ~4 ms
+  (> 250 fps); AFR with the automatic split from ~4 ms; both thresholds
+  measured with GPU0 85-90% busy with desktop work and will move with it.
+  Not built yet: needs a switch that watches GPU1's frame cost (the split
+  controller already measures it).
+- Keep the pacer on in all cases.
+
+## P1b-1: automatic split (measured; needs one more change)
+
+`--split auto` (`core/afr/split.h`): per-GPU median busy time per frame over
+the last 48 frames; every 24 frames the display GPU's share moves (at most
+0.02) toward the share that keeps GPU1 the pacesetter and GPU0 loaded to
+`--headroom` (default 0.85), fractional shares routed by credit. 17 runs
+00:13-00:17 (`build/p1b-idle2-split`) + 7 runs 00:33-00:35 with other headroom
+values (`build/p1b-idle2-hr-split`). GPU0 load before each run 87-90%.
+
+| Cost | Split | avg fps | 1% low | interval cv | final GPU0 share | GPU0 / GPU1 cost per frame ms |
+|---|---|---|---|---|---|---|
+| 6 ms | 1:1 | 229.9 | 139.9 | 0.123 | 0.500 | 8.44 / 6.00 |
+| 6 ms | **2:3** | **271.2** | **223.1** | 0.039 | 0.400 | 7.85 / 6.22 |
+| 6 ms | 4:5 | 257.8 | 146.8 | 0.128 | 0.444 | 8.51 / 6.25 |
+| 6 ms | auto (0.85) | 269.2 | 202.7 | 0.072 | 0.404 | 7.94 / 6.14 |
+| 6 ms | auto 0.75 | 263.8 | 197.7 | 0.080 | 0.383 | 7.83 / 6.20 |
+| 6 ms | auto 0.70 | 256.2 | 179.2 | 0.084 | 0.363 | 7.16 / 6.20 |
+| 12 ms | 1:1 | 132.5 | 93.2 | 0.091 | 0.500 | 14.68 / 12.05 |
+| 12 ms | **2:3** | 137.1 | **120.5** | 0.027 | 0.400 | 13.79 / 12.10 |
+| 12 ms | 4:5 | **147.9** | 106.9 | 0.105 | 0.444 | 14.75 / 12.24 |
+| 12 ms | auto (0.85) | 143.4 | 103.8 | 0.082 | 0.425 | 13.89 / 12.24 |
+| 12 ms | auto 0.75 | 139.3 | 106.5 | 0.058 | 0.416 | 12.84 / 12.20 |
+| 12 ms | auto 0.70 | 135.1 | 98.5 | 0.099 | 0.384 | 12.86 / 12.24 |
+| 24 ms | 1:1 | 72.6 | 58.1 | 0.065 | 0.500 | 27.25 / 24.11 |
+| 24 ms | **2:3** | 68.9 | **60.0** | 0.029 | 0.400 | 25.41 / 24.25 |
+| 24 ms | 4:5 | 74.4 | 54.3 | 0.106 | 0.444 | 26.66 / 24.26 |
+| 24 ms | auto (0.85) | **75.0** | 47.8 | 0.112 | 0.440 | 26.73 / 24.26 |
+| 24 ms | auto 0.75 | 71.7 | 47.3 | 0.096 | 0.416 | 25.43 / 24.26 |
+| 24 ms | auto 0.70 | 70.2 | 45.3 | 0.129 | 0.385 | 25.54 / 24.27 |
+
+A separate submit thread (`auto+st`) changed nothing (within 1% avg fps; 1%
+lows within run-to-run spread, see P1b-4).
+
+Load change: 12 ms scene, a second headless program renders 6 ms frames at
+60 fps on GPU0 only for 4 s in the middle of the run.
+
+| Split | before: fps / 1% low | during the burn (after 1 s): fps / 1% low | GPU0 share during | after: fps / 1% low |
+|---|---|---|---|---|
+| 2:3 (fixed) | 137.1 / 120.4 | 117.3 / 76.0 | 0.400 | 137.2 / 120.5 |
+| auto (0.85) | 143.0 / 111.8 | 126.3 / 94.4 | 0.426 -> 0.345 | 145.4 / 111.0 |
+| auto 0.75 | 139.9 / 104.6 | 123.3 / 82.2 | 0.410 -> 0.337 | 139.9 / 112.2 |
+
+Reading it:
+
+- **The controller works as a controller**: it finds GPU0's capacity (shares
+  final shares 0.39-0.44 over the 18 automatic runs of P1b-4, 3-9 moves per
+  run, starting from 0.50) and moves GPU0's share
+  down within ~1 s when GPU0 gets extra load (0.43 -> 0.35), back up after.
+  During the burn it keeps 1% lows 24% higher than the fixed 2:3 split.
+- **It gains average fps** at 12 / 24 ms (+5% / +9% over 2:3) by giving GPU0
+  more frames, **but loses 1% lows** (-14% / -20%). Lowering the target load
+  does not bring the lows back (0.70: share 0.38, below 2:3's 0.40, still
+  98.5 vs 120.5 at 12 ms). The 1% lows follow the shape of the frame order:
+  2:3 is a fixed 5-frame pattern; a fractional share such as 0.416 gives an
+  irregular order, and the pacer's per-GPU timing then shows uneven gaps
+  (interval cv 0.06-0.13 vs 0.03). 4:5 is regular but loads GPU0 ~97%
+  (0.444 x 147.9 fps x 14.75 ms), which also costs lows.
+- **Proposal (not built)**: let the controller pick only short patterns
+  (1:1, 2:3, 1:2, 1:3, ... share = a/b with b <= 5), the largest one whose
+  load on GPU0 stays under the headroom, and switch with hysteresis. On an
+  idle desktop that is 2:3 (best measured); under GPU0 load it would step to
+  1:2. Needs one short GPU slot to check.
+
+## P1b-4: F5 configurations, 3 repeats each
+
+45 runs 00:21-00:33 (`build/p1b-idle2-repeat`), configurations interleaved
+(each pass runs every configuration once, 5 s pause between runs). Mean ±
+sample stddev (min-max) over 3 runs. GPU0 desktop load before each run
+84-89% (F5 had 62-69%, so compare only with care); GPU1 idle (0%).
+
+| Config | avg fps | 1% low | interval cv | runts |
+|---|---|---|---|---|
+| 6 ms GPU1 alone | 166.8 ± 0.3 (166.4-167.0) | 164.1 ± 1.3 (162.7-165.4) | 0.005 | 0 |
+| 6 ms GPU0 alone | 115.6 ± 0.7 (114.7-116.0) | 79.8 ± 0.4 (79.4-80.2) | 0.169 | 1 |
+| 6 ms AFR 2:3 | 271.7 ± 0.8 (270.8-272.2) | 223.9 ± 3.1 (221.2-227.3) | 0.041 | 0 |
+| 6 ms AFR auto | 270.2 ± 0.6 (269.7-270.8) | 190.5 ± 8.6 (183.3-200.0) | 0.073 | 0 |
+| 6 ms AFR auto + submit thread | 269.4 ± 1.3 (267.9-270.3) | 201.1 ± 16.6 (190.2-220.2) | 0.067 | 0 |
+| 12 ms GPU1 alone | 83.2 ± 0.0 (83.2-83.3) | 82.7 ± 0.1 (82.6-82.8) | 0.002 | 0 |
+| 12 ms GPU0 alone | 66.6 ± 0.2 (66.3-66.7) | 53.8 ± 0.2 (53.6-54.0) | 0.099 | 0 |
+| 12 ms AFR 2:3 | 137.1 ± 0.2 (136.9-137.2) | 119.8 ± 1.9 (117.7-121.3) | 0.030 | 0 |
+| 12 ms AFR auto | 143.4 ± 0.3 (143.0-143.6) | 103.8 ± 1.3 (102.9-105.3) | 0.082 | 0 |
+| 12 ms AFR auto + submit thread | 143.5 ± 0.6 (142.8-144.0) | 104.6 ± 2.4 (102.6-107.3) | 0.077 | 0 |
+| 24 ms GPU1 alone | 41.7 ± 0.0 (41.7-41.7) | 41.5 ± 0.0 (41.5-41.6) | 0.001 | 0 |
+| 24 ms GPU0 alone | 36.6 ± 0.0 (36.5-36.6) | 32.0 ± 0.2 (31.8-32.2) | 0.058 | 0 |
+| 24 ms AFR 2:3 | 69.2 ± 0.0 (69.1-69.2) | 60.2 ± 1.1 (59.3-61.5) | 0.030 | 0 |
+| 24 ms AFR auto | 75.1 ± 0.1 (75.0-75.2) | 47.0 ± 0.6 (46.7-47.7) | 0.113 | 0 |
+| 24 ms AFR auto + submit thread | 75.1 ± 0.1 (75.1-75.2) | 47.2 ± 0.7 (46.4-47.7) | 0.113 | 0 |
+
+AFR 2:3 over GPU1 alone (ratio of means, worst/best pairing): 6 ms 1.63x
+(1.62-1.64), 12 ms 1.65x (1.64-1.65), 24 ms 1.66x (1.66-1.66). Over GPU0
+alone: 2.35x / 2.06x / 1.89x. Average fps repeats within 1%; 1% lows within
+3% for 2:3 and up to 15% for the automatic split.
+
+## Stall every 850 frames (extra check for the testers)
+
+3 runs, 12 ms scene, 2070 measured frames, no image hashing, 00:12-00:14
+(`build/p1b-idle2-stall`, script `tools/afrtest/run_p1b_stall.sh`).
+
+- AFR 2:3: the gap between two submits is 2.3 ms longer than usual at frame
+  851 and 1.7 ms at 1701 (also 2.1-2.3 ms at 1696 and 1703, 1.9 ms at 1428).
+  On an idle pair it is no larger than other single hitches.
+- AFR 1:1: nothing at 851 / 1701 (largest extra gaps 3.1-3.6 ms at other
+  frames, no 850-frame pattern).
+- GPU1 alone: no gap more than 1 ms over normal.
+
+Not checked: the cause (a driver-side guess, unverified); runs longer than
+2100 frames.
+
+## Earlier observations (runs not used for numbers)
+
+- With a game on GPU1 (CPU and GPU1 shared), the CPU wake-up overshoot grew
+  to 3.5-9.7 ms p99 and one run showed a 93 ms freeze inside one submit call
+  to GPU1. `--submit-thread` keeps such a stall away from the pacing of frames
+  that are already finished; on an idle pair it changes nothing.
