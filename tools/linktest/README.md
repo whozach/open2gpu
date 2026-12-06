@@ -1,0 +1,72 @@
+# linktest: P0 two-GPU link test
+
+Headless Vulkan program (no window, no swapchain) that moves frames from GPU1
+to GPU0 through shared pinned host memory and measures it. Results:
+[docs/P0-RESULTS.md](../../docs/P0-RESULTS.md).
+
+## Build (from a clean checkout, repo root)
+
+Needs: C++17 compiler, CMake ≥ 3.20, Ninja, Vulkan headers + loader, `glslc`.
+
+```sh
+cmake -S tools/linktest -B build/linktest -G Ninja
+ninja -C build/linktest
+```
+
+## Run everything (what produced docs/p0-results.json)
+
+```sh
+tools/linktest/run_p0.sh build/linktest build/p0-run   # ~4-5 min, many short runs
+```
+
+Each case runs in a fresh process. Output: one JSON per case,
+`*.csv` GPU samples, and `*.frames.csv` per-frame copy logs in
+`build/p0-run/`, merged into `build/p0-run/p0-results.json`.
+
+## Single commands
+
+```sh
+B=build/linktest/linktest
+$B info                                   # M1: GPUs, driver, PCIe link, free VRAM
+$B import --case=host                     # M2: one host allocation imported into both GPUs
+$B import --case=host-refused --refuse-on=1   # refused import, then do later allocations still work?
+$B import --case=dmabuf-sysmem --dir=10   # export on GPU1, import on GPU0 (cases: opaque-vram,
+                                          #   opaque-sysmem, dmabuf-vram, dmabuf-sysmem; --same = control)
+$B bw --fmt=rgba8 --mode=pipelined --seconds=4             # M3: max rate
+$B bw --fmt=rgba16f --rate=82.5 --copy-csv=frames.csv      # M3: paced, per-frame log
+$B bw --fmt=rgba8 --load=gpu1 --csv=samples.csv            # M4: with a burn load on GPU1
+$B sync --method=syncfd                   # M5: cpu-fence | cpu-timeline | cpu-spin | syncfd | opaque-timeline | none
+$B sync --method=syncfd --work=40         #     GPU1 work ~10 ms: proves GPU0 really waits
+$B bda [--prealloc=16]                    # M5: same buffer device address on both GPUs
+$B coherency                              # M5: shared host memory without flush/invalidate
+```
+
+Common options: `--out=file.json`, `--gpu0=BB:DD.F --gpu1=BB:DD.F` (or env
+`O2G_GPU0` / `O2G_GPU1`). By default the GPUs are sorted by PCI address
+(first = GPU0, the display card), never by Vulkan enumeration order.
+
+`bw` options: `--fmt=rgba8|rgba16f`, `--mode=pipelined|serial`,
+`--path=hostptr|memcpy`, `--rate=0` (max) or copies/s, `--seconds`
+(≤ 20), `--slots=3`, `--load=none|gpu0|gpu1`, `--verify-every=32`,
+`--w=2560 --h=1440`, `--csv` (GPU samples, specs/METRICS.md format),
+`--frames-csv` (METRICS frame format), `--copy-csv` (per-frame copy times + link gen).
+
+## Safety
+
+- Headless only; nothing is drawn on screen.
+- Checks free VRAM first and exits with a message (exit code 3) if a GPU has
+  less than the need + 256 MiB. A bandwidth run uses < 200 MB per GPU.
+- Runs are short (default 4 s, max 20 s). `--load` runs a compute burn on
+  one GPU for the run + 1.5 s.
+- `import --case=opaque-vram` across GPUs maps memory the driver gets wrong;
+  the test only reads it.
+
+## Files
+
+- `src/main.cpp` CLI, JSON, stats, `info`
+- `src/import.cpp` M2 import matrix
+- `src/bw.cpp` M3/M4 bandwidth + load generator
+- `src/sync.cpp` M5 sync, device address, coherency
+- `shaders/` pattern ("render" stand-in), burn load, device-address read
+- `../../core/link/` reusable pieces: GPU pick by PCI + device setup
+  (`link_vk`), host-pointer import (`host_shared`), NVML/sysfs sampler (`gpu_monitor`)

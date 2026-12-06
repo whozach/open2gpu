@@ -1,0 +1,17 @@
+#version 450
+// Writes a per-frame hash pattern into the frame image (stands in for "render").
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform writeonly image2D img;  // no format: rgba8 or rgba16f
+layout(push_constant) uniform PC { uint frame; uint width; uint height; uint fp16; } pc;
+uint hash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return x;
+}
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.width || p.y >= pc.height) return;
+    uint h = hash(p.x + p.y * pc.width + pc.frame * 0x9E3779B9U);
+    vec4 c = vec4(float(h & 255u), float((h >> 8) & 255u), float((h >> 16) & 255u), float(h >> 24));
+    if (pc.fp16 == 0u) c /= 255.0;
+    imageStore(img, ivec2(p), c);
+}
