@@ -2,11 +2,12 @@
 # Env: O2G_GUARD (required: path to the team's GPU guard script),
 #      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
 #      O2G_PRERUN,
-#      RAMP_S (1.5), IDLE_GAP (10).
+#      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes).
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 B=$ROOT/build/afrtest/afrtest
 BENCH=$ROOT/tools/bench/o2g-bench
+export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
 prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }

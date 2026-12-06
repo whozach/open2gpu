@@ -34,8 +34,11 @@ def redact(text):
 
 
 def gpu_processes(nvml):
-    """Compute processes holding VRAM (names only, no paths), via nvidia-smi if present."""
-    if not shutil.which("nvidia-smi"):
+    """Compute processes holding VRAM (names only, no paths), via nvidia-smi if present.
+
+    O2G_BENCH_PROCS=0 skips it: listing processes can block for good while another
+    process is stuck in the driver (a timeout cannot end a call stuck there)."""
+    if os.environ.get("O2G_BENCH_PROCS", "1") == "0" or not shutil.which("nvidia-smi"):
         return []
     try:
         out = subprocess.run(["nvidia-smi", "--query-compute-apps=gpu_bus_id,process_name,used_memory",
