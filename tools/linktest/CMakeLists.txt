@@ -29,8 +29,8 @@ endforeach()
 
 add_executable(linktest
   src/main.cpp src/import.cpp src/bw.cpp src/sync.cpp
-  ${CORE_DIR}/link/link_vk.cpp ${CORE_DIR}/link/host_shared.cpp ${CORE_DIR}/link/gpu_monitor.cpp
+  src/p0/link_vk.cpp src/p0/host_shared.cpp ${CORE_DIR}/link/gpu_monitor.cpp
   ${SHADER_INCS})
-target_include_directories(linktest PRIVATE ${CORE_DIR} ${SHADER_OUT})
+target_include_directories(linktest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CORE_DIR} ${SHADER_OUT})
 target_link_libraries(linktest PRIVATE Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(linktest PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)

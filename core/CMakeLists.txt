@@ -38,3 +38,6 @@ if(O2G_CORE_TESTS)
   target_compile_options(o2g_core_tests PRIVATE -Wall -Wextra)
   add_test(NAME o2g_core_tests COMMAND o2g_core_tests)
 endif()
+
+# Cross-GPU link (frame transfer, paired allocations, GPU monitor): core/link.
+add_subdirectory(link)

@@ -1,7 +1,7 @@
 // Open2GPU - core/link GPU sampler. SPDX-License-Identifier: MIT
 #include "link/gpu_monitor.h"
 
-#include "link/link_vk.h"
+#include "vk/clock.h"
 
 #include <dlfcn.h>
 
@@ -139,7 +139,7 @@ void GpuMonitor::run() {
         auto next = std::chrono::steady_clock::now() + std::chrono::milliseconds(period_);
         for (size_t i = 0; i < pcis_.size(); i++) {
             GpuSample s;
-            s.t_ns = monoNs();
+            s.t_ns = o2g::core::monotonicNs();
             s.gpu = int(i);
             LinkState l;
             if (readLink(pcis_[i], l)) { s.gen = l.curGen; s.width = l.curWidth; }

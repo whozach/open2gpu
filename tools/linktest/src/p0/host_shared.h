@@ -2,7 +2,7 @@
 // through VK_EXT_external_memory_host. SPDX-License-Identifier: MIT
 #pragma once
 
-#include "link/link_vk.h"
+#include "p0/link_vk.h"
 
 namespace o2g {
 

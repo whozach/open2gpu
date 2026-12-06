@@ -1,5 +1,5 @@
 // Open2GPU - core/link host-pointer import. SPDX-License-Identifier: MIT
-#include "link/host_shared.h"
+#include "p0/host_shared.h"
 
 #include <sys/mman.h>
 
