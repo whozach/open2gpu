@@ -1,4 +1,4 @@
-# P4: D3D12 games through VKD3D-Proton (design note, nothing built)
+# P4: D3D12 games through VKD3D-Proton (design note and build status)
 
 Goal: the same two pieces as the D3D11 work, i.e. a **tee** that mirrors the game's API calls onto a hidden second device on GPU1, and the **frame link** that brings GPU1's frames to GPU0. This time inside VKD3D-Proton (D3D12 on Vulkan) instead of DXVK. This note lists what carries over, what differs, and the order to build it in. Source line numbers are for VKD3D-Proton commit `0959f0e4` ("meta: Changelog for 3.2"), the build Proton Experimental 11.0 (2026-12-03) ships. The DXVK side refers to the fork on branch `o2g/afr`. Guesses are marked.
 
@@ -36,7 +36,23 @@ Goal: the same two pieces as the D3D11 work, i.e. a **tee** that mirrors the gam
 4. **P4-D: present through the link.** Hook `Present` before the blit, reusing DXVK's step E code (slot images, timelines). In Wine it runs in CPU-wait mode, as in W13/W14a.
 5. **P4-E: step F detection.** Reuse the tracker, with D3D12 barriers as the read/write/discard events.
 
-## 4. Risks
+## 4. Build status (local fork, CPU only)
+
+The local VKD3D-Proton fork (branch `o2g/afr-d3d12` on `0959f0e4`, not published) holds the GPU-free parts and a skeleton that runs them next to the real code. **No second device is created yet: every command list still runs on GPU0, and nothing on the GPUs changes.** With `O2G_AFR` unset or `0`, every hook is skipped. Nothing here has run on a GPU.
+
+| Part | Built | Not built yet |
+|---|---|---|
+| Settings (`O2G_AFR`, `O2G_SPLIT`, `O2G_WARMUP`, `O2G_PACER`, `O2G_PACER_HZ`), same names and values as the DXVK fork | read once per device, logged; router (weighted round robin, same pattern as DXVK), tick grid, routing state (`libs/vkd3d/vkd3d_o2g.h`) | pacing is not applied (presents are not held) |
+| P4-A routing | `ExecuteCommandLists` and `Present` count frames and lists per GPU; summary at device destroy | GPU1 device, twin lists, broadcast submission, `d3d12smoke` |
+| P4-B addresses | address table GPU0 range → GPU1 range with overlap rules for placed buffers, shadow resource map, ExecuteIndirect check (`vkd3d_o2g_va.h`). In the skeleton: every GPU0 allocation range is listed, and every address an API call passes (root CBV/SRV/UAV, index/vertex buffer views, stream output, `WriteBufferImmediate`) is looked up and counted as translatable, null, unknown or straddling. ExecuteIndirect signatures whose argument buffer holds addresses (VBV, IBV, CBV, SRV, UAV, DispatchRays, unknown types) are logged as not mirrorable | GPU1 copies (twin addresses), actually rewriting addresses, the capture/replay test (needs two GPUs) |
+| P4-C merged fence | model (`vkd3d_o2g_fence.h`): signals apply in app order once every GPU they ran on reached them; values that go down apply as set; CPU `Signal` sets at once; waits fire the moment the value reaches them; queue waits classified as satisfied / local / cross-GPU / before signal; per-GPU tickets wrap-safe; pending signals capped (65536, then the model is dropped and counted). In the skeleton each real fence carries the model, fed with the frame's routing mask; its value is compared with the real fence value after every update | per-GPU fences, CPU resolution of cross-GPU waits, link copy in the merged value |
+| P4-D, P4-E | — | not started |
+
+Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 364 checks, address table 2463 (including a 1000-range scan), fence model 79 (in-order completion, both-GPU signals, values going down and `UINT64_MAX` → 0, CPU signal, queue waits, ticket wrap, a 20000-frame run with random completion order, the pending limit), hook test 28 (the real `o2g.c` built against the fork's headers, called in VKD3D-Proton's order). The win64 cross build (the DLLs Proton loads) also builds without warnings in these files.
+
+**Finding from the model, to decide before P4-C runs on two GPUs:** with strict app-order completion, a queue wait for the frame two back becomes cross-GPU as soon as three frames are in flight, because that frame's signal sits behind the other GPU's older one. In AFR the frames are independent, so a looser rule (a wait on GPU g needs only the signals routed to GPU g) would keep such waits local. That rule is only safe when step F finds no cross-frame dependency. Both rules are counted in the skeleton logs once a D3D12 game runs with `O2G_AFR=afr`.
+
+## 5. Risks
 
 - Fences, and addresses stored in GPU memory, decide whether real games can run with AFR at all. Both need a working prototype before a game is tried.
 - Double recording on many threads may cost more CPU than D3D11's tee (W11 measured that cost as invisible for D3D11 at ~12 calls per frame).
