@@ -1,0 +1,40 @@
+# Open2GPU
+
+**Open multi-GPU rendering for games: one game, two graphics cards.**
+
+Most games can only use one GPU. Today's "dual GPU" tools only put side jobs
+(like frame generation) on the second card. Open2GPU aims to make a game's
+actual rendering run on **both** cards, without SLI/NVLink bridges and without
+the game supporting multi-GPU itself.
+
+> **Status: early research and prototyping.** Nothing here is usable yet.
+
+## How it works (plan)
+
+- **Hook:** a modified [DXVK](https://github.com/doitsujin/dxvk) (Direct3D → Vulkan) so Direct3D 11 games can use two GPUs. Direct3D 12 and native Vulkan come later.
+- **Split:** alternate-frame rendering (AFR) first: GPU 1 renders one frame, GPU 2 the next. Split-frame and offloading work come later.
+- **Link:** no bridge needed. Finished frames move between the cards over PCIe through shared system memory, then get shown on the display GPU with even frame pacing.
+
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Target platforms
+
+1. Linux (Vulkan, Proton/Wine), NVIDIA GPUs first.
+2. Windows.
+3. Other vendors and mixed GPUs later.
+
+## Known limits
+
+- Second slots on most desktop boards are PCIe x4, so only small amounts of data
+  can cross between the cards each frame.
+- Effects that reuse previous frames (TAA, DLSS/FSR upscalers) are hard for AFR.
+- CPU-bound games won't get faster.
+- Each GPU keeps its own copy of the game's data, so usable VRAM stays the size of one card.
+
+## License
+
+[MIT](LICENSE). Parts based on DXVK keep DXVK's zlib license.
+
+Not affiliated with NVIDIA, AMD or Khronos. SLI and NVLink are trademarks of NVIDIA Corporation.
