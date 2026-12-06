@@ -370,7 +370,17 @@ def _guard_fields(rec):
     if why:
         rec["state"], rec["refused"] = "refused", why
     rec["pacer_result"] = pacer_from_logs(rec["dir"])
+    rec["frame_summary"] = _frame_summary(rec)
     return rec
+
+
+DERIVED = ("guard_pre_rc", "guard_rc", "pacer_result", "frame_summary")
+
+
+def _frame_summary(rec):
+    from . import live          # live imports the bench sampler; only needed here
+    f = rec.get("frames_csv") or ""
+    return live.frame_summary(f) if f and os.path.exists(f) else {}
 
 
 PACER_RX = re.compile(r"O2G: (pacer [^\r\n]*)")
@@ -410,8 +420,8 @@ def list_runs(limit=60):
         if rec:
             if rec.get("state") == "running" and not alive(rec):
                 settle_dead(rec)
-            elif rec.get("state") != "running" and "pacer_result" not in rec:
-                rec["pacer_result"] = pacer_from_logs(rec["dir"])   # older records: read once, then kept
+            elif rec.get("state") != "running" and any(k not in rec for k in DERIVED):
+                _guard_fields(rec)          # older records: guard, pacer and frame results read once, then kept
                 write_record(rec)
             out.append(rec)
         if len(out) >= limit:

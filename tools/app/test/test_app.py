@@ -265,6 +265,36 @@ class TestSettingsChecks(Base):
         self.assertIn("from $O2G_GPU_GUARD", checks.check_settings(profiles.Settings())["gpu_guard"]["text"])
 
 
+class TestRunSummary(Base):
+    def test_frame_summary(self):
+        from o2gapp import live
+        f = self.root / "frames.csv"
+        rows = ["frame,present_ns,gpu"] + [f"{i},{i * 10_000_000 + (5_000_000 if i == 50 else 0)},{i % 2}"
+                                           for i in range(101)]
+        f.write_text("\n".join(rows) + "\n")
+        s = live.frame_summary(str(f))
+        self.assertEqual(s["frames"], 101)
+        self.assertAlmostEqual(s["avg_fps"], 100.0, places=1)
+        self.assertEqual(s["max_ms"], 15.0)                         # the one late frame
+        self.assertEqual([x["gpu"] for x in s["share"]], [0, 1])
+        self.assertEqual(live.frame_summary(str(self.root / "none.csv")), {})
+        (self.root / "bad.csv").write_text("a,b\n1,2\n")
+        self.assertEqual(live.frame_summary(str(self.root / "bad.csv")), {})
+
+    def test_summary_kept_in_record(self):
+        from o2gapp import launcher, paths
+        d = paths.runs_dir() / "20260101-000000-f"
+        d.mkdir(parents=True)
+        (d / "frames.csv").write_text("frame,present_ns,gpu\n0,0,0\n1,10000000,1\n2,20000000,0\n")
+        (d / "log.txt").write_text(f"{launcher.GUARD_TAG}3\n{launcher.EXIT_TAG}0\n")
+        launcher.write_record({"id": d.name, "dir": str(d), "pid": 0, "state": "ended", "started": 1.0,
+                               "ended": 2.0, "exit_code": 0, "frames_csv": str(d / "frames.csv")})
+        rec = launcher.list_runs()[0]
+        self.assertEqual(rec["guard_rc"], 3)                        # an older record gets its guard rc too
+        self.assertEqual(rec["frame_summary"]["frames"], 3)
+        self.assertEqual(launcher.read_record(d)["frame_summary"]["frames"], 3)   # written back once
+
+
 class TestSafety(Base):
     def test_steam_library_refused(self):
         from o2gapp import profiles, safety

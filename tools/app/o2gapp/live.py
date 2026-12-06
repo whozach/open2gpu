@@ -208,3 +208,50 @@ class FramesTail:
         tot = sum(counts.values())
         out["share"] = [{"gpu": g, "pct": 100.0 * c / tot} for g, c in sorted(counts.items())]
         return out
+
+
+def frame_summary(path, limit=2_000_000):
+    """Whole-run frame figures from a frame CSV (frame,present_ns,gpu,...): frames, average FPS,
+    1 % low FPS (from the 99th-percentile frame time, as on the Live page), worst frame time and
+    each GPU's share of frames. Empty dict when there is no usable file."""
+    return _summary_from_file(path, limit)
+
+
+def _summary_from_file(path, limit):
+    import array
+    try:
+        f = open(path, "r", errors="replace")
+    except OSError:
+        return {}
+    iv, counts = array.array("d"), collections.Counter()
+    first = last = None
+    cols = None
+    with f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(",")
+            if cols is None:
+                if "present_ns" not in parts:
+                    return {}
+                cols = (parts.index("present_ns"), parts.index("gpu") if "gpu" in parts else -1)
+                continue
+            try:
+                ts = int(parts[cols[0]])
+                g = int(parts[cols[1]]) if cols[1] >= 0 else -1
+            except (ValueError, IndexError):
+                continue
+            if last is not None and len(iv) < limit:
+                iv.append((ts - last) / 1e6)
+            first = ts if first is None else first
+            last = ts
+            counts[g] += 1
+    n = sum(counts.values())
+    if n < 2 or last <= first:
+        return {"frames": n} if n else {}
+    srt = sorted(iv)
+    p99 = srt[min(len(srt) - 1, int(len(srt) * 0.99))]
+    return {"frames": n, "avg_fps": round((n - 1) / ((last - first) / 1e9), 2),
+            "low1_fps": round(1000.0 / p99, 2) if p99 > 0 else 0.0, "max_ms": round(srt[-1], 3),
+            "share": [{"gpu": g, "pct": round(100.0 * c / n, 1)} for g, c in sorted(counts.items()) if g >= 0]}

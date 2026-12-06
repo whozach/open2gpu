@@ -88,6 +88,13 @@ Item {
     Rectangle { x: listPane.width; width: 1; height: parent.height; color: Theme.line }
 
     Txt {
+        visible: app.runs.length === 0
+        x: listPane.width + 1 + (parent.width - listPane.width - 1 - width) / 2
+        anchors.verticalCenter: parent.verticalCenter
+        text: "A run's result and log show here after the first launch."
+        color: Theme.muted
+    }
+    Txt {
         visible: rp.cur === null && app.runs.length > 0
         x: listPane.width + 1 + (parent.width - listPane.width - 1 - width) / 2
         anchors.verticalCenter: parent.verticalCenter
@@ -111,8 +118,38 @@ Item {
                 Btn { text: "Open folder"; onClicked: app.openFolder(rp.cur.dir) }
             }
         }
+        // result of the selected run
+        Flow {
+            id: facts
+            readonly property var fs: rp.cur && rp.cur.frame_summary ? rp.cur.frame_summary : ({})
+            readonly property bool stopRc: rp.cur !== null && (rp.cur.guard_rc || 0) >= 3
+            x: Theme.s24; y: head.y + head.height + Theme.s12
+            width: parent.width - 2 * Theme.s24
+            spacing: Theme.s8
+            Chip {
+                text: !rp.cur ? "" : rp.cur.state === "running" ? "Running" : rp.cur.state === "stopped" ? "Stopped"
+                      : rp.cur.state === "refused" ? "Not started" : (rp.cur.exit_code === 0 ? "Finished" : "Failed · exit " + rp.cur.exit_code)
+                tint: !rp.cur ? Theme.muted : rp.cur.state === "running" ? Theme.green
+                      : (rp.cur.state === "refused" || (rp.cur.state !== "stopped" && rp.cur.exit_code !== 0)) ? Theme.red : Theme.muted
+            }
+            Chip { visible: !!rp.cur && rp.cur.state !== "refused"; text: rp.cur ? rp.cur.duration : ""; tint: Theme.muted }
+            Chip { visible: !!rp.cur && rp.cur.guard_rc !== undefined && rp.cur.guard_rc !== null
+                   text: rp.cur ? (facts.stopRc ? "GPU guard STOP (rc " + rp.cur.guard_rc + ")" : "guard rc " + rp.cur.guard_rc) : ""
+                   tint: facts.stopRc ? Theme.red : (rp.cur && rp.cur.guard_rc === 2 ? Theme.amber : Theme.green) }
+            Chip { visible: !!rp.cur && !!rp.cur.refused; text: rp.cur && rp.cur.refused ? rp.cur.refused : ""; tint: Theme.red }
+            Chip { visible: facts.fs.avg_fps !== undefined
+                   text: facts.fs.avg_fps !== undefined ? facts.fs.frames + " frames · " + facts.fs.avg_fps.toFixed(1) + " FPS avg · 1% low "
+                         + facts.fs.low1_fps.toFixed(1) + " · worst " + facts.fs.max_ms.toFixed(1) + " ms" : ""
+                   tint: Theme.accent }
+            Chip { visible: (facts.fs.share || []).length > 1
+                   text: (facts.fs.share || []).map(x => "GPU" + x.gpu + " " + Math.round(x.pct) + "%").join(" / ")
+                   tint: Theme.gpu1 }
+            Txt { visible: !!rp.cur && !!rp.cur.pacer_result; width: facts.width; height: 22; verticalAlignment: Text.AlignVCenter
+                  text: rp.cur && rp.cur.pacer_result ? "Render build: " + rp.cur.pacer_result : ""
+                  font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.sub; elide: Text.ElideRight }
+        }
         Rectangle {
-            x: Theme.s24; y: head.y + head.height + Theme.s16
+            x: Theme.s24; y: facts.y + facts.height + Theme.s16
             width: parent.width - 2 * Theme.s24
             height: parent.height - y - Theme.s24
             radius: Theme.radius
