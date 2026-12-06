@@ -23,6 +23,7 @@ import time
 
 from . import frames as fr
 from . import guard as gd
+from . import sysfs as sf
 from . import nvml as nv
 from . import report, stats
 
@@ -184,6 +185,9 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
         d["idle_mem_used_mib"] = (idle.get(k) or {}).get("mem_used_avg_mib")
         d["vram_free_before_mib"] = info.get("free_mib")
         d["pcie_link_max"] = info.get("link_max")
+    if meta.get("gpu_data") == "sysfs":
+        for d in g.values():
+            d["not_measured"] = list(sf.NOT_MEASURED)
     s["gpus"] = g
     pinned = meta.get("pinned")
     fpg = [int(x) for x in (s.get("frames_per_gpu") or {}) if int(x) >= 0]
@@ -194,7 +198,8 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
     s["driver"] = meta.get("driver")
     s["run"] = {k: meta.get(k) for k in ("command", "exit_code", "timed_out", "wall_s", "frame_source",
                                           "frames_kept", "sampler_hz_target", "sampler_cpu_pct",
-                                          "sampler_overruns", "pcie_source", "created_utc")}
+                                          "sampler_overruns", "pcie_source", "gpu_data", "gpu1_interval_ms",
+                                          "created_utc")}
     s["run"]["skip_s"] = skip
     gmeta = meta.get("guard") or {}
     s["run"]["guard"] = gmeta.get("path")
@@ -230,6 +235,11 @@ def cmd_run(a, quiet=False):
     cmd = a.command[1:] if a.command[0] == "--" else a.command
     guard = gd.resolve(getattr(a, "guard", None), getattr(a, "no_guard", False))
     gd.check_stop(guard)
+    no_nvml = bool(getattr(a, "no_nvml", False))
+    if no_nvml and a.frames == "mangohud":
+        raise SystemExit("--no-nvml with --frames mangohud refused: MangoHud loads NVML itself for its GPU "
+                         "stats. Use the program's own frame file (--frames o2g/auto).")
+    gpu1_s = max(0.1, float(getattr(a, "gpu1_interval_ms", 5000) or 5000) / 1000.0)
     label = a.label or re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(cmd[0]))[:40]
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     rundir = os.path.abspath(a.out or os.path.join("bench-runs", f"{stamp}-{label}"))
@@ -240,12 +250,13 @@ def cmd_run(a, quiet=False):
         guard_pre, out = gd.call(guard, "pre", rundir)
         if guard_pre != 0:
             raise gd.GuardError(f"GPU guard refused the run (pre rc={guard_pre}): {out}")
-    nvml = nv.Nvml()
+    nvml = sf.SysfsGpus() if no_nvml else nv.Nvml()   # --no-nvml: NVML is never loaded
     gpu_info = {}
     for i in range(nvml.count()):
-        m = nvml.mem(i) or {}
+        m = nvml.mem(i)                                   # sysfs: None, no memory read
         gm, wm = nvml.link_max(i)
-        gpu_info[str(i)] = {"name": nvml.name(i), "free_mib": round(m.get("free_mib", 0)), "link_max": f"Gen{gm} x{wm}"}
+        gpu_info[str(i)] = {"name": nvml.name(i), "free_mib": round(m.get("free_mib", 0)) if m else None,
+                            "link_max": f"Gen{gm} x{wm}", "pci": nvml.pci(i)}
     pin = resolve_gpu(a.gpu, nvml)
     frames_path = os.path.abspath(a.frames_file) if a.frames_file else os.path.join(appdir, "frames.csv")
     ph = {"RUNDIR": rundir, "APPDIR": appdir, "FRAMES": frames_path,
@@ -263,10 +274,13 @@ def cmd_run(a, quiet=False):
                                   f"log_duration={int(a.duration or 60)}" + (f",{a.mangohud_config}" if a.mangohud_config else ""))
     if a.min_free_mib:
         for k, d in gpu_info.items():
-            if d["free_mib"] < a.min_free_mib:
+            if d["free_mib"] is not None and d["free_mib"] < a.min_free_mib:
                 notes.append(f"GPU{k} had only {d['free_mib']} MiB free VRAM before the run (< {a.min_free_mib})")
-    procs = gpu_processes(nvml) if proc_list_enabled() else None
-    sampler = nv.Sampler(nvml, hz=a.hz)
+    procs = gpu_processes(nvml) if (proc_list_enabled() and not no_nvml) else None
+    if no_nvml:
+        notes.append("util/VRAM/power NOT MEASURED (--no-nvml: sysfs only, PCIe link and AER)")
+    # sysfs reads make no driver call: every GPU at --hz. NVML: GPU0 at --hz, the others every --gpu1-interval-ms
+    sampler = nv.Sampler(nvml, hz=a.hz, other_period_s=None if no_nvml else gpu1_s)
     sampler.start()
     t_idle = time.monotonic_ns()
     time.sleep(max(0.0, a.idle_seconds))
@@ -317,6 +331,7 @@ def cmd_run(a, quiet=False):
             "wall_s": round(wall, 3), "frame_source": source, "sampler_hz_target": a.hz,
             "sampler_cpu_pct": round(cpu_pct, 2), "sampler_overruns": sum(sampler.overruns),
             "pcie_source": {str(i): v for i, v in enumerate(nvml.pcie_source)},
+            "gpu_data": "sysfs" if no_nvml else "nvml", "gpu1_interval_ms": None if no_nvml else round(gpu1_s * 1000),
             "gpu_processes": procs, "guard": {"path": redact(guard) if guard else None, "pre_rc": guard_pre,
                                               "post_rc": guard_post},
             "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
@@ -408,7 +423,12 @@ def add_run_opts(ap):
     ap.add_argument("--skip-seconds", type=float, default=0.0, help="drop frames and GPU samples of the first N s (warm-up)")
     ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")
     ap.add_argument("--timeout", type=float, default=300, help="kill the command after N s (default 300)")
-    ap.add_argument("--hz", type=float, default=10.0, help="GPU sample rate (default 10)")
+    ap.add_argument("--hz", type=float, default=10.0, help="GPU0 sample rate (default 10); every GPU with --no-nvml")
+    ap.add_argument("--gpu1-interval-ms", type=float, default=5000,
+                    help="NVML sampling period of every GPU except GPU0 (default 5000; after-reboot sequence)")
+    ap.add_argument("--no-nvml", action="store_true",
+                    help="never load NVML, no nvidia-smi, no process list: GPU data from sysfs only (PCIe link, "
+                         "AER); util/VRAM/power NOT MEASURED; not with --frames mangohud")
     ap.add_argument("--idle-seconds", type=float, default=1.0, help="sample this long before launch (background load)")
     ap.add_argument("--min-free-mib", type=float, default=1024, help="note GPUs with less free VRAM than this")
     ap.add_argument("--mode", choices=["single", "afr"], help="config.mode (default: afr if frames come from 2+ GPUs)")

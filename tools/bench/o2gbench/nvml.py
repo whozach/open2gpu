@@ -21,7 +21,7 @@ import time
 
 METRICS_GPU_COLS = ["t_ns", "gpu", "util_pct", "mem_used_mib", "pcie_tx_kbs", "pcie_rx_kbs",
                     "pcie_gen", "pcie_width", "power_w"]
-EXTRA_GPU_COLS = ["clk_gr_mhz", "temp_c"]
+EXTRA_GPU_COLS = ["clk_gr_mhz", "temp_c", "aer_cor_dev", "aer_cor_port", "aer_nonfatal_port", "aer_fatal_port"]
 GPU_COLS = METRICS_GPU_COLS + EXTRA_GPU_COLS
 
 
@@ -206,11 +206,14 @@ def dri_prime_value(pci):
 
 
 class Sampler:
-    """Samples every GPU at `hz` in one thread per GPU until stop()."""
+    """Samples every GPU in one thread per GPU until stop(): GPU0 at `hz`; the others every
+    `other_period_s` if given (GPU1 rate limit, after-reboot sequence), else at `hz` too."""
 
-    def __init__(self, nvml, hz=10.0, nice=10):
+    def __init__(self, nvml, hz=10.0, nice=10, other_period_s=None):
         self.nv = nvml
         self.period_ns = int(1e9 / hz)
+        self.periods_ns = [self.period_ns if (i == 0 or not other_period_s) else int(other_period_s * 1e9)
+                           for i in range(nvml.count())]
         self.nice = nice
         self.rows = []
         self._lock = threading.Lock()
@@ -231,7 +234,7 @@ class Sampler:
             r = self.nv.sample(i)
             with self._lock:
                 self.rows.append(r)
-            nxt += self.period_ns
+            nxt += self.periods_ns[i]
             wait = nxt - time.monotonic_ns()
             if wait > 0:
                 self._stop.wait(wait / 1e9)

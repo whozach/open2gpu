@@ -280,14 +280,14 @@ class GuardHook(unittest.TestCase):
         os.chmod(p, 0o755)
         return p
 
-    def run_cli(self, extra):
+    def run_cli(self, extra, cmd=("true",)):
         import argparse
         from o2gbench import cli
         ap = argparse.ArgumentParser()
         cli.add_run_opts(ap)
         ap.add_argument("command", nargs=argparse.REMAINDER)
         a = ap.parse_args(["--out", os.path.join(self.dir, "run"), "--idle-seconds", "0", "--frames", "none"]
-                          + extra + ["--", "true"])
+                          + extra + ["--"] + list(cmd))
         return cli.cmd_run(a, quiet=True)
 
     def test_stop_file_refuses_before_anything(self):
@@ -346,3 +346,93 @@ class GuardHook(unittest.TestCase):
         _, s = self.run_cli(["--no-guard"])
         self.assertIsNone(s["run"]["guard"])
         self.assertIn("guard: none (--no-guard)", s["notes"])
+
+
+class GpuSampling(GuardHook):
+    """--no-nvml and --gpu1-interval-ms, with a fake sysfs tree and a fake NVML (no GPU, no driver)."""
+
+    def fake_sysfs(self):
+        root = os.path.join(self.dir, "sys")
+        port = os.path.join(root, "0000:00:1d.0")
+        for n, (speed, width) in enumerate([("32.0 GT/s PCIe", "16"), ("16.0 GT/s PCIe", "4")]):
+            d = os.path.join(port, f"0000:0{n + 1}:00.0")
+            os.makedirs(d)
+            files = {"vendor": "0x10de", "class": "0x030000", "current_link_speed": speed,
+                     "current_link_width": width, "max_link_speed": speed, "max_link_width": width,
+                     "aer_dev_correctable": "RxErr 0\nTOTAL_ERR_COR 2"}
+            for k, v in files.items():
+                with open(os.path.join(d, k), "w") as f:
+                    f.write(v + "\n")
+            link = os.path.join(root, os.path.basename(d))
+            os.symlink(d, link)
+        with open(os.path.join(port, "aer_dev_correctable"), "w") as f:
+            f.write("TOTAL_ERR_COR 5\n")
+        audio = os.path.join(root, "0000:01:00.1")           # the card's audio function is not a GPU
+        os.makedirs(audio)
+        for k, v in {"vendor": "0x10de", "class": "0x040300"}.items():
+            with open(os.path.join(audio, k), "w") as f:
+                f.write(v)
+        return root
+
+    def test_no_nvml_never_loads_nvml(self):
+        from o2gbench import cli, sysfs
+        root = self.fake_sysfs()
+        real = sysfs.SysfsGpus
+        sysfs.SysfsGpus = lambda: real(root)
+        cli.gpu_processes = lambda n: self.fail("process list must not run with --no-nvml")
+        os.environ["O2G_PROC_LIST"] = "1"
+        try:
+            rundir, s = self.run_cli(["--no-guard", "--no-nvml", "--hz", "20"], cmd=("sleep", "0.4"))
+        finally:
+            sysfs.SysfsGpus = real
+            os.environ.pop("O2G_PROC_LIST")
+        self.assertEqual(FakeNvml.made, 0)
+        self.assertEqual(s["run"]["gpu_data"], "sysfs")
+        self.assertTrue(any("NOT MEASURED" in n for n in s["notes"]))
+        self.assertEqual(sorted(s["gpus"]), ["0", "1"])
+        g1 = s["gpus"]["1"]
+        self.assertIsNone(g1["util_avg"])
+        self.assertIsNone(g1["power_avg_w"])
+        self.assertIsNone(g1["pcie_tx_avg_mbs"])
+        self.assertEqual(g1["pcie_link_modal"], "Gen4 x4")
+        self.assertIn("util", g1["not_measured"])
+        with open(os.path.join(rundir, "gpu.csv")) as f:
+            rows = list(csv.DictReader(f))
+        self.assertTrue(rows)
+        self.assertEqual({r["aer_cor_dev"] for r in rows}, {"2"})
+        self.assertEqual({r["aer_cor_port"] for r in rows}, {"5"})
+
+    def test_no_nvml_refuses_mangohud(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli(["--no-guard", "--no-nvml", "--frames", "mangohud"])
+        self.assertEqual(FakeNvml.made, 0)
+
+    def test_gpu1_interval_limits_gpu1_samples(self):
+        from o2gbench import nvml
+        smp = nvml.Sampler(FakeNvml(), hz=50, nice=0, other_period_s=0.25)
+        smp.start()
+        import time as _t
+        _t.sleep(0.6)
+        smp.stop()
+        rows = smp.sorted_rows()
+        n0 = sum(1 for r in rows if r["gpu"] == 0)
+        n1 = sum(1 for r in rows if r["gpu"] == 1)
+        self.assertGreater(n0, 15)
+        self.assertLessEqual(n1, 3)                    # first sample at start, then every 0.25 s
+
+    def test_run_default_gpu1_interval_is_5s(self):
+        rundir, s = self.run_cli(["--no-guard"])
+        self.assertEqual(s["run"]["gpu1_interval_ms"], 5000)
+        self.assertEqual(s["run"]["gpu_data"], "nvml")
+
+    def test_stop_env_alias(self):
+        from o2gbench import guard
+        os.environ.pop("O2G_GPU_STOP_FILE")
+        os.environ["O2G_GPU_STOP"] = os.path.join(self.dir, "STOPX")
+        open(os.environ["O2G_GPU_STOP"], "w").close()
+        try:
+            with self.assertRaises(guard.GuardError):
+                self.run_cli(["--no-guard", "--no-nvml"])
+        finally:
+            os.environ.pop("O2G_GPU_STOP")
+        self.assertEqual(FakeNvml.made, 0)

@@ -42,7 +42,7 @@ STOP_NAME = "GPU_STOP"
 
 def stop_file(guard=None):
     """Where the stop file would be ('' when there is no way to know)."""
-    env = os.environ.get("O2G_GPU_STOP_FILE", "")
+    env = os.environ.get("O2G_GPU_STOP_FILE", "") or os.environ.get("O2G_GPU_STOP", "")
     if env:
         return env
     if guard:
