@@ -29,7 +29,7 @@ Item {
             // header
             FadeIn {
                 order: 0; replay: lp.replay
-                width: body.width; height: 56
+                width: body.width; height: lp.hasRun && lp.rn.pacer ? 74 : 56
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.s4
@@ -39,6 +39,11 @@ Item {
                         text: !lp.hasRun ? "No game has run yet. GPU data below is live."
                               : (lp.running ? "Running " + lp.rn.elapsed : "Last run · " + lp.rn.elapsed + (lp.rn.state === "stopped" ? " · stopped" : " · exit " + lp.rn.exit_code))
                                 + (lp.hasRun ? (lp.rn.enabled ? " · Open2GPU on, split " + lp.rn.split : " · Open2GPU off") + (lp.rn.hidden ? " · hidden" : "") : "")
+                    }
+                    Txt {
+                        visible: lp.hasRun && !!lp.rn.pacer
+                        text: lp.hasRun && lp.rn.pacer ? "Render build: " + lp.rn.pacer : ""
+                        color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono
                     }
                 }
                 Row {

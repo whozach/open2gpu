@@ -137,6 +137,24 @@ class Backend(QObject):
     def pacerSent(self):
         return profiles.pacer_sent()
 
+    @Slot("QVariantMap", result=str)
+    def pacerStatus(self, d):
+        return profiles.pacer_status(profiles.profile_from_dict(d), self.display_hz())
+
+    @Slot(result="QVariantList")
+    def pacerRates(self):
+        auto = "Auto"
+        return [{"value": "0", "label": auto}] + [{"value": str(v), "label": str(v)} for v in (60, 120, 144, 165, 240)]
+
+    def display_hz(self):
+        """Refresh rate of the primary screen (window mode only; 0 when unknown)."""
+        try:
+            from PySide6.QtGui import QGuiApplication
+            scr = QGuiApplication.primaryScreen()
+            return float(scr.refreshRate()) if scr else 0.0
+        except Exception:
+            return 0.0
+
     @Slot(result="QVariantList")
     def pacerOptions(self):
         return [{"value": v, "label": profiles.PACER_LABELS[v]} for v in profiles.PACERS]
@@ -144,7 +162,7 @@ class Backend(QObject):
     @Slot("QVariantMap", result="QVariantList")
     def previewEnv(self, d):
         p = profiles.profile_from_dict(d)
-        env = launcher.preview_env(p, self._settings)
+        env = launcher.preview_env(p, self._settings, display_hz=self.display_hz())
         return [{"k": k, "v": v, "reserved": k in profiles.RESERVED} for k, v in env.items()]
 
     @Slot("QVariantMap", result="QVariantList")
@@ -247,7 +265,7 @@ class Backend(QObject):
         self._update_gpu_state()
         if self._gpu_state["state"] in ("stop", "down"):
             return {"ok": False, "errors": [self._gpu_state["text"]]}
-        pl = launcher.plan(p, self._settings)
+        pl = launcher.plan(p, self._settings, display_hz=self.display_hz())
         if pl.errors:
             return {"ok": False, "errors": pl.errors}
         try:
@@ -328,6 +346,11 @@ class Backend(QObject):
 
     def _slow_tick(self):
         self._update_gpu_state()
+        if self._cur and self._cur.get("state") == "running":
+            pr = launcher.pacer_from_logs(self._cur["dir"])
+            if pr != self._cur.get("pacer_result"):
+                self._cur["pacer_result"] = pr
+                self._update_live()
         if self._cur and self._cur.get("state") == "running" and self._cur["id"] not in \
                 {r["id"] for r in self.runner.active()} and not launcher.alive(self._cur):
             launcher.settle_dead(self._cur)
@@ -353,8 +376,9 @@ class Backend(QObject):
             st["run"] = {"id": r["id"], "name": r.get("profile_name", ""), "state": r.get("state"),
                          "kind": r.get("kind"), "enabled": bool(r.get("enabled")), "split": r.get("split", ""),
                          "hidden": bool(r.get("hidden")), "exit_code": r.get("exit_code"),
-                         "guard_rc": r.get("guard_rc"),
+                         "guard_rc": r.get("guard_rc"), "pacer_result": r.get("pacer_result") or "",
                          "elapsed": _fmt_dur(end - started), "dir": r.get("dir", ""),
+                         "pacer": r.get("pacer_result") or "",
                          "has_csv": bool(r.get("frames_csv"))}
         else:
             st["run"] = {}

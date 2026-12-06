@@ -277,8 +277,7 @@ Item {
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
                                 Txt { text: "Pacer" }
-                                Txt { text: app.pacerSent() ? "How frames are spaced out (O2G_PACER)"
-                                                            : "saved, not sent yet: the render build does not read O2G_PACER yet"
+                                Txt { text: ed.has ? app.pacerStatus(ed.d) : ""
                                       color: Theme.muted; font.pixelSize: Theme.fs12 }
                             }
                             Seg {
@@ -286,6 +285,21 @@ Item {
                                 options: app.pacerOptions()
                                 value: ed.has ? ed.d.pacer : "tick"
                                 onPicked: v => ed.set("pacer", v)
+                            }
+                        }
+                        Item {
+                            visible: ed.has && ed.d.pacer === "tick" && app.pacerSent()
+                            width: parent.width; height: visible ? Theme.control : 0
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                Txt { text: "Tick rate" }
+                                Txt { text: "Auto: the test's frame cap, else the display's refresh rate"; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                            }
+                            Seg {
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                options: app.pacerRates()
+                                value: ed.has ? String(ed.d.pacer_hz) : "0"
+                                onPicked: v => ed.set("pacer_hz", parseInt(v))
                             }
                         }
                         Txt {

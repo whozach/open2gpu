@@ -50,7 +50,8 @@ exe = "/games/Demo/Demo.exe"
 enabled = true                # Open2GPU on/off
 split = "2:3"                 # frames per round, GPU0:GPU1
 split_auto = false            # opt-in, reserved (O2G_SPLIT_AUTO)
-pacer = "tick"                # tick (default) | ema | off; O2G_PACER, saved, not sent yet
+pacer = "tick"                # tick (default) | ema | off  -> O2G_PACER
+pacer_hz = 0                  # tick rate, 0 = auto (test frame cap, else display refresh) -> O2G_PACER_HZ
 frames_in_flight = 2          # DXVK frame latency 1..4
 cross = "link"                # link | staging
 hidden = false                # run inside a headless gamescope

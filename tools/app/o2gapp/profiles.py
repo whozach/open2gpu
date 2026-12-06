@@ -33,6 +33,7 @@ class Profile:
     split: str = "2:3"
     split_auto: bool = False
     pacer: str = "tick"      # O2G_PACER: tick | ema | off
+    pacer_hz: int = 0        # O2G_PACER_HZ for tick, 1..1000; 0 = auto (test: frame cap, else display refresh)
     frames_in_flight: int = 2
     cross: str = "link"
     hidden: bool = False
@@ -135,6 +136,8 @@ def validate(p):
         errs.append("Frames in flight must be 1 to 4.")
     if p.pacer not in PACERS:
         errs.append("Pacer must be tick, ema or off.")
+    if not 0 <= p.pacer_hz <= 1000:
+        errs.append("Tick rate must be 1 to 1000 Hz (0 = auto).")
     if p.cross not in CROSS:
         errs.append("Frame copy must be link or staging.")
     if not re.match(r"^\d{2,5}x\d{2,5}$", p.hidden_size):
@@ -233,19 +236,46 @@ def save_settings(s):
 # ---------- environment ----------
 
 # Variables the render build (the DXVK fork) reads, checked against its source (env::getEnvVar calls).
-# The app sets only these, plus DXVK's own DXVK_CONFIG. O2G_PACER and auto split are not read by the
-# render build yet, so `pacer` and `split_auto` are saved in the profile and not sent; add "O2G_PACER"
-# here once the build reads it and the app sends it. test/test_app.py checks this list against the
-# fork source when O2G_FORK_SRC is set (and fails when the fork starts reading O2G_PACER).
-FORK_ENV = ("O2G_AFR", "O2G_SPLIT", "O2G_CROSS", "O2G_GPU1", "O2G_FRAMES_CSV")
-NOT_IN_BUILD = {"pacer": "Pacer", "split_auto": "Auto split"}
+# The app sets only these, plus DXVK's own DXVK_CONFIG. Auto split is not read by the render build
+# yet, so `split_auto` is saved and not sent. test/test_app.py checks this list against the fork
+# source when O2G_FORK_SRC is set. The render build reads O2G_PACER / O2G_PACER_HZ in AFR mode only:
+# tick holds presents on a grid only when O2G_PACER_HZ is set; ema is logged and holds nothing.
+FORK_ENV = ("O2G_AFR", "O2G_SPLIT", "O2G_CROSS", "O2G_GPU1", "O2G_FRAMES_CSV", "O2G_PACER", "O2G_PACER_HZ")
+NOT_IN_BUILD = {"split_auto": "Auto split"}
+PACER_BUILD = {"ema": "This render build does not pace with EMA yet: nothing is held."}
+
+
+def tick_hz(p, display_hz=0):
+    """Tick rate: the profile's own value, else the test's frame cap, else the display refresh; 0 = unknown."""
+    if p.pacer_hz:
+        return p.pacer_hz
+    if p.kind == "test":
+        return p.test_fps
+    return int(round(display_hz)) if display_hz and display_hz > 0 else 0
+
+
+def pacer_status(p, display_hz=0):
+    """One line for the editor: what the pacer choice does with the current render build."""
+    if not pacer_sent():
+        return "saved, not sent yet: the render build does not read O2G_PACER yet"
+    if not p.enabled:
+        return "Open2GPU is off: no pacer is used."
+    if p.pacer == "tick":
+        hz = tick_hz(p, display_hz)
+        if not hz:
+            return "No tick rate known (no display found): pick one, or tick holds nothing."
+        src = "set here" if p.pacer_hz else ("test frame cap" if p.kind == "test" else "display refresh")
+        return f"Presents are released on a {hz} Hz grid ({src})."
+    if p.pacer == "ema":
+        return PACER_BUILD["ema"]
+    return "No pacing."
 
 
 def pacer_sent():
     return "O2G_PACER" in FORK_ENV
 
 
-def render_env(p, s, frames_csv=None, under_wine=True):
+def render_env(p, s, frames_csv=None, under_wine=True, display_hz=0):
     """The variables our DXVK build reads for this profile (ordered). Off = nothing."""
     if not p.enabled:
         return {}
@@ -254,6 +284,9 @@ def render_env(p, s, frames_csv=None, under_wine=True):
         env["O2G_GPU1"] = s.gpu1_pci.strip()
     if pacer_sent():
         env["O2G_PACER"] = p.pacer
+        hz = tick_hz(p, display_hz) if p.pacer == "tick" else 0
+        if hz:
+            env["O2G_PACER_HZ"] = str(hz)
     # frames in flight = DXVK's own frame latency option (upstream DXVK reads it)
     env["DXVK_CONFIG"] = f"dxgi.maxFrameLatency = {p.frames_in_flight}"
     if frames_csv:

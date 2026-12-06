@@ -5,6 +5,7 @@ killed by name. The generated run.sh is the whole launch, so a run can be repeat
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -58,10 +59,10 @@ def clock_offset_ns():
     return str(time.clock_gettime_ns(time.CLOCK_MONOTONIC) - time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW))
 
 
-def preview_env(p, s):
+def preview_env(p, s, display_hz=0):
     """What the editor shows: the variables a launch would set, with run paths shortened."""
     try:
-        pl = plan(p, s, check=False)
+        pl = plan(p, s, check=False, display_hz=display_hz)
     except (ValueError, IndexError):
         return {}
     out = {}
@@ -99,7 +100,7 @@ def gap_problem(kind, now=None):
     return ""
 
 
-def plan(p, s, now=None, check=True):
+def plan(p, s, now=None, check=True, display_hz=0):
     """Build the run without starting it. plan.errors non-empty = refused."""
     wine = str(Path(wine_for(p, s)).expanduser()) if wine_for(p, s) else ""
     guard = guard_for(s)
@@ -122,7 +123,7 @@ def plan(p, s, now=None, check=True):
     frames_csv = str(run_dir / "frames.csv") if (use_dlls or (p.kind == "native" and p.enabled)) else ""
 
     shown = {}
-    shown.update(profiles.render_env(p, s, frames_csv or None))
+    shown.update(profiles.render_env(p, s, frames_csv or None, display_hz=display_hz))
     if p.kind == "test" and not p.enabled:
         shown["O2G_FRAMES_CSV"] = frames_csv     # the fork logs frames even with AFR off
     lines = ["#!/bin/sh", f"# Open2GPU: the program part of profile '{p.name}' ({p.kind}); run.sh starts it.", "set -u"]
@@ -368,7 +369,35 @@ def _guard_fields(rec):
     why = _refused_from_log(log)
     if why:
         rec["state"], rec["refused"] = "refused", why
+    rec["pacer_result"] = pacer_from_logs(rec["dir"])
     return rec
+
+
+PACER_RX = re.compile(r"O2G: (pacer [^\r\n]*)")
+
+
+def pacer_from_logs(run_dir):
+    """The render build's last 'O2G: pacer ...' line (start line, or the held-presents summary at the
+    end), from log.txt and the DXVK logs in the run folder; '' if none."""
+    best = (0.0, "")
+    for f in [Path(run_dir) / "log.txt"] + sorted(Path(run_dir).glob("*_d3d11.log")) + sorted(Path(run_dir).glob("*_dxgi.log")):
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - (256 << 10)))
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        found = PACER_RX.findall(text)
+        if not found:
+            continue
+        held = [x for x in found if " presents held" in x]
+        line = (held or found)[-1].strip()
+        score = (2.0 if held else 1.0)
+        if score > best[0]:
+            best = (score, line)
+    return best[1]
 
 
 def list_runs(limit=60):
@@ -381,6 +410,9 @@ def list_runs(limit=60):
         if rec:
             if rec.get("state") == "running" and not alive(rec):
                 settle_dead(rec)
+            elif rec.get("state") != "running" and "pacer_result" not in rec:
+                rec["pacer_result"] = pacer_from_logs(rec["dir"])   # older records: read once, then kept
+                write_record(rec)
             out.append(rec)
         if len(out) >= limit:
             break

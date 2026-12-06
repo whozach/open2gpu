@@ -114,7 +114,9 @@ class TestProfiles(Base):
         self.assertEqual(env["O2G_FRAMES_CSV"], "/x.csv")
         env = profiles.render_env(profiles.Profile(split_auto=True, pacer="ema"), s, "/x.csv")
         # only names the render build reads: pacing and auto split have no variable there yet
-        self.assertEqual(sorted(k for k in env if k.startswith("O2G_")), sorted(profiles.FORK_ENV))
+        self.assertLessEqual({k for k in env if k.startswith("O2G_")}, set(profiles.FORK_ENV))
+        self.assertEqual(env["O2G_PACER"], "ema")
+        self.assertNotIn("O2G_PACER_HZ", env)              # only tick has a rate
         self.assertEqual(env["O2G_SPLIT"], profiles.Profile().split)   # the fixed ratio still runs
 
     def test_fork_reads_every_variable_we_set(self):
@@ -130,7 +132,7 @@ class TestProfiles(Base):
         self.assertTrue(read, "no getEnvVar calls found: wrong folder?")
         self.assertEqual(set(profiles.FORK_ENV) - read, set())
         self.assertIn("O2G_CLOCK_OFFSET_NS", read)          # set by the launcher under Wine
-        for reserved in ("O2G_PACER", "O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT"):
+        for reserved in ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT"):
             self.assertNotIn(reserved, read, f"{reserved} is read now: wire it in render_env")
 
 
@@ -159,17 +161,50 @@ class TestPacer(Base):
         self.assertEqual(got, {"old-off": "off", "old-on": "tick", "bad": "tick"})
         self.assertNotIn("pacing", profiles.Profile().to_dict())
 
-    def test_not_sent_until_the_build_reads_it(self):
+    def test_pacer_env_and_tick_rate(self):
         from o2gapp import profiles
-        self.assertFalse(profiles.pacer_sent())
-        env = profiles.render_env(profiles.Profile(pacer="ema"), profiles.Settings())
-        self.assertNotIn("O2G_PACER", env)
+        s = profiles.Settings()
+        self.assertTrue(profiles.pacer_sent())
+        env = profiles.render_env(profiles.Profile(), s, display_hz=143.9)
+        self.assertEqual((env["O2G_PACER"], env["O2G_PACER_HZ"]), ("tick", "144"))     # display refresh
+        env = profiles.render_env(profiles.Profile(pacer_hz=120), s, display_hz=144)
+        self.assertEqual(env["O2G_PACER_HZ"], "120")                                   # set in the profile
+        env = profiles.render_env(profiles.Profile(kind="test", test_fps=30), s)
+        self.assertEqual(env["O2G_PACER_HZ"], "30")                                    # test frame cap
+        env = profiles.render_env(profiles.Profile(), s)                               # no display known
+        self.assertEqual(env["O2G_PACER"], "tick")
+        self.assertNotIn("O2G_PACER_HZ", env)
+        self.assertIn("No tick rate", profiles.pacer_status(profiles.Profile()))
+        for pacer in ("ema", "off"):
+            env = profiles.render_env(profiles.Profile(pacer=pacer), s, display_hz=60)
+            self.assertEqual(env["O2G_PACER"], pacer)
+            self.assertNotIn("O2G_PACER_HZ", env)
+        self.assertIn("does not pace with EMA", profiles.pacer_status(profiles.Profile(pacer="ema")))
+        self.assertEqual(profiles.render_env(profiles.Profile(enabled=False), s, display_hz=60), {})
+        self.assertTrue(profiles.validate(profiles.Profile(name="G", kind="native", command="x", pacer_hz=5000)))
+
+    def test_pacer_result_from_logs(self):
+        from o2gapp import launcher
+        d = self.root / "run"
+        d.mkdir()
+        self.assertEqual(launcher.pacer_from_logs(d), "")
+        (d / "log.txt").write_text("info:  O2G: pacer tick at 60 Hz: each present is released on the next free tick\n")
+        self.assertEqual(launcher.pacer_from_logs(d), "pacer tick at 60 Hz: each present is released on the next free tick")
+        (d / "game_d3d11.log").write_text("info:  O2G: pacer tick at 60 Hz: each present is released\n"
+                                          "info:  O2G: pacer tick at 60 Hz: 12 of 600 presents held, avg 0.8 ms, max 3.1 ms\n")
+        self.assertEqual(launcher.pacer_from_logs(d), "pacer tick at 60 Hz: 12 of 600 presents held, avg 0.8 ms, max 3.1 ms")
+        launcher.write_record({"id": "r", "dir": str(d), "pid": 0, "state": "ended", "started": 1.0, "ended": 2.0,
+                               "exit_code": 0})
+        from o2gapp import paths
+        (paths.runs_dir() / "20260101-000000-r").symlink_to(d)
+        rec = launcher.list_runs()[0]
+        self.assertIn("12 of 600 presents held", rec["pacer_result"])
 
     def test_default_launch_path_never_sets_ema(self):
         from o2gapp import launcher, profiles
         saved = profiles.FORK_ENV
         try:
-            for fork_env in (saved, saved + ("O2G_PACER",)):      # as today, and once the build reads it
+            for fork_env in (tuple(k for k in saved if not k.startswith("O2G_PACER")), saved):   # not sent / sent
                 profiles.FORK_ENV = fork_env
                 p = profiles.Profile(id="n", name="N", kind="native", command="true")
                 pl = launcher.plan(p, profiles.Settings())

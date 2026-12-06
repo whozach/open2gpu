@@ -41,7 +41,8 @@ One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (
 | `enabled` | `true` | Open2GPU on or off |
 | `split` | `2:3` | Frames per GPU per round (GPU0:GPU1), fixed ratio |
 | `split_auto` | `false` | Opt-in: let the render build choose the ratio. Saved, not sent yet (see 4) |
-| `pacer` | `tick` | Frame pacer: `tick` (default), `ema` (opt-in, chosen explicitly) or `off`. Saved, not sent yet (see 4). Choosing `ema` shows a short note under the control (`profiles.PACER_NOTES`); the other choices show none |
+| `pacer` | `tick` | Frame pacer: `tick` (default), `ema` (opt-in, chosen explicitly) or `off`. Choosing `ema` shows a short note under the control (`profiles.PACER_NOTES`); the other choices show none |
+| `pacer_hz` | `0` | Tick rate, 1 to 1000 Hz; `0` = auto: the smoke test's frame cap, else the primary display's refresh rate (window only) |
 | `frames_in_flight` | `2` | 1 to 4: DXVK's frame latency |
 | `cross` | `link` | How GPU1's frames reach GPU0: `link` or `staging` |
 | `hidden` | `false` | Run inside a headless gamescope (nothing shows on any screen) |
@@ -67,23 +68,27 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 | frame log | | `O2G_FRAMES_CSV=<run>/frames.csv` (+ `O2G_CLOCK_OFFSET_NS` under Wine, as `tools/d3d11smoke/run-wine.sh` does) |
 | second GPU | | `O2G_GPU1=<pci>` if set in Settings |
 | `frames_in_flight` | | `DXVK_CONFIG="dxgi.maxFrameLatency = N"` (upstream DXVK option) |
-| `pacer` | | `O2G_PACER=tick\|ema\|off` once the render build reads it; nothing yet (below) |
+| `pacer` | | `O2G_PACER=tick\|ema\|off`; for `tick` also `O2G_PACER_HZ=<rate>` when a rate is known |
 | `split_auto` | | nothing yet (below) |
 
    The app sets only variables the render build reads. Checked in the DXVK fork's source
    (`env::getEnvVar` calls, branch `o2g/afr`): `O2G_AFR`, `O2G_SPLIT` (`a:b`, 1..64 each, no `auto`),
    `O2G_CROSS`, `O2G_GPU1`, `O2G_FRAMES_CSV`, `O2G_FRAMES_CLOCK`, `O2G_CLOCK_OFFSET_NS`, `O2G_WARMUP`,
-   `O2G_DETECT`, `O2G_VERIFY_CSV`, `O2G_SNAPSHOT(_DIR)`, `O2G_PROBE_LINK`. `O2G_PACER` and auto split
-   are not read there yet: the pacer choice exists in the `afrtest` test program (`--pacer
-   tick|ema|off`), auto split as `--split auto`. Frames in flight needs no variable of its own;
-   DXVK's `dxgi.maxFrameLatency` is it. So `pacer` and `split_auto` are saved in the profile and not
-   sent; the editor says "saved, not sent yet"; auto split runs the fixed ratio. When the fork reads
-   `O2G_PACER`, adding it to `profiles.FORK_ENV` makes the app send it (`render_env`), with `tick`
-   unless the profile says otherwise: the default launch path never sets `ema`.
+   `O2G_DETECT`, `O2G_VERIFY_CSV`, `O2G_SNAPSHOT(_DIR)`, `O2G_PROBE_LINK`, and (AFR mode only)
+   `O2G_PACER` and `O2G_PACER_HZ`. What the build does with the pacer, as of branch `o2g/afr`:
+   `tick` holds presents on a fixed grid only when `O2G_PACER_HZ` is set (otherwise it logs "no tick
+   rate" and holds nothing), so the app sends a rate with `tick` whenever it knows one, and the editor
+   says when it does not; `ema` is logged as not part of this build and holds nothing, which the editor
+   states; `off` holds nothing. The default launch path never sets `ema`. Auto split is not read there
+   yet (it exists as `afrtest --split auto`), so `split_auto` is saved and not sent and the fixed ratio
+   runs. Frames in flight needs no variable of its own; DXVK's `dxgi.maxFrameLatency` is it.
    `test_fork_reads_every_variable_we_set` (run with `O2G_FORK_SRC=<fork checkout>`) fails if the app
-   sets a name the fork does not read, or if the fork starts reading `O2G_PACER` (or one of the old
-   reserved names) before the app sends it. Older profiles with `pacing = false` load as `pacer = "off"`,
-   `pacing = true` as the default.
+   sets a name the fork does not read, or if the fork starts reading one of the old reserved names
+   (`O2G_PACING`, `O2G_SPLIT_AUTO`, `O2G_FRAMES_IN_FLIGHT`). Older profiles with `pacing = false` load
+   as `pacer = "off"`, `pacing = true` as the default.
+   After a run, the build's last "O2G: pacer ..." line (log.txt and the DXVK logs in the run folder;
+   the end-of-run summary "n of m presents held, avg X ms, max Y ms" wins over the start line) is kept
+   as `pacer_result` in the run record and shown under the run's header on the Live page.
 4. Start, by kind:
    - `wine`: our `d3d11.dll` and `dxgi.dll` are copied into the prefix's `system32` (only prefixes the app
      made, or that the user picked and that pass the checks), `WINEDLLOVERRIDES=d3d11,dxgi=n` (off: `=b`),
