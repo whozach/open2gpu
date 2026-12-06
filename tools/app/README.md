@@ -98,7 +98,8 @@ test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private 
 
 `snap.py` never reads NVML unless `SNAP_REAL_GPUS=1`: `SNAP_FAKE_GPUS=ok|one|down|stall` picks the
 fake GPU state and `SNAP_GPU_STOP=1` shows the "GPU work stopped" banner. `js:<item>:<expression>` and
-`shot:<name>` steps drive the window between shots (with `SNAP_SEP='|'`), for example
+`shot:<name>` steps drive the window between shots (with `SNAP_SEP='|'`; `test/fakegame.py` is a CPU-only
+stand-in game that writes a frame log, for Live and Runs screenshots), for example
 `games:demo-game|js:editor:dryOpen=true|shot:dry-run`. The Live page's GPU states
 are in `docs/app-design.md` section 6.
 

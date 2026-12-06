@@ -261,7 +261,8 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Txt { text: "Run hidden"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "headless gamescope, no window on any screen"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: "headless gamescope, no window on any screen"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
+                                  width: parent.width - x; wrapMode: Text.Wrap }
                         }
                         // a blocker that is fixed on the Settings page, not in this profile
                         Row {
@@ -297,15 +298,9 @@ Item {
                         SectionTitle { text: ed.has && ed.d.enabled ? "Two-GPU rendering" : "Two-GPU rendering · off for this game" }
 
                         // split
-                        Item {
-                            width: parent.width; height: Theme.control
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                Txt { text: "Split ratio" }
-                                Txt { text: "Frames per round, GPU0 : GPU1"; color: Theme.muted; font.pixelSize: Theme.fs12 }
-                            }
+                        SettingRow {
+                            title: "Split ratio"; sub: "Frames per round, GPU0 : GPU1"
                             Row {
-                                anchors.right: parent.right
                                 spacing: Theme.s8
                                 Stepper { from: 1; to: 9; value: ed.splitPart(0); onMoved: v => ed.set("split", v + ":" + ed.splitPart(1)) }
                                 Txt { text: ":"; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted }
@@ -325,34 +320,22 @@ Item {
                             width: parent.width; spacing: Theme.s12
                             Toggle { checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
                             Txt { text: "Auto split"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
+                                  width: parent.width - x; wrapMode: Text.Wrap }
                         }
                         Rectangle { width: parent.width; height: 1; color: Theme.line }
-                        Item {
-                            width: parent.width; height: Theme.control
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                Txt { text: "Pacer" }
-                                Txt { text: ed.has ? app.pacerStatus(ed.d) : ""
-                                      color: Theme.muted; font.pixelSize: Theme.fs12 }
-                            }
+                        SettingRow {
+                            title: "Pacer"; sub: ed.has ? app.pacerStatus(ed.d) : ""
                             Seg {
-                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 options: app.pacerOptions()
                                 value: ed.has ? ed.d.pacer : "tick"
                                 onPicked: v => ed.set("pacer", v)
                             }
                         }
-                        Item {
+                        SettingRow {
                             visible: ed.has && ed.d.pacer === "tick" && app.pacerSent()
-                            width: parent.width; height: visible ? Theme.control : 0
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                Txt { text: "Tick rate" }
-                                Txt { text: "Auto: the test's frame cap, else the display's refresh rate"; color: Theme.muted; font.pixelSize: Theme.fs12 }
-                            }
+                            title: "Tick rate"; sub: "Auto: the test's frame cap, else the display's refresh rate"
                             Seg {
-                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 options: app.pacerRates()
                                 value: ed.has ? String(ed.d.pacer_hz) : "0"
                                 onPicked: v => ed.set("pacer_hz", parseInt(v))
@@ -369,23 +352,13 @@ Item {
                             text: note
                             color: Theme.amber; font.pixelSize: Theme.fs12
                         }
-                        Item {
-                            width: parent.width; height: Theme.control
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                Txt { text: "Frames in flight" }
-                                Txt { text: "DXVK frame latency (dxgi.maxFrameLatency), 1 to 4"; color: Theme.muted; font.pixelSize: Theme.fs12 }
-                            }
-                            Stepper { anchors.right: parent.right; from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
+                        SettingRow {
+                            title: "Frames in flight"; sub: "DXVK frame latency (dxgi.maxFrameLatency), 1 to 4"
+                            Stepper { from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
                         }
-                        Item {
-                            width: parent.width; height: Theme.control
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                Txt { text: "Frame copy" }
-                                Txt { text: "How GPU1's frames reach GPU0"; color: Theme.muted; font.pixelSize: Theme.fs12 }
-                            }
-                            Seg { anchors.right: parent.right; options: [{ value: "link", label: "Link" }, { value: "staging", label: "Staging" }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
+                        SettingRow {
+                            title: "Frame copy"; sub: "How GPU1's frames reach GPU0"
+                            Seg { options: [{ value: "link", label: "Link" }, { value: "staging", label: "Staging" }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
                         }
                     }
                 }
@@ -646,10 +619,12 @@ Item {
                 anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
                 Txt {
                     anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - dryBtns.width - Theme.s16; elide: Text.ElideRight
                     text: "A launch writes " + dryCard.r.files.join(", ")
                     color: Theme.muted; font.pixelSize: Theme.fs12
                 }
                 Row {
+                    id: dryBtns
                     anchors.right: parent.right
                     spacing: Theme.s8
                     Btn { text: "Copy all"; onClicked: app.copyText(dryCard.r.text) }

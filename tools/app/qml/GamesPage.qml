@@ -30,7 +30,7 @@ Item {
     // ---------- list ----------
     Item {
         id: listPane
-        width: 320
+        width: page.width < 900 ? 260 : 320          // more room for the editor in small windows
         height: parent.height
         z: addMenu.open ? 6 : 0
         MouseArea { anchors.fill: parent; z: 9; visible: addMenu.open; onClicked: addMenu.open = false }

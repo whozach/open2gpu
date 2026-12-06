@@ -214,7 +214,7 @@ class TestMain(Base):
         f = main._geom_file()
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text('{"w": 10, "h": 2000, "maximized": true}')
-        self.assertEqual(main._load_geometry(), {"w": 900, "h": 2000, "maximized": True})
+        self.assertEqual(main._load_geometry(), {"w": 1040, "h": 2000, "maximized": True})
         f.write_text("not json")
         self.assertEqual(main._load_geometry()["w"], 1180)
 

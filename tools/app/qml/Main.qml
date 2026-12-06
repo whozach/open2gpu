@@ -6,7 +6,7 @@ Window {
     title: app.appName
     width: windowState.w
     height: windowState.h
-    minimumWidth: 900
+    minimumWidth: 1040
     minimumHeight: 620
     visible: true
     color: Theme.bg
