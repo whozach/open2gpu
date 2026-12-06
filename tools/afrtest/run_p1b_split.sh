@@ -38,13 +38,14 @@ done
 # 2) Load change: 12 ms scene, ~11 s run. After ~4 s of AFR a burn starts on GPU0
 #    only (6 ms frames capped at 60 fps, headless, ~45 MiB VRAM) for 4 s.
 for sp in $BURN_SPLITS; do
-  label="burn-12ms-afr-${sp/:/-}"
+  label="burn-12ms-afr-$(split_label "$sp")"
   prerun
   # 3 s idle sample by the runner + ~1 s start-up, then ~4 s of AFR before the burn.
   ( sleep 8; exec "$B" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 \
         --out "$OUT/$label-burner" > "$OUT/$label-burner.log" 2>&1 ) &
   burner=$!
-  O2G_PRERUN= run "$label" afr --gpus gpu0,gpu1 --split "$sp" --steps 584 --frames 1500 --warmup 30
+  # shellcheck disable=SC2046
+  O2G_PRERUN= run "$label" afr --gpus gpu0,gpu1 $(split_args "$sp") --steps 584 --frames 1500 --warmup 30
   wait "$burner" || echo "burner exit $? (see $OUT/$label-burner.log)"
 done
 
