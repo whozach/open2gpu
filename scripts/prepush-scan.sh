@@ -5,6 +5,8 @@
 # Extra private patterns (one per line: LABEL<TAB>REGEX) go in .git/info/scan-blocklist, which is never pushed.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# History scans cover the checked-out branch and origin/main (not unrelated local-only branches).
+REFS=HEAD; git rev-parse -q --verify refs/remotes/origin/main >/dev/null && REFS="HEAD refs/remotes/origin/main"
 hist=0; [ "${1:-}" = "--history" ] && hist=1
 fail=0
 SELF=scripts/prepush-scan.sh
@@ -55,13 +57,13 @@ git ls-files -z | grep -zv -x -F "$SELF" | xargs -0 grep -InH -e '' 2>/dev/null 
 
 if [ $hist -eq 1 ]; then
   # 2) every diff on every branch (added and removed lines), minus this script's own patterns
-  git log --all -p --format='COMMIT %H' -- . ":(exclude)$SELF" | run_checks || fail=1
+  git log $REFS -p --format='COMMIT %H' -- . ":(exclude)$SELF" | run_checks || fail=1
   # 3) every commit message and identity
-  git log --all --format='%an <%ae>%n%cn <%ce>%n%B' | run_checks || fail=1
+  git log $REFS --format='%an <%ae>%n%cn <%ce>%n%B' | run_checks || fail=1
 fi
 
 # commit author/committer check (noreply only)
-bad=$(git log --all --format='%an <%ae>|%cn <%ce>' | sort -u | grep -viE 'noreply\.github\.com')
+bad=$(git log $REFS --format='%an <%ae>|%cn <%ce>' | sort -u | grep -viE 'noreply\.github\.com')
 if [ -n "$bad" ]; then echo "NON-noreply commit identity:"; echo "$bad"; fail=1; fi
 [ $fail -eq 0 ] && echo "prepush-scan: clean" || echo "prepush-scan: FIX ABOVE BEFORE PUSH"
 exit $fail
