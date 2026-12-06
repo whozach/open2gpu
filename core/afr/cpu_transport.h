@@ -13,6 +13,8 @@
 #include "vk/device.h"
 #include "vk/resources.h"
 
+#include "metrics/dist.h"
+
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -62,7 +64,7 @@ private:
     std::deque<Job> jobs_;
     bool stop_ = false;
     std::string error_;
-    std::vector<double> copyMs_;
+    Dist copyMs_;  // fixed size for long runs
     uint64_t slow_ = 0;
 
     void workerLoop();

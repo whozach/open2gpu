@@ -44,7 +44,7 @@ Why this is the smallest change: the hundreds of `EmitCs` lambdas in the D3D11 l
 - In the present lambda (`d3d11_swapchain.cpp:526`) on device 1 for frames it owns: copy the back buffer to a shared host buffer on GPU1's **copy queue** and signal a timeline/sync_fd (the link builder's `core/link`).
 - On device 0 for that frame: wait (GPU-side, sync_fd import, P0 M5) and copy into its mirror back buffer, then the normal blitter + `presentImage`.
 - Problem to solve: device 0 presents on its graphics queue (`dxvk_presenter.cpp:292`); if the frame-N present waits for GPU1 on the same queue, GPU0's frame N+1 rendering queues behind it and AFR serialises. Options: copy-in + blit + present on a second graphics queue of GPU0, or submit frame N+1 rendering first. (Question 3.)
-- Pacing: call the core builder's `FramePacer::schedule(gpu, readyNs)` before `vkQueuePresentKHR` (submit thread, `dxvk_queue.cpp:159`); frame-latency signal (`SyncFrameLatency`, `d3d11_swapchain.cpp:713`) must allow at least 2 frames in flight.
+- Pacing: call the core builder's pacer (`core::makeShowPacer`, setting `pacer` / `O2G_PACER`, default `tick`; `ema` = `FramePacer`, opt-in) with `schedule(gpu, readyNs)` before `vkQueuePresentKHR` (submit thread, `dxvk_queue.cpp:159`); frame-latency signal (`SyncFrameLatency`, `d3d11_swapchain.cpp:713`) must allow at least 2 frames in flight.
 
 ### Step F: inter-frame dependencies (needed for any game with temporal effects)
 - Per device and per resource keep `validOn` (bitmask) and the last writing frame. Hook `DxvkCommandList::track` / `DxvkPagedResource::trackId` (`dxvk_cmdlist.h:348`, the write bit), plus render-pass load ops (`renderPassBindFramebuffer`, `dxvk_context.cpp:6551`) to see full overwrites (clear, DONT_CARE, discard).

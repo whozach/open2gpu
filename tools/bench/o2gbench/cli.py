@@ -75,8 +75,11 @@ def _run_bounded(argv, timeout=10):
 
 
 def proc_list_enabled():
-    """The process list is OFF unless O2G_PROC_LIST=1: listing GPU processes can block forever while a
-    process is stuck in the driver (a timeout alone does not help: such a child cannot be killed)."""
+    """The process list is OFF unless O2G_PROC_LIST=1, and O2G_BENCH_PROCS=0 always turns it off:
+    listing GPU processes can block forever while a process is stuck in the driver (a timeout alone
+    does not help: such a child cannot be killed)."""
+    if os.environ.get("O2G_BENCH_PROCS", "") == "0":
+        return False
     return os.environ.get("O2G_PROC_LIST", "") == "1"
 
 

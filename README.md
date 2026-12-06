@@ -33,6 +33,12 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 - CPU-bound games won't get faster.
 - AFR adds frames per second, not memory. Each GPU keeps its own copy of the game's data, so usable VRAM stays the size of one card (two 16 GB cards are not 32 GB). Pooling memory over the second slot is not practical: that link is about 6 GB/s, local VRAM about 900 GB/s. Splitting work by render pass is a later idea, not planned yet.
 
+## Warning
+
+Frame pacing: Open2GPU uses a fixed-tick pacer by default. A second pacer (`ema`, smoother) is available as an explicit opt-in setting and is off by default; it may be covered by a third-party patent. A lawyer has not reviewed this. Use it at your own risk.
+
+**Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Some anti-cheat systems treat modified graphics DLLs or extra layers as tampering, and your account may be banned. Use it at your own risk. Open2GPU does not hide from, spoof or bypass anti-cheat, and it still loads in games that have it: the decision is yours. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there.
+
 ## License
 
 [MIT](LICENSE). Parts based on DXVK keep DXVK's zlib license.

@@ -23,7 +23,11 @@ add_library(o2g_core STATIC
   vk/device.cpp
   vk/resources.cpp
   afr/pacer.cpp
+  afr/show_pacer.cpp
+  afr/tick_pacer.cpp
+  afr/split.cpp
   afr/cpu_transport.cpp
+  metrics/dist.cpp
   metrics/frame_log.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

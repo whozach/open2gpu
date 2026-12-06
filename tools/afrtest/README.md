@@ -31,7 +31,12 @@ AFR options:
   also draws the desktop, give it fewer frames (2:3 was best on the test PC).
 - `--transport link|cpu`: core/link FrameLink (pinned host ring, copy
   engines, sync_fd; `--link-sync cpu` = CPU-wait fallback) or the CPU memcpy stand-in.
-- `--pacer on|off`: even frame spacing (default on for AFR, off for one GPU).
+- `--pacer tick|ema|off`: frame pacing (default: `$O2G_PACER`, else `tick` for AFR,
+  `off` for one GPU). `tick` shows frames on the display refresh grid (`--tick-hz`,
+  default 165; headless this is a virtual clock); `ema` is `FramePacer` (opt-in);
+  `off` shows each frame when ready. Invalid values exit 2. See docs/afr-design.md section 5.
+- `--print-config`: print the resolved pacer and exit without touching a GPU
+  (`tools/afrtest/test_pacer_cli.sh` tests the setting this way).
 - `--inflight N`: frames queued per GPU (default 3).
 - Present (headless): frames are shown in order. A frame counts as shown at the
   paced time after it is complete on the display GPU. One GPU uses the same

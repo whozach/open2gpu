@@ -1,0 +1,84 @@
+// Open2GPU core: choice of frame pacer. SPDX-License-Identifier: MIT
+#include "afr/show_pacer.h"
+
+#include <cstdlib>
+#include <stdexcept>
+
+#include "afr/tick_pacer.h"
+
+namespace o2g::core {
+
+const char* pacerName(PacerMode m) {
+    switch (m) {
+        case PacerMode::Tick: return "tick";
+        case PacerMode::Ema: return "ema";
+        case PacerMode::Off: return "off";
+    }
+    return "?";
+}
+
+bool parsePacer(const std::string& s, PacerMode& out) {
+    if (s == "tick") out = PacerMode::Tick;
+    else if (s == "ema") out = PacerMode::Ema;
+    else if (s == "off") out = PacerMode::Off;
+    else return false;
+    return true;
+}
+
+bool pacerFromEnv(PacerMode& out) {
+    const char* v = std::getenv("O2G_PACER");
+    if (!v || !*v) {
+        out = kDefaultPacer;
+        return true;
+    }
+    return parsePacer(v, out);
+}
+
+namespace {
+
+class TickShowPacer final : public ShowPacer {
+public:
+    explicit TickShowPacer(int64_t periodNs) : tick_(periodNs) {}
+    int64_t schedule(uint32_t, int64_t readyNs) override { return tick_.schedule(readyNs); }
+    PacerMode mode() const override { return PacerMode::Tick; }
+
+private:
+    TickPacer tick_;
+};
+
+class EmaShowPacer final : public ShowPacer {
+public:
+    explicit EmaShowPacer(const FramePacer::Options& o) : pacer_(o) {}
+    int64_t schedule(uint32_t gpu, int64_t readyNs) override { return pacer_.schedule(gpu, readyNs); }
+    PacerMode mode() const override { return PacerMode::Ema; }
+
+private:
+    FramePacer pacer_;
+};
+
+class OffShowPacer final : public ShowPacer {
+public:
+    int64_t schedule(uint32_t, int64_t readyNs) override { return readyNs; }
+    PacerMode mode() const override { return PacerMode::Off; }
+};
+
+}  // namespace
+
+std::unique_ptr<ShowPacer> makeShowPacer(PacerMode mode, const ShowPacerOptions& opts) {
+    switch (mode) {
+        case PacerMode::Tick:
+            if (opts.tickPeriodNs <= 0) throw std::invalid_argument("pacer tick needs the display refresh period");
+            return std::make_unique<TickShowPacer>(opts.tickPeriodNs);
+        case PacerMode::Ema: {
+            FramePacer::Options o = opts.ema;
+            o.gpuCount = opts.gpuCount;
+            o.enabled = true;
+            return std::make_unique<EmaShowPacer>(o);
+        }
+        case PacerMode::Off:
+            return std::make_unique<OffShowPacer>();
+    }
+    throw std::invalid_argument("unknown pacer mode");
+}
+
+}  // namespace o2g::core

@@ -436,3 +436,21 @@ class GpuSampling(GuardHook):
         finally:
             os.environ.pop("O2G_GPU_STOP")
         self.assertEqual(FakeNvml.made, 0)
+
+
+class ProcListSwitch(unittest.TestCase):
+    def test_off_by_default_on_with_proc_list_and_bench_procs_0_wins(self):
+        from o2gbench import cli
+        saved = {k: os.environ.pop(k, None) for k in ("O2G_PROC_LIST", "O2G_BENCH_PROCS")}
+        try:
+            self.assertFalse(cli.proc_list_enabled())
+            os.environ["O2G_PROC_LIST"] = "1"
+            self.assertTrue(cli.proc_list_enabled())
+            os.environ["O2G_BENCH_PROCS"] = "0"
+            self.assertFalse(cli.proc_list_enabled())
+            self.assertEqual(cli.gpu_processes(None), [])      # returns before any nvidia-smi call
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v

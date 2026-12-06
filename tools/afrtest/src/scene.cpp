@@ -124,6 +124,7 @@ SyntheticScene::~SyntheticScene() {
 uint64_t SyntheticScene::vramBytes() const { return dev_.deviceLocalAllocated(); }
 
 const SyntheticScene::Slot& SyntheticScene::slotOf(uint64_t frame) const {
+    std::lock_guard<std::mutex> lk(slotMu_);
     for (const Slot& s : slots_)
         if (s.frame == frame) return s;
     throw std::logic_error("frame " + std::to_string(frame) + " is not in the ring");
@@ -134,7 +135,10 @@ VkImage SyntheticScene::image(uint64_t frame) const { return slotOf(frame).targe
 void SyntheticScene::submit(uint64_t frame, uint32_t steps) {
     const uint32_t si = uint32_t(submitted_++ % cfg_.inflight);
     Slot& s = slots_[si];
-    s.frame = frame;
+    {
+        std::lock_guard<std::mutex> lk(slotMu_);
+        s.frame = frame;
+    }
 
     VkCommandBuffer cb = s.cmd;
     O2G_CHECK(vkResetCommandBuffer(cb, 0));
