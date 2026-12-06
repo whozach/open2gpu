@@ -1,5 +1,7 @@
 # Open2GPU: shared helpers for the afrtest runner scripts (sourced).
-# Env: O2G_GUARD (required: path to the team's GPU guard script), O2G_PRERUN,
+# Env: O2G_GUARD (required: path to the team's GPU guard script),
+#      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
+#      O2G_PRERUN,
 #      RAMP_S (1.5), IDLE_GAP (10).
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -21,8 +23,11 @@ idle_gap() {
   if [ "$w" -gt 0 ]; then sleep "$w"; fi
   return 0
 }
+STOP_FILE=${O2G_STOP_FILE:-}
 guard_pre() {  # dir: refuse to start (and end the series) unless the guard says the GPUs are healthy
   [ -n "$GUARD" ] || { echo "FAILED: O2G_GUARD is not set (path to the GPU guard script) - stopping"; exit 3; }
+  [ -n "$STOP_FILE" ] || { echo "FAILED: O2G_STOP_FILE is not set (crash watcher's stop file) - stopping"; exit 3; }
+  [ ! -e "$STOP_FILE" ] || { echo "STOP: $STOP_FILE exists - no GPU run starts, stopping the series"; exit 3; }
   mkdir -p "$1"
   "$GUARD" pre "$1" > "$1/guard.pre.txt" 2>&1 \
     || { echo "FAILED: guard refused to start $1 - stopping: $(tr '\n' ' ' < "$1/guard.pre.txt")"; exit 3; }
