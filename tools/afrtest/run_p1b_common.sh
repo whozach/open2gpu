@@ -17,12 +17,14 @@ run() {  # label, mode, afrtest args...   (needs OUT)
   echo "ok $label"
 }
 
-# Split tokens: "2:3", "auto", "auto@0.75" (display GPU headroom), each optionally with
-# "+st" for a separate submit thread ("auto+st", "auto@0.75+st").
+# Split tokens: "2:3", "auto", "auto~0" (snap period, 0 = continuous shares),
+# "auto@0.75" (display GPU headroom), each optionally with "+st" for a separate
+# submit thread ("auto+st", "auto~0@0.75+st").
 split_args() {
-  local t=$1 st= h=
+  local t=$1 st= h= sn=
   [ "$t" != "${t%+st}" ] && { st=" --submit-thread"; t=${t%+st}; }
   [ "$t" != "${t%@*}" ] && { h=" --headroom ${t#*@}"; t=${t%@*}; }
-  echo "--split $t$h$st"
+  [ "$t" != "${t%~*}" ] && { sn=" --snap ${t#*~}"; t=${t%~*}; }
+  echo "--split $t$sn$h$st"
 }
-split_label() { local t=${1/:/-}; t=${t/@/-h}; echo "${t/+st/-st}"; }
+split_label() { local t=${1/:/-}; t=${t/\~/-snap}; t=${t/@/-h}; echo "${t/+st/-st}"; }

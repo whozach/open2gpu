@@ -50,6 +50,7 @@ struct Args {
     std::vector<std::string> gpus{"gpu0"};  // first = display GPU
     std::string split;                      // "" = equal, "auto" = SplitController
     double headroom = 0.85;                 // --split auto: target load of the display GPU
+    uint32_t snap = 5;                      // --split auto: display share a/b with b <= snap (0 = continuous)
     double maxFps = 0.0;                    // single GPU: cap the frame rate (burn load), 0 = off
     uint32_t spinUs = 0;                    // pacer sleep: spin the last N us instead of sleeping
     bool submitThread = false;              // submit frames on their own thread (present loop never blocks on a submit)
@@ -77,6 +78,8 @@ void usage() {
         "  --split a:b|auto       frames per GPU in each round, e.g. 4:5 (default 1:1); auto = measure\n"
         "                         each GPU and keep adjusting (display GPU loaded to --headroom)\n"
         "  --headroom X           --split auto: target load of the display GPU, 0.5-1 (default 0.85)\n"
+        "  --snap N               --split auto: only short frame patterns, display share a/b with\n"
+        "                         b <= N (1:1, 2:3, 1:2, ...; default 5); 0 = any share (irregular order)\n"
         "  --max-fps N            cap the frame rate (e.g. a background burn load), 0 = off\n"
         "  --spin-us N            pacer: busy-wait the last N us before a show time (default 0)\n"
         "  --submit-thread        submit frames from a separate thread, so a slow submit never delays\n"
@@ -125,6 +128,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--gpus") a.gpus = splitList(val(), ',');
         else if (k == "--split") a.split = val();
         else if (k == "--headroom") a.headroom = std::strtod(val(), nullptr);
+        else if (k == "--snap") a.snap = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--max-fps") a.maxFps = std::strtod(val(), nullptr);
         else if (k == "--spin-us") a.spinUs = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--submit-thread") a.submitThread = true;
@@ -158,7 +162,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     if (a.transport != "link" && a.transport != "cpu") return false;
     if (a.linkSync != "syncfd" && a.linkSync != "cpu") return false;
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
-    if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000) return false;
+    if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000 || a.snap > 12) return false;
     if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
     if (a.gpus.size() > 1 && a.steps == 0) {
         std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
@@ -356,6 +360,7 @@ int main(int argc, char** argv) {
         sopts.gpuCount = uint32_t(a.gpus.size());
         sopts.adaptive = autoSplit;
         sopts.headroom = a.headroom;
+        sopts.snapPeriod = a.snap;
         std::vector<double> w;
         for (uint32_t x : router.weights()) w.push_back(double(x));
         sopts.initialShares = w;
@@ -635,6 +640,7 @@ int main(int argc, char** argv) {
         std::map<std::string, std::string> cfg{
             {"resolution", res}, {"scene", "raymarch-v1"}, {"mode", afr ? "afr" : "single"},
             {"gpu_list", gpuList}, {"split", splitName}, {"headroom", autoSplit ? std::to_string(a.headroom) : "null"},
+            {"snap", autoSplit ? std::to_string(a.snap) : "null"},
             {"max_fps", std::to_string(a.maxFps)}, {"spin_us", std::to_string(a.spinUs)},
             {"submit_thread", a.submitThread ? "true" : "false"},
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},

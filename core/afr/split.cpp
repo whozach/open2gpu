@@ -29,6 +29,23 @@ SplitController::SplitController(const Options& opts) : opts_(opts) {
         if (!(s > 0.0)) throw std::invalid_argument("SplitController: shares must be > 0");
     shares_ = opts_.initialShares;
     normalize(shares_);
+    if (opts_.snapPeriod > 0 && n == 2) {
+        for (uint32_t den = 1; den <= opts_.snapPeriod; ++den)
+            for (uint32_t num = 1; num < den; ++num) {
+                const double v = double(num) / double(den);
+                if (v >= opts_.minShare - 1e-12 && v <= 1.0 - opts_.minShare + 1e-12) snaps_.push_back(v);
+            }
+        std::sort(snaps_.begin(), snaps_.end());
+        snaps_.erase(std::unique(snaps_.begin(), snaps_.end(),
+                                 [](double x, double y) { return std::fabs(x - y) < 1e-12; }),
+                     snaps_.end());
+        if (!snaps_.empty()) {  // start on the allowed share nearest the initial one
+            double best = snaps_.front();
+            for (double v : snaps_)
+                if (std::fabs(v - shares_[0]) < std::fabs(best - shares_[0])) best = v;
+            shares_ = {best, 1.0 - best};
+        }
+    }
     target_ = shares_;
     credit_.assign(n, 0.0);
     costs_.resize(n);
@@ -87,6 +104,10 @@ void SplitController::update() {
     for (double& w : want) w = std::clamp(w, opts_.minShare, 1.0 - opts_.minShare);
     normalize(want);
     target_ = want;
+    if (!snaps_.empty()) {
+        updateSnapped(want[0]);
+        return;
+    }
 
     double maxDiff = 0.0;
     for (size_t d = 0; d < want.size(); ++d) maxDiff = std::max(maxDiff, std::fabs(want[d] - shares_[d]));
@@ -96,6 +117,21 @@ void SplitController::update() {
     const double k = std::min(1.0, opts_.maxStep / maxDiff);
     for (size_t d = 0; d < want.size(); ++d) shares_[d] += k * (want[d] - shares_[d]);
     normalize(shares_);
+    ++updates_;
+}
+
+void SplitController::updateSnapped(double t) {
+    // Current position = the allowed share nearest shares_[0].
+    size_t ci = 0;
+    for (size_t i = 1; i < snaps_.size(); ++i)
+        if (std::fabs(snaps_[i] - shares_[0]) < std::fabs(snaps_[ci] - shares_[0])) ci = i;
+    size_t next = ci;
+    if (ci + 1 < snaps_.size() && t >= snaps_[ci + 1])
+        next = ci + 1;  // room for the next larger share
+    else if (ci > 0 && t < snaps_[ci] - opts_.snapMargin)
+        next = ci - 1;  // display GPU over its target load: step down
+    if (next == ci) return;
+    shares_ = {snaps_[next], 1.0 - snaps_[next]};
     ++updates_;
 }
 

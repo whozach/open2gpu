@@ -38,6 +38,13 @@ public:
         double maxStep = 0.02;       // largest share change per update
         double deadband = 0.015;     // ignore smaller target changes
         double minShare = 0.05;      // never starve a GPU completely (keeps it measured)
+        // Two GPUs: > 0 = the display GPU's share is only ever a/b with b <= snapPeriod
+        // (1:1, 2:3, 1:2, 1:3, ...), so frames follow a short regular pattern;
+        // the controller moves one step per update: up as soon as the target
+        // share reaches the next allowed share, down only when the target is
+        // more than 'snapMargin' below the current one. 0 = continuous shares.
+        uint32_t snapPeriod = 0;
+        double snapMargin = 0.015;
     };
 
     explicit SplitController(const Options& opts);
@@ -63,6 +70,8 @@ public:
 
 private:
     void update();
+    void updateSnapped(double target0);
+    std::vector<double> snaps_;  // allowed display-GPU shares, ascending
 
     Options opts_;
     std::vector<double> shares_, target_, credit_;

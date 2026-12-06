@@ -219,6 +219,44 @@ static void testSplit() {
     CHECK(std::fabs(s3 - want15) < 0.03);
     CHECK(flips <= 2);
     CHECK(steadyMoves <= 3);
+
+    // Snapped (short patterns): same load steps; the display share must land on
+    // 2/5 (= 2:3), go down to 1/4 under the extra load, come back to 2/5, and
+    // the frame order must then repeat every 5 frames.
+    {
+        SplitController::Options o;
+        o.snapPeriod = 5;
+        SplitController ss(o);
+        std::mt19937 r2(11);
+        auto phase = [&](double c0ms, int frames, std::vector<int>* order) {
+            for (int f = 0; f < frames; ++f) {
+                const uint32_t g = ss.peek();
+                ss.commit();
+                if (order) order->push_back(int(g));
+                ss.observe(g, int64_t((g == 0 ? c0ms : 12.0) * 1e6 * noise(r2)));
+            }
+        };
+        phase(15.0, 600, nullptr);
+        const double a1 = ss.shares()[0];
+        phase(24.0, 600, nullptr);
+        const double a2 = ss.shares()[0];
+        phase(15.0, 600, nullptr);
+        const double a3 = ss.shares()[0];
+        const uint64_t u0 = ss.updates();
+        std::vector<int> order;
+        phase(15.0, 1200, &order);
+        const uint64_t steady = ss.updates() - u0;
+        bool periodic = true;
+        for (size_t i = 5; i < order.size(); ++i) periodic &= order[i] == order[i - 5];
+        int n0 = 0;
+        for (int i = 0; i < 5; ++i) n0 += order[size_t(i)] == 0;
+        std::printf("split snapped: share0 %.3f -> %.3f -> %.3f; moves in 1200 steady frames %llu; period-5 %s, %d of 5 on GPU0\n",
+                    a1, a2, a3, (unsigned long long)steady, periodic ? "yes" : "no", n0);
+        CHECK(std::fabs(a1 - 0.4) < 1e-9);
+        CHECK(std::fabs(a2 - 0.25) < 1e-9);
+        CHECK(std::fabs(a3 - 0.4) < 1e-9);
+        CHECK(steady == 0 && periodic && n0 == 2);
+    }
 }
 
 // Fixed-size distribution: identical to sorting while exact, close after.
