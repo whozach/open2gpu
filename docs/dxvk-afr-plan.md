@@ -247,3 +247,49 @@ What the numbers say:
 - **Pacing is not judged here:** even one GPU shows an interval CV of 0.78–1.0 and hundreds of runts with the game sharing the GPUs and immediate presents.
 
 Next for step E (recommended): replace the staging transport with the link on DXVK's own devices (the link builder's `ExternalDevice`): GPU1's copy engine writes the frame into the host ring, GPU0's copy engine reads it, and the present waits on the GPU (native build) or on a link thread (Windows build, CPU-wait mode), not on the app thread. Target: close to the no-copy row minus GPU0's copy-in (about 0.5 ms). Then step F detection (`docs/dxvk-unmirrored.md`).
+
+### Can the link run under Wine? (W13)
+
+**Yes.** Under Proton Experimental's Wine (winevulkan), both of the fork's DXVK devices expose everything FrameLink needs, and one host allocation imports into both GPUs. Checked with `O2G_PROBE_LINK=1` (fork, `O2G_AFR=1`; it logs the device features and imports a 4 MiB `VirtualAlloc` block into each device with `VkImportMemoryHostPointerInfoEXT`), d3d11smoke through Wine in headless gamescope, and the same probe in the native build:
+
+| | Wine (Windows DLL) | native build |
+|---|---|---|
+| `VK_EXT_external_memory_host` | yes, both GPUs | yes, both GPUs |
+| one host allocation imported into both GPUs | yes (memory type 2, `memoryTypeBits` 0xc) | yes |
+| `timelineSemaphore`, `synchronization2`, `hostQueryReset` | yes | yes |
+| `VK_KHR_external_semaphore_fd` (GPU-side hand-off) | **no** (winevulkan offers the Win32 form instead) | yes |
+| `VK_KHR_calibrated_timestamps` | yes | yes |
+
+So the Windows DLL runs the link in its CPU-wait mode: the link's own worker thread waits for GPU1's copy-out and then submits GPU0's copy-in. The app thread does not wait. W14b (pipelined staging) is not needed.
+
+### Step E over the frame link (W14a)
+
+The fork builds the link sources (`core/link`: `frame_link`, `link_device`, `keep_alive`, `vk/check`) as a static library with `-DO2G_LINK_NO_CORE`, so every Vulkan call goes through DXVK's own loader. `O2G_CROSS=link` is now the default in `afr` mode. `O2G_CROSS=staging` keeps the W10 path, and `O2G_CROSS=0` keeps no copy. If the link cannot start, the fork logs why and falls back to staging by itself.
+
+What the fork changes for it:
+- **Queue:** with `O2G_AFR` set (and `O2G_CROSS` not `0`/`staging`), each DXVK device also creates queue 1 of the graphics family; the link records its copies there. It is the same family as DXVK's queue 0, so DXVK's EXCLUSIVE images need no queue-family hand-off. It is a separate queue, so DXVK's submissions never take a lock or wait for the link.
+- **Images:** 3 slot images per GPU (`DxvkImage`, kept in `GENERAL`, transfer use only, 3.5 MiB each at 1280x720 and 14 MiB at 2560x1440) plus the link's pinned host ring (3 slots, 10 MiB at 720p, 42 MiB at 1440p).
+- **Sync:** DXVK timeline fences on both sides, plus `DxvkFence` wrappers around the link's own timelines (a new borrowed-semaphore constructor that does not destroy the semaphore).
+
+Per frame GPU1 renders (present hook):
+1. GPU1, DXVK queue 0: wait until the link has read slot k last time (GPU wait on the link's source timeline), copy the back buffer twin into slot k, then signal fence1. This goes in its own command list after GPU1's frame, so the wait never holds back GPU1's rendering.
+2. Link: GPU1 queue 1 waits for fence1 and copies slot k into the host ring. Then GPU0 queue 1 copies it into GPU0's slot k and signals the link's destination timeline. It waits for that slot's last read on GPU0 first. Under Wine the link's worker thread does this hand-off; in the native build it is a sync_fd.
+3. GPU0, DXVK queue 0: submit what is recorded so far, then a command list that waits on the destination timeline on the GPU, copies slot k into the back buffer and signals fence0. The present follows on the same queue.
+
+No step waits on the app thread except when all 3 slots are still in flight.
+
+Results (d3d11smoke swap chain, Wine, headless gamescope, 300 frames, 64 loops, per-frame verify readback on, `CHECK_COLUMN=gpu0`, i.e. **GPU0's presented image** must equal the expected hash):
+
+| Run | Frames over the link | Result | App-thread time per GPU1 frame (avg / max) |
+|---|---|---|---|
+| afr 1:1, 1280x720 | 150 | PASS 300/300 | 0.08 / 4.4 ms |
+| afr 2:3, 1280x720 | 179 | PASS 300/300 | 0.07 / 4.6 ms |
+| afr 1:1, 2560x1440 | 150 | PASS 300/300 | 0.12 / 10.0 ms |
+| afr 1:1, 1280x720, `O2G_CROSS=staging` (fallback) | (staging: 150) | PASS 300/300 | wait 0.87 + copy 0.54 ms |
+
+The per-frame verify readback waits for both GPUs every frame, so these runs check correctness only. The maxima above include the first frame (link and image setup). Timing (W15) comes from `bench-afr.sh` without verify, on an idle pair: runs `afr` (link) and `afr-staging`, next to `gpu0`, `gpu1` and `afr-nocross`.
+
+Known limits of this version:
+- Only single-plane, uncompressed, single-sample back buffers (all swap chain formats). Others fall back to staging.
+- The link's copies run on a graphics queue, not the copy engine. The copy-engine family would need concurrent sharing or a queue-family hand-off on DXVK's images.
+- GPU0 waits for the link on its main queue just before the present. GPU0's next frame queues behind that wait, so a GPU1 frame that arrives late delays GPU0 by that much (no second present queue yet, see the table above).

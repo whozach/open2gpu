@@ -9,9 +9,11 @@
 #
 # runs (default: gpu0 gpu1 afr): gpu0 = fork without O2G on GPU0 (the GPU that
 # presents in AFR); gpu1 = same, pinned to GPU1; afr = O2G_AFR=afr (GPU1 frames
-# copied to GPU0); afr-nocross = AFR without the copy (GPU0 shows older frames,
-# for the cost of the copy); cpu-off / cpu-afr-nocross / cpu-afr = LOOPS=0, to
-# see the CPU cost of the tee per frame. Nothing is verified per frame here (no
+# sent to GPU0 over the frame link, the default O2G_CROSS=link); afr-staging =
+# the same with the older D3D11 staging copy (O2G_CROSS=staging, blocks the app
+# thread); afr-nocross = AFR without the copy (GPU0 shows older frames, for the
+# cost of the copy); cpu-off / cpu-afr-nocross / cpu-afr / cpu-afr-staging =
+# LOOPS=0, to see the CPU cost of the tee per frame. Nothing is verified per frame here (no
 # O2G_VERIFY_CSV), so the numbers have no readback cost; use afr-check.sh for
 # correctness. Ends with `o2g-bench table` and `o2g-bench compare`.
 # Headless gamescope presents immediately (no vsync), so frame pacing here is
@@ -42,7 +44,7 @@ one() {  # label gpu-pin mode loops [env...]
     > "$out/$label.log" 2>&1 || true
   echo "== $label: pre-launch GPU0 util $(awk -F', ' '$2==0{s+=$3;n++} END{printf "%.0f%%", s/n}' "$out/$label.pre.csv")"
   echo "   $(grep -h -E '^result: wall|d3d11smoke exit=' "$out/$label/stdout.log" 2>/dev/null | tr '\n' ' ')"
-  grep -h 'summary' "$out/$label"/app/*.log 2>/dev/null | sed 's/^.*O2G:/   O2G:/' || true
+  grep -h -E 'summary|frame link' "$out/$label"/app/*.log 2>/dev/null | sed 's/^.*O2G:/   O2G:/' || true
 }
 
 done_runs=()
@@ -51,10 +53,12 @@ for r in "${runs[@]}"; do
     gpu0)            one gpu0 all single "$LOOPS" ;;
     gpu1)            one gpu1 1 single "$LOOPS" ;;
     afr)             one afr all afr "$LOOPS" O2G_AFR=afr ;;
+    afr-staging)     one afr-staging all afr "$LOOPS" O2G_AFR=afr O2G_CROSS=staging ;;
     afr-nocross)     one afr-nocross all afr "$LOOPS" O2G_AFR=afr O2G_CROSS=0 ;;
     cpu-off)         one cpu-off all single 0 ;;
     cpu-afr-nocross) one cpu-afr-nocross all afr 0 O2G_AFR=afr O2G_CROSS=0 ;;
     cpu-afr)         one cpu-afr all afr 0 O2G_AFR=afr ;;
+    cpu-afr-staging) one cpu-afr-staging all afr 0 O2G_AFR=afr O2G_CROSS=staging ;;
     *) echo "unknown run $r"; exit 2 ;;
   esac
   done_runs+=("$out/$r")
