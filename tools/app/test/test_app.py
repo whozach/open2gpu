@@ -73,7 +73,7 @@ class TestProfiles(Base):
         q = profiles.get_profile("game-one")
         self.assertEqual(q.name, 'Game "One"')
         self.assertEqual(q.command, "./run --x 'a b'")
-        self.assertEqual((q.split, q.frames_in_flight, q.pacing, q.split_auto, q.cross), ("2:3", 2, True, False, "link"))
+        self.assertEqual((q.split, q.frames_in_flight, q.pacer, q.split_auto, q.cross), ("2:3", 2, "tick", False, "link"))
         text = (profiles.paths.profiles_dir() / "game-one.toml").read_text()
         self.assertIn('split = "2:3"', text)
 
@@ -105,14 +105,14 @@ class TestProfiles(Base):
         from o2gapp import profiles
         s = profiles.Settings(gpu1_pci="0000:07:00.0")
         self.assertEqual(profiles.render_env(profiles.Profile(enabled=False), s), {})
-        env = profiles.render_env(profiles.Profile(split="1:2", pacing=False, frames_in_flight=3, cross="staging"), s, "/x.csv")
+        env = profiles.render_env(profiles.Profile(split="1:2", pacer="off", frames_in_flight=3, cross="staging"), s, "/x.csv")
         self.assertEqual(env["O2G_AFR"], "afr")
         self.assertEqual(env["O2G_SPLIT"], "1:2")
         self.assertEqual(env["O2G_CROSS"], "staging")
         self.assertEqual(env["O2G_GPU1"], "0000:07:00.0")
         self.assertEqual(env["DXVK_CONFIG"], "dxgi.maxFrameLatency = 3")
         self.assertEqual(env["O2G_FRAMES_CSV"], "/x.csv")
-        env = profiles.render_env(profiles.Profile(split_auto=True, pacing=True), s, "/x.csv")
+        env = profiles.render_env(profiles.Profile(split_auto=True, pacer="ema"), s, "/x.csv")
         # only names the render build reads: pacing and auto split have no variable there yet
         self.assertEqual(sorted(k for k in env if k.startswith("O2G_")), sorted(profiles.FORK_ENV))
         self.assertEqual(env["O2G_SPLIT"], profiles.Profile().split)   # the fixed ratio still runs
@@ -130,8 +130,59 @@ class TestProfiles(Base):
         self.assertTrue(read, "no getEnvVar calls found: wrong folder?")
         self.assertEqual(set(profiles.FORK_ENV) - read, set())
         self.assertIn("O2G_CLOCK_OFFSET_NS", read)          # set by the launcher under Wine
-        for reserved in ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT"):
+        for reserved in ("O2G_PACER", "O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT"):
             self.assertNotIn(reserved, read, f"{reserved} is read now: wire it in render_env")
+
+
+class TestPacer(Base):
+    def test_default_is_tick(self):
+        from o2gapp import profiles
+        self.assertEqual(profiles.Profile().pacer, "tick")
+        self.assertEqual(profiles.profile_from_dict({"name": "G"}).pacer, "tick")
+
+    def test_note_only_for_ema(self):
+        from o2gapp import profiles
+        self.assertEqual(profiles.pacer_note("ema"),
+                         "Smoother, but may be covered by a third-party patent. Not reviewed by a lawyer. "
+                         "Use at your own risk.")
+        self.assertEqual(profiles.pacer_note("tick"), "")
+        self.assertEqual(profiles.pacer_note("off"), "")
+
+    def test_values_validated_and_old_profiles_migrated(self):
+        from o2gapp import paths, profiles
+        self.assertTrue(profiles.validate(profiles.Profile(name="G", kind="native", command="x", pacer="alt")))
+        d = paths.profiles_dir()
+        (d / "old-off.toml").write_text('name = "Off"\nkind = "native"\ncommand = "x"\npacing = false\n')
+        (d / "old-on.toml").write_text('name = "On"\nkind = "native"\ncommand = "x"\npacing = true\n')
+        (d / "bad.toml").write_text('name = "Bad"\nkind = "native"\ncommand = "x"\npacer = "alt"\n')
+        got = {p.id: p.pacer for p in profiles.load_profiles()}
+        self.assertEqual(got, {"old-off": "off", "old-on": "tick", "bad": "tick"})
+        self.assertNotIn("pacing", profiles.Profile().to_dict())
+
+    def test_not_sent_until_the_build_reads_it(self):
+        from o2gapp import profiles
+        self.assertFalse(profiles.pacer_sent())
+        env = profiles.render_env(profiles.Profile(pacer="ema"), profiles.Settings())
+        self.assertNotIn("O2G_PACER", env)
+
+    def test_default_launch_path_never_sets_ema(self):
+        from o2gapp import launcher, profiles
+        saved = profiles.FORK_ENV
+        try:
+            for fork_env in (saved, saved + ("O2G_PACER",)):      # as today, and once the build reads it
+                profiles.FORK_ENV = fork_env
+                p = profiles.Profile(id="n", name="N", kind="native", command="true")
+                pl = launcher.plan(p, profiles.Settings())
+                self.assertEqual(pl.errors, [])
+                self.assertNotIn("ema", pl.env.get("O2G_PACER", ""))
+                self.assertNotIn("O2G_PACER=ema", pl.script + pl.inner)
+                if "O2G_PACER" in fork_env:
+                    self.assertEqual(pl.env["O2G_PACER"], "tick")
+                    pe = launcher.plan(profiles.Profile(id="e", name="E", kind="native", command="true",
+                                                        pacer="ema"), profiles.Settings())
+                    self.assertEqual(pe.env["O2G_PACER"], "ema")       # only when chosen explicitly
+        finally:
+            profiles.FORK_ENV = saved
 
 
 class TestSafety(Base):

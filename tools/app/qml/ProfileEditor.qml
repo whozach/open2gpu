@@ -272,11 +272,32 @@ Item {
                             Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
                         }
                         Rectangle { width: parent.width; height: 1; color: Theme.line }
-                        Row {
-                            width: parent.width; spacing: Theme.s12
-                            Toggle { checked: ed.has && ed.d.pacing; onToggled: on => ed.set("pacing", on); anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "Frame pacing"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "saved, not sent: the render build has no pacing switch yet"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                        Item {
+                            width: parent.width; height: Theme.control
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                Txt { text: "Pacer" }
+                                Txt { text: app.pacerSent() ? "How frames are spaced out (O2G_PACER)"
+                                                            : "saved, not sent yet: the render build does not read O2G_PACER yet"
+                                      color: Theme.muted; font.pixelSize: Theme.fs12 }
+                            }
+                            Seg {
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                options: app.pacerOptions()
+                                value: ed.has ? ed.d.pacer : "tick"
+                                onPicked: v => ed.set("pacer", v)
+                            }
+                        }
+                        Txt {
+                            id: pacerNote
+                            readonly property string note: ed.has ? app.pacerNote(ed.d.pacer) : ""
+                            width: parent.width
+                            visible: note !== ""
+                            opacity: visible ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+                            wrapMode: Text.WordWrap
+                            text: note
+                            color: Theme.amber; font.pixelSize: Theme.fs12
                         }
                         Item {
                             width: parent.width; height: Theme.control

@@ -9,6 +9,10 @@ from . import paths
 
 KINDS = ("wine", "native", "test")
 CROSS = ("link", "staging")
+PACERS = ("tick", "ema", "off")     # tick = default; ema = opt-in, chosen explicitly; off = no pacing
+PACER_LABELS = {"tick": "Tick (default)", "ema": "EMA", "off": "Off"}
+PACER_NOTES = {"ema": "Smoother, but may be covered by a third-party patent. Not reviewed by a lawyer. "
+                      "Use at your own risk."}
 SPLIT_RX = re.compile(r"^([1-9][0-9]?):([1-9][0-9]?)$")
 # Variables the current render build does not read yet (shown as such in the editor).
 RESERVED = ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT")
@@ -28,7 +32,7 @@ class Profile:
     enabled: bool = True
     split: str = "2:3"
     split_auto: bool = False
-    pacing: bool = True
+    pacer: str = "tick"      # O2G_PACER: tick | ema | off
     frames_in_flight: int = 2
     cross: str = "link"
     hidden: bool = False
@@ -129,6 +133,8 @@ def validate(p):
         errs.append("Split must look like 2:3 (1 to 99 frames each).")
     if not 1 <= p.frames_in_flight <= 4:
         errs.append("Frames in flight must be 1 to 4.")
+    if p.pacer not in PACERS:
+        errs.append("Pacer must be tick, ema or off.")
     if p.cross not in CROSS:
         errs.append("Frame copy must be link or staging.")
     if not re.match(r"^\d{2,5}x\d{2,5}$", p.hidden_size):
@@ -153,11 +159,28 @@ def load_profiles():
             raw = tomllib.loads(f.read_text())
         except (OSError, tomllib.TOMLDecodeError):
             continue
-        p = _coerce(Profile, raw)
+        p = _coerce(Profile, _migrate(raw))
         p.id = f.stem
         out.append(p)
     out.sort(key=lambda p: p.name.lower())
     return out
+
+
+def _migrate(raw):
+    """Older profiles had `pacing = true/false`: false becomes pacer "off", true the default (tick).
+    An unknown pacer value falls back to the default."""
+    raw = dict(raw)
+    if "pacer" not in raw and raw.get("pacing") is False:
+        raw["pacer"] = "off"
+    raw.pop("pacing", None)
+    if raw.get("pacer") not in (None,) + PACERS:
+        raw.pop("pacer")
+    return raw
+
+
+def pacer_note(pacer):
+    """The note shown next to a pacer choice ('' for none)."""
+    return PACER_NOTES.get(pacer, "")
 
 
 def get_profile(pid):
@@ -190,7 +213,7 @@ def delete_profile(pid):
 
 
 def profile_from_dict(d):
-    return _coerce(Profile, d) if d else Profile()
+    return _coerce(Profile, _migrate(d)) if d else Profile()
 
 
 # ---------- settings ----------
@@ -210,11 +233,16 @@ def save_settings(s):
 # ---------- environment ----------
 
 # Variables the render build (the DXVK fork) reads, checked against its source (env::getEnvVar calls).
-# The app sets only these, plus DXVK's own DXVK_CONFIG. Frame pacing and auto split have no variable
-# in the render build yet (they exist only as afrtest flags), so they are saved in the profile and
-# not sent; test/test_app.py checks this list against the fork source when O2G_FORK_SRC is set.
+# The app sets only these, plus DXVK's own DXVK_CONFIG. O2G_PACER and auto split are not read by the
+# render build yet, so `pacer` and `split_auto` are saved in the profile and not sent; add "O2G_PACER"
+# here once the build reads it and the app sends it. test/test_app.py checks this list against the
+# fork source when O2G_FORK_SRC is set (and fails when the fork starts reading O2G_PACER).
 FORK_ENV = ("O2G_AFR", "O2G_SPLIT", "O2G_CROSS", "O2G_GPU1", "O2G_FRAMES_CSV")
-NOT_IN_BUILD = {"pacing": "Frame pacing", "split_auto": "Auto split"}
+NOT_IN_BUILD = {"pacer": "Pacer", "split_auto": "Auto split"}
+
+
+def pacer_sent():
+    return "O2G_PACER" in FORK_ENV
 
 
 def render_env(p, s, frames_csv=None, under_wine=True):
@@ -224,6 +252,8 @@ def render_env(p, s, frames_csv=None, under_wine=True):
     env = {"O2G_AFR": "afr", "O2G_SPLIT": p.split, "O2G_CROSS": p.cross}
     if s.gpu1_pci.strip():
         env["O2G_GPU1"] = s.gpu1_pci.strip()
+    if pacer_sent():
+        env["O2G_PACER"] = p.pacer
     # frames in flight = DXVK's own frame latency option (upstream DXVK reads it)
     env["DXVK_CONFIG"] = f"dxgi.maxFrameLatency = {p.frames_in_flight}"
     if frames_csv:

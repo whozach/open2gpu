@@ -129,6 +129,18 @@ class Backend(QObject):
             profiles.save_profile(p)
             self._load_profiles()
 
+    @Slot(str, result=str)
+    def pacerNote(self, v):
+        return profiles.pacer_note(v)
+
+    @Slot(result=bool)
+    def pacerSent(self):
+        return profiles.pacer_sent()
+
+    @Slot(result="QVariantList")
+    def pacerOptions(self):
+        return [{"value": v, "label": profiles.PACER_LABELS[v]} for v in profiles.PACERS]
+
     @Slot("QVariantMap", result="QVariantList")
     def previewEnv(self, d):
         p = profiles.profile_from_dict(d)

@@ -41,7 +41,7 @@ One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (
 | `enabled` | `true` | Open2GPU on or off |
 | `split` | `2:3` | Frames per GPU per round (GPU0:GPU1), fixed ratio |
 | `split_auto` | `false` | Opt-in: let the render build choose the ratio. Saved, not sent yet (see 4) |
-| `pacing` | `true` | Even frame pacing. Saved, not sent yet (see 4) |
+| `pacer` | `tick` | Frame pacer: `tick` (default), `ema` (opt-in, chosen explicitly) or `off`. Saved, not sent yet (see 4). Choosing `ema` shows a short note under the control (`profiles.PACER_NOTES`); the other choices show none |
 | `frames_in_flight` | `2` | 1 to 4: DXVK's frame latency |
 | `cross` | `link` | How GPU1's frames reach GPU0: `link` or `staging` |
 | `hidden` | `false` | Run inside a headless gamescope (nothing shows on any screen) |
@@ -67,20 +67,23 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 | frame log | | `O2G_FRAMES_CSV=<run>/frames.csv` (+ `O2G_CLOCK_OFFSET_NS` under Wine, as `tools/d3d11smoke/run-wine.sh` does) |
 | second GPU | | `O2G_GPU1=<pci>` if set in Settings |
 | `frames_in_flight` | | `DXVK_CONFIG="dxgi.maxFrameLatency = N"` (upstream DXVK option) |
-| `pacing`, `split_auto` | | nothing yet (below) |
+| `pacer` | | `O2G_PACER=tick\|ema\|off` once the render build reads it; nothing yet (below) |
+| `split_auto` | | nothing yet (below) |
 
    The app sets only variables the render build reads. Checked in the DXVK fork's source
    (`env::getEnvVar` calls, branch `o2g/afr`): `O2G_AFR`, `O2G_SPLIT` (`a:b`, 1..64 each, no `auto`),
    `O2G_CROSS`, `O2G_GPU1`, `O2G_FRAMES_CSV`, `O2G_FRAMES_CLOCK`, `O2G_CLOCK_OFFSET_NS`, `O2G_WARMUP`,
-   `O2G_DETECT`, `O2G_VERIFY_CSV`, `O2G_SNAPSHOT(_DIR)`, `O2G_PROBE_LINK`. Frame pacing and auto split
-   have no variable there: they exist only as flags of the `afrtest` test program (`--pacer ...`,
-   `--split auto`). Frames in flight needs none of its own; DXVK's `dxgi.maxFrameLatency` is it.
-   So `pacing` and `split_auto` are saved in the profile and not sent; the editor says "saved, not
-   sent"; auto split runs the fixed ratio. When the fork reads a variable for either, it is added to
-   `profiles.FORK_ENV` and `render_env`. `test_fork_reads_every_variable_we_set` (run with
-   `O2G_FORK_SRC=<fork checkout>`) fails if the app sets a name the fork does not read, or if the fork
-   starts reading one of the old reserved names (`O2G_PACING`, `O2G_SPLIT_AUTO`,
-   `O2G_FRAMES_IN_FLIGHT`) so it gets wired.
+   `O2G_DETECT`, `O2G_VERIFY_CSV`, `O2G_SNAPSHOT(_DIR)`, `O2G_PROBE_LINK`. `O2G_PACER` and auto split
+   are not read there yet: the pacer choice exists in the `afrtest` test program (`--pacer
+   tick|ema|off`), auto split as `--split auto`. Frames in flight needs no variable of its own;
+   DXVK's `dxgi.maxFrameLatency` is it. So `pacer` and `split_auto` are saved in the profile and not
+   sent; the editor says "saved, not sent yet"; auto split runs the fixed ratio. When the fork reads
+   `O2G_PACER`, adding it to `profiles.FORK_ENV` makes the app send it (`render_env`), with `tick`
+   unless the profile says otherwise: the default launch path never sets `ema`.
+   `test_fork_reads_every_variable_we_set` (run with `O2G_FORK_SRC=<fork checkout>`) fails if the app
+   sets a name the fork does not read, or if the fork starts reading `O2G_PACER` (or one of the old
+   reserved names) before the app sends it. Older profiles with `pacing = false` load as `pacer = "off"`,
+   `pacing = true` as the default.
 4. Start, by kind:
    - `wine`: our `d3d11.dll` and `dxgi.dll` are copied into the prefix's `system32` (only prefixes the app
      made, or that the user picked and that pass the checks), `WINEDLLOVERRIDES=d3d11,dxgi=n` (off: `=b`),
