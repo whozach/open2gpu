@@ -6,7 +6,8 @@ find_package(Threads REQUIRED)
 add_library(o2g_link STATIC
   frame_link.cpp
   gpu_monitor.cpp
-  keep_alive.cpp)
+  keep_alive.cpp
+  paired_alloc.cpp)
 add_library(o2g::link ALIAS o2g_link)
 target_include_directories(o2g_link PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(o2g_link PUBLIC o2g::core Threads::Threads ${CMAKE_DL_LIBS})
@@ -26,7 +27,7 @@ if(O2G_LINK_TESTS AND O2G_GLSLC)
       DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/${s}.comp)
     list(APPEND LT_INCS ${LT_SHADERS}/${s}.comp.inc)
   endforeach()
-  add_executable(o2g_link_test tests/link_test.cpp ${LT_INCS})
+  add_executable(o2g_link_test tests/link_test.cpp tests/paired_test.cpp ${LT_INCS})
   target_include_directories(o2g_link_test PRIVATE ${LT_SHADERS})
   target_link_libraries(o2g_link_test PRIVATE o2g::link)
   target_compile_options(o2g_link_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

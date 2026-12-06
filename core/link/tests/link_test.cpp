@@ -486,6 +486,10 @@ static int cmdStream(const Args& a) {
     return err.empty() && verified && !badFrames ? 0 : 5;
 }
 
+// tests/paired_test.cpp
+int cmdPaired(const std::map<std::string, std::string>& kv);
+int cmdMemlock(const std::map<std::string, std::string>& kv);
+
 int main(int argc, char** argv) {
     if (argc < 2) { fprintf(stderr, "usage: o2g_link_test stream|paired|memlock [--k=v...]\n"); return 1; }
     Args a;
@@ -499,6 +503,8 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
     try {
         if (cmd == "stream") return cmdStream(a);
+        if (cmd == "paired") return cmdPaired(a.kv);
+        if (cmd == "memlock") return cmdMemlock(a.kv);
     } catch (const std::exception& e) {
         printf("{\"ok\": false, \"error\": \"%s\"}\n", e.what());
         return 2;

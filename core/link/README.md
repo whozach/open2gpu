@@ -7,7 +7,7 @@ Background and numbers: `docs/P0-RESULTS.md`.
 | File | What |
 |---|---|
 | `frame_link.h` | `FrameLink`: send a finished image/buffer from GPU1 to GPU0 through a ring of pinned host slots imported into both GPUs; copy-engine queues on both sides; sync_fd hand-off (or CPU-wait fallback); GPU timestamps per transfer |
-| `paired_alloc.h` | paired allocations for mirrored resources (same device address on both GPUs; host memory imported into both) |
+| `paired_alloc.h` | for mirrored resources, raw `VkDevice` + function pointers (DXVK-friendly): `allocatePairedChunk()` = same device address on both GPUs (capture/replay); `PairedHostHeap` = one host mmap imported into both, sub-allocated. Rules and numbers: `docs/link-paired-alloc.md` |
 | `keep_alive.h` | `KeepAlive`: tiny GPU job every 1-2 ms that stops GPU1's link from dropping to Gen2 when GPU1 is lightly busy (opt-in; `docs/link-gen2-dip.md`) |
 | `gpu_monitor.h` | 10 Hz NVML + sysfs sampler (util, VRAM, PCIe TX/RX, link gen/width, power); `readLink()` |
 | `tests/link_test.cpp` | two-GPU test program `o2g_link_test` (headless) |
@@ -52,4 +52,6 @@ its own anonymous read-write mapping.
 cmake -S core -B build/core -G Ninja && ninja -C build/core
 build/core/link/o2g_link_test stream --fmt=rgba8 --rate=82.5 --seconds=4      # L1 correctness/timing
 build/core/link/o2g_link_test stream --seconds=12 --keepalive=own-compute --keepalive-us=2000  # L2 link dip
+build/core/link/o2g_link_test paired           # L3 paired chunks + host heap
+build/core/link/o2g_link_test memlock --mib=16,64,256,1024,4096   # host imports vs ulimit -l
 ```
