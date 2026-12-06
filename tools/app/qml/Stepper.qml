@@ -7,6 +7,17 @@ Rectangle {
     property int from: 1
     property int to: 9
     signal moved(int value)
+    readonly property bool o2gControl: true
+    activeFocusOnTab: visible && enabled
+    function bump(d) {
+        const v = Math.max(from, Math.min(to, value + d))
+        if (v !== value) { value = v; moved(v) }
+    }
+    Keys.onPressed: e => {
+        if (e.key === Qt.Key_Left || e.key === Qt.Key_Down || e.key === Qt.Key_Minus) { bump(-1); e.accepted = true }
+        else if (e.key === Qt.Key_Right || e.key === Qt.Key_Up || e.key === Qt.Key_Plus) { bump(1); e.accepted = true }
+    }
+    FocusRing { target: st }
     implicitWidth: 104
     implicitHeight: Theme.control
     radius: Theme.radiusSmall
@@ -30,10 +41,7 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    const v = Math.max(st.from, Math.min(st.to, st.value + modelData.d))
-                    if (v !== st.value) { st.value = v; st.moved(v) }
-                }
+                onClicked: st.bump(modelData.d)
             }
         }
     }

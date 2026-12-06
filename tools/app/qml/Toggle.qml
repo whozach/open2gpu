@@ -5,6 +5,13 @@ Item {
     id: t
     property bool checked: false
     signal toggled(bool on)
+    readonly property bool o2gControl: true
+    property real radius: height / 2               // for the focus ring
+    activeFocusOnTab: visible && enabled
+    function flip() { checked = !checked; toggled(checked) }
+    Keys.onPressed: e => {
+        if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { flip(); e.accepted = true }
+    }
     implicitWidth: 36
     implicitHeight: 20
 
@@ -26,6 +33,7 @@ Item {
         anchors.fill: parent
         anchors.margins: -4
         cursorShape: Qt.PointingHandCursor
-        onClicked: { t.checked = !t.checked; t.toggled(t.checked) }
+        onClicked: t.flip()
     }
+    FocusRing { target: t }
 }

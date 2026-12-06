@@ -7,6 +7,13 @@ Rectangle {
     property string kind: "secondary"
     property bool busy: false
     signal clicked()
+    readonly property bool o2gControl: true       // keyboard-reachable control (focus test)
+    activeFocusOnTab: visible && enabled
+    Keys.onPressed: e => {
+        if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) && b.enabled && !b.busy) {
+            b.clicked(); e.accepted = true
+        }
+    }
 
     implicitWidth: Math.max(Theme.control * 2, label.implicitWidth + 2 * Theme.s16)
     implicitHeight: Theme.control
@@ -27,6 +34,7 @@ Rectangle {
         font.weight: Font.Medium
         color: b.kind === "primary" ? Theme.accentText : (b.kind === "danger" ? Theme.red : Theme.text)
     }
+    FocusRing { target: b }
     MouseArea {
         id: ma
         anchors.fill: parent

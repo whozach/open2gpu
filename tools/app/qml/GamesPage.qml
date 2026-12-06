@@ -45,7 +45,10 @@ Item {
                 id: addBtn
                 text: "Add"
                 anchors.right: parent.right
-                onClicked: addMenu.open = !addMenu.open
+                onClicked: {
+                    addMenu.open = !addMenu.open
+                    if (addMenu.open && activeFocus) Qt.callLater(() => menuRep.itemAt(0).forceActiveFocus())   // opened from the keyboard
+                }
             }
         }
 
@@ -70,6 +73,10 @@ Item {
                         width: col.width
                         height: 64
                         readonly property bool sel: page.selected === modelData.id
+                        readonly property bool o2gControl: true
+                        activeFocusOnTab: true
+                        Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { page.select(row.modelData.id); e.accepted = true } }
+                        FocusRing { target: row; inset: 6 }
                         Rectangle {
                             x: Theme.s8; width: parent.width - 2 * Theme.s8; height: parent.height - Theme.s4
                             radius: Theme.radiusSmall
@@ -150,9 +157,17 @@ Item {
                 id: menuCol
                 y: Theme.s4; width: parent.width
                 Repeater {
+                    id: menuRep
                     model: [{ k: "wine", t: "Windows game", d: "Wine or Proton" }, { k: "native", t: "Linux command", d: "DXVK-native app" }, { k: "test", t: "Smoke test", d: "d3d11smoke, hidden" }]
                     delegate: Rectangle {
+                        id: mi
                         required property var modelData
+                        required property int index
+                        readonly property bool o2gControl: addMenu.open
+                        activeFocusOnTab: addMenu.open
+                        Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { addMenu.open = false; page.addNew(mi.modelData.k); e.accepted = true } }
+                        Keys.onEscapePressed: { addMenu.open = false; addBtn.forceActiveFocus() }
+                        FocusRing { target: mi; inset: 2 }
                         width: menuCol.width; height: 44
                         color: mma.containsMouse ? Theme.hover : "transparent"
                         Behavior on color { ColorAnimation { duration: Theme.fast } }

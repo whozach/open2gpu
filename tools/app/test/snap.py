@@ -2,7 +2,7 @@
 SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings), wait:<ms>,
 launch:<profile> and stop (the backend calls behind the Launch and Stop buttons),
 js:<object>:<expr> (evaluate QML JS on the item with that objectName, e.g. js:editor:dryOpen=true)
-and shot:<name> (a screenshot without moving). SNAP_SEP changes the step separator (default ",").
+tab:<n> (press Tab n times, for focus screenshots) and shot:<name> (a screenshot without moving). SNAP_SEP changes the step separator (default ",").
 
     QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=... python3 test/snap.py <out-dir> [WxH]
 
@@ -66,6 +66,7 @@ from PySide6.QtQuick import QQuickWindow
 win = eng.rootObjects()[0]
 qwin = shiboken6.wrapInstance(shiboken6.getCppPointer(win)[0], QQuickWindow)
 win.resize(w, h)
+qwin.requestActivate()                      # keyboard focus works in the offscreen window too
 
 queue = []
 for i, s in enumerate(steps):
@@ -74,6 +75,9 @@ for i, s in enumerate(steps):
         continue
     if s.startswith("js:"):                    # js:<objectName>:<expression>
         queue.append(("js", s[3:]))
+        continue
+    if s.startswith("tab:"):
+        queue.append(("tab", int(s[4:])))
         continue
     if s.startswith("shot:"):
         queue.append(("shot", f"{i:02d}-{s[5:]}"))
@@ -117,6 +121,14 @@ def _tick():
             sys.exit(f"js error: {e.error().toString()}")
         print("js", name, expr, "->", v[0] if isinstance(v, tuple) else v)
         QTimer.singleShot(600, tick)
+    elif act == "tab":
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        for _ in range(arg):
+            for t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                app.sendEvent(qwin, QKeyEvent(t, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+            app.processEvents()
+        QTimer.singleShot(400, tick)
     elif act == "stop":
         print("stop", backend.stopRun())
         QTimer.singleShot(100, tick)

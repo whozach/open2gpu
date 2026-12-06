@@ -6,6 +6,19 @@ Rectangle {
     property var options: []
     property string value: ""
     signal picked(string value)
+    readonly property bool o2gControl: true
+    activeFocusOnTab: visible && enabled
+    function step(d) {
+        const i = Math.max(0, Math.min(options.length - 1, (idx < 0 ? 0 : idx + d)))
+        if (options.length && options[i].value !== value) { value = options[i].value; picked(value) }
+    }
+    Keys.onPressed: e => {
+        if (e.key === Qt.Key_Left || e.key === Qt.Key_Up) { step(-1); e.accepted = true }
+        else if (e.key === Qt.Key_Right || e.key === Qt.Key_Down) { step(1); e.accepted = true }
+        else if (e.key === Qt.Key_Home && options.length) { step(-options.length); e.accepted = true }
+        else if (e.key === Qt.Key_End && options.length) { step(options.length); e.accepted = true }
+    }
+    FocusRing { target: s }
     implicitHeight: Theme.control
     implicitWidth: row.implicitWidth + 8
     radius: Theme.radiusSmall

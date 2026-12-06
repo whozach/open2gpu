@@ -18,6 +18,7 @@ Column {
     Txt { text: f.label; color: Theme.sub; font.pixelSize: Theme.fs12; visible: f.label !== "" }
     TextField {
         id: input
+        readonly property bool o2gControl: true
         width: f.width
         height: Theme.control
         leftPadding: Theme.s12; rightPadding: Theme.s12
@@ -32,6 +33,7 @@ Column {
         onTextEdited: f.edited()
         onTextChanged: if (!activeFocus) cursorPosition = 0     // long paths show their start
         onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
+        FocusRing { target: input; showRing: false }      // scrolls the page to the field; the border shows focus
         background: Rectangle {
             radius: Theme.radiusSmall
             color: Theme.bg

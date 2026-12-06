@@ -32,6 +32,17 @@ Item {
     property bool dryOpen: false
     property string dryTab: "command"
     readonly property var dr: dryOpen && has ? app.dryRun(d) : null
+    readonly property bool modal: leaveDlg.open || confirmDel.open || dryOpen
+    onDryOpenChanged: if (dryOpen) dryClose.forceActiveFocus()
+
+    Shortcut {
+        sequence: "Escape"; enabled: ed.modal
+        onActivated: { if (leaveDlg.open) ed.finishLeave("keep"); else if (confirmDel.open) confirmDel.open = false; else ed.dryOpen = false }
+    }
+    Shortcut {
+        sequence: "Ctrl+S"; enabled: ed.visible && ed.has && !ed.modal && (ed.dirty || ed.isNew)
+        onActivated: { ed.tried = true; const r = ed.save(); ed.launchErrors = r.errors }
+    }
 
     // Inline problem for one field: saved profiles show all, a new one only after the field was used.
     function err(k) {
@@ -118,6 +129,7 @@ Item {
     Flickable {
         id: flick
         visible: ed.has
+        enabled: !ed.modal                     // keeps Tab inside an open dialog
         width: parent.width
         height: parent.height - footer.height
         contentHeight: body.height + 2 * Theme.s24
@@ -399,6 +411,7 @@ Item {
     Rectangle {
         id: footer
         visible: ed.has
+        enabled: !ed.modal
         anchors.bottom: parent.bottom
         width: parent.width
         height: 64 + (msg.visible ? msg.height + Theme.s8 : 0)
@@ -457,6 +470,7 @@ Item {
     Rectangle {
         id: confirmDel
         property bool open: false
+        onOpenChanged: if (open) delCancel.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
         opacity: open ? 1 : 0
@@ -478,7 +492,7 @@ Item {
                 Row {
                     anchors.right: parent.right
                     spacing: Theme.s8
-                    Btn { text: "Cancel"; kind: "quiet"; onClicked: confirmDel.open = false }
+                    Btn { id: delCancel; text: "Cancel"; kind: "quiet"; onClicked: confirmDel.open = false }
                     Btn { text: "Delete"; kind: "danger"; onClicked: { confirmDel.open = false; if (app.deleteProfile(ed.d.id)) ed.deleted() } }
                 }
             }
@@ -489,6 +503,7 @@ Item {
     Rectangle {
         id: leaveDlg
         property bool open: false
+        onOpenChanged: if (open) leaveKeep.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
         opacity: open ? 1 : 0
@@ -515,7 +530,7 @@ Item {
                 Row {
                     anchors.right: parent.right
                     spacing: Theme.s8
-                    Btn { text: "Keep editing"; kind: "quiet"; onClicked: ed.finishLeave("keep") }
+                    Btn { id: leaveKeep; text: "Keep editing"; kind: "quiet"; onClicked: ed.finishLeave("keep") }
                     Btn { text: "Discard"; kind: "danger"; onClicked: ed.finishLeave("discard") }
                     Btn { text: "Save"; kind: "primary"; enabled: ed.errors.length === 0; onClicked: ed.finishLeave("save") }
                 }
@@ -628,7 +643,7 @@ Item {
                     anchors.right: parent.right
                     spacing: Theme.s8
                     Btn { text: "Copy all"; onClicked: app.copyText(dryCard.r.text) }
-                    Btn { text: "Close"; kind: "primary"; onClicked: ed.dryOpen = false }
+                    Btn { id: dryClose; text: "Close"; kind: "primary"; onClicked: ed.dryOpen = false }
                 }
             }
         }

@@ -58,6 +58,15 @@ the run folder are shown relative to it (`<run folder>/frames.csv`), every other
 a short hash (`DemoGame.exe #1a2b3c4d`), and the user and host names are replaced. GPU guard files are
 listed, not copied; the log is not copied.
 
+Keyboard: every control is reachable with Tab, in reading order: the rail, then the page (list, then
+editor). Buttons press with Enter or Space, switches flip with Space, segmented choices move with the
+arrow keys (Home and End jump to the ends), steppers change with the arrow keys or + and -. List rows
+(games, runs) and rail items select with Enter. A blue outline marks keyboard focus only (mouse clicks
+do not take focus), and a focused control scrolls into view. Ctrl+1 to Ctrl+5 switch pages; Ctrl+S saves
+the profile being edited. An open dialog (dry run, unsaved changes, delete) takes focus on its safe
+button, keeps Tab inside itself and closes with Escape. A test walks the focus chain of every page
+offscreen and fails if a visible control cannot be reached.
+
 ## 3. Profiles
 
 One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (default

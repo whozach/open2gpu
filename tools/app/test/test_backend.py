@@ -195,6 +195,154 @@ class TestQmlLoads(Base):
             live.Nvml = old
 
 
+@needs_qt
+class TestKeyboard(Base):
+    """Every visible control on every page is reachable with Tab, offscreen, with fake GPU data."""
+
+    def setUp(self):
+        super().setUp()
+        self.qapp = qt_app()
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from o2gapp import launcher, live, paths, profiles
+        from fakegpu import FakeNvml
+        self._nvml, live.Nvml = live.Nvml, FakeNvml
+        FakeNvml.mode = "ok"
+        s = self.fake_build()
+        profiles.save_settings(s)
+        for p in (profiles.Profile(name="Wine game", kind="wine", exe=str(self.root / "g.exe")),
+                  profiles.Profile(name="Linux game", kind="native", command="true", enabled=False),
+                  profiles.Profile(name="Smoke", kind="test", hidden=True)):
+            self.assertEqual(profiles.save_profile(p), [])
+        d = paths.runs_dir() / "20260101-000000-x"
+        d.mkdir(parents=True)
+        launcher.write_record({"id": d.name, "dir": str(d), "profile_name": "X", "kind": "native",
+                               "enabled": False, "state": "ended", "exit_code": 0, "started": 1.0, "ended": 2.0})
+        from o2gapp.backend import Backend
+        self.b = Backend(reduced_motion=True)
+        self.eng = QQmlApplicationEngine()
+        ctx = self.eng.rootContext()
+        ctx.setContextProperty("app", self.b)
+        ctx.setContextProperty("startPage", "games")
+        ctx.setContextProperty("startSelect", "")
+        ctx.setContextProperty("monoFamily", "monospace")
+        ctx.setContextProperty("windowState", {"w": 1280, "h": 800, "maximized": False})
+        self.warns = []
+        self.eng.warnings.connect(lambda ws: self.warns.extend(w.toString() for w in ws))
+        self.eng.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
+        import shiboken6
+        from PySide6.QtQuick import QQuickWindow
+        root = self.eng.rootObjects()[0]
+        self.win = shiboken6.wrapInstance(shiboken6.getCppPointer(root)[0], QQuickWindow)
+        self.win.requestActivate()
+        self.pump(300)
+
+    def tearDown(self):
+        for o in self.eng.rootObjects():
+            o.deleteLater()
+        self.pump(50)
+        self.b.shutdown()
+        from o2gapp import live
+        live.Nvml = self._nvml
+        super().tearDown()
+
+    def pump(self, ms):
+        end = time.monotonic() + ms / 1000
+        while time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+
+    def js(self, obj, expr):
+        from PySide6.QtQml import QQmlExpression
+        e = QQmlExpression(self.eng.contextForObject(obj), obj, expr)
+        v = e.evaluate()
+        self.assertFalse(e.hasError(), e.error().toString())
+        return v[0] if isinstance(v, tuple) else v
+
+    def controls(self):
+        out = []
+
+        def walk(it):
+            for c in it.childItems():
+                if not c.isVisible():
+                    continue
+                if c.property("o2gControl") is True and c.isEnabled():
+                    out.append(c)
+                walk(c)
+        walk(self.win.contentItem())
+        return out
+
+    def chain(self, start):
+        seen, it = [], start
+        for _ in range(3000):
+            seen.append(it)
+            it = it.nextItemInFocusChain(True)
+            if it is None or it == start:
+                break
+        return seen
+
+    def check_page(self, i, name):
+        self.js(self.win, f"go({i})")
+        self.pump(500)
+        ctrls = self.controls()
+        self.assertGreaterEqual(len(ctrls), 5, name)        # the rail at least (Live has no buttons before a run)
+        chain = self.chain(ctrls[0])
+        missing = [c for c in ctrls if c not in chain]
+        self.assertEqual(missing, [], f"{name}: not reachable with Tab: " +
+                         ", ".join(f"{c.metaObject().className()} {c.property('text') or ''}" for c in missing))
+        return ctrls, chain
+
+    def test_every_page_every_control(self):
+        for i, name in enumerate(("games", "live", "runs", "settings", "health")):
+            ctrls, chain = self.check_page(i, name)
+            rail = [c for c in ctrls if c.property("modelData") and "label" in (c.property("modelData") or {})]
+            self.assertEqual(len(rail), 5, name)
+            # Tab order: the rail first, then the page
+            first = [c for c in chain if c in ctrls][:5]
+            self.assertEqual(first, rail, name)
+        self.assertEqual(self.warns, [])
+
+    def test_dialogs_take_focus_and_keep_tab_inside_the_editor(self):
+        ed = self.win.findChild(QObject_(), "editor")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        self.js(ed, "dryOpen = true")
+        self.pump(300)
+        inside = [c for c in self.controls() if ed.isAncestorOf(c)]
+        texts = sorted(str(c.property("text")) for c in inside)
+        self.assertIn("Close", texts)
+        self.assertIn("Copy all", texts)
+        self.assertNotIn("Save", texts)              # the form behind the dialog is out of the Tab chain
+        self.assertEqual(len(inside), 3, texts)      # Close, Copy all and the tab switch
+        close = [c for c in inside if c.property("text") == "Close"][0]
+        if self.win.isActive():                      # focus only exists in an active window
+            self.assertTrue(close.hasActiveFocus())
+        self.js(ed, "dryOpen = false")
+        self.pump(300)
+        self.assertIn("Dry run", [c.property("text") for c in self.controls() if ed.isAncestorOf(c)])
+
+    def test_keys_change_values(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        segs = [c for c in self.controls() if c.metaObject().className().startswith("Seg")]
+        self.assertTrue(segs)
+        seg = segs[0]                                # the launch kind: Windows | Linux | Smoke test
+        before = seg.property("value")
+        for t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            self.qapp.sendEvent(seg, QKeyEvent(t, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+        self.pump(50)
+        self.assertNotEqual(seg.property("value"), before)
+        ed = self.win.findChild(QObject_(), "editor")
+        self.assertTrue(self.js(ed, "dirty"))
+
+
+def QObject_():
+    from PySide6.QtCore import QObject
+    return QObject
+
+
 class TestMain(Base):
     def test_list_env_and_unknown(self):
         from o2gapp import main, profiles

@@ -54,6 +54,10 @@ Item {
                         order: index; replay: rp.replay
                         width: col.width; height: 60
                         readonly property bool on: rp.sel === modelData.id
+                        readonly property bool o2gControl: true
+                        activeFocusOnTab: true
+                        Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { rp.sel = row.modelData.id; e.accepted = true } }
+                        FocusRing { target: row; inset: 6 }
                         Rectangle {
                             x: Theme.s8; width: parent.width - 2 * Theme.s8; height: parent.height - Theme.s4
                             radius: Theme.radiusSmall

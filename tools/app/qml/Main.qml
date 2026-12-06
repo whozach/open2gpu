@@ -30,6 +30,13 @@ Window {
     }
     function goKey(k) { const i = pages.findIndex(p => p.key === k); if (i >= 0) go(i) }
 
+    // Ctrl+1 … Ctrl+5: pages, in rail order
+    Shortcut { sequence: "Ctrl+1"; onActivated: win.go(0) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: win.go(1) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: win.go(2) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: win.go(3) }
+    Shortcut { sequence: "Ctrl+5"; onActivated: win.go(4) }
+
     Connections {
         target: app
         function onPageRequested(k) { win.goKey(k) }
@@ -80,8 +87,13 @@ Window {
             Repeater {
                 model: win.pages
                 delegate: Item {
+                    id: navItem
                     required property var modelData
                     required property int index
+                    readonly property bool o2gControl: true
+                    activeFocusOnTab: true
+                    Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { win.go(navItem.index); e.accepted = true } }
+                    FocusRing { target: navItem; inset: 0 }
                     y: index * 40
                     width: nav.width; height: 36
                     Rectangle {
