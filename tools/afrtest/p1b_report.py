@@ -5,6 +5,7 @@
   p1b_report.py lowcost OUTDIR   where time goes per frame at low cost (run_p1b_lowcost.sh)
   p1b_report.py latency OUTDIR   submit -> shown latency table (run_p1b_latency.sh)
   p1b_report.py repeat  OUTDIR   mean and spread over repeats (run_p1b_repeat.sh)
+  p1b_report.py accept  OUTDIR   snapped auto split vs 2:3, pass/fail (run_p1b_snap_accept.sh; exit 0/1/2)
 
 Reads the bench runner folders (<label>/summary.json, <label>/app/...).
 SPDX-License-Identifier: MIT
@@ -79,6 +80,35 @@ def fmt(x, nd=1):
     return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
 
 
+def burn_windows(run, outdir):
+    """Windows of a burn run: [(name, seconds, interval stats, GPU0 shares, GPU0 costs ms)], None if no burner output."""
+    burner = os.path.join(outdir, label(run) + "-burner", "frames.csv")  # written by afrtest directly
+    try:
+        with open(burner) as f:
+            bt = [int(r["present_ns"]) for r in csv.DictReader(f)]
+        b0, b1 = bt[0], bt[-1]
+    except (OSError, IndexError, KeyError):
+        return None
+    d = detail(run)
+    warm = int(load(os.path.join(run, "app", "summary.json"))["config"].get("warmup", 30))
+    d = [r for r in d if int(r["frame"]) >= warm]
+    t0 = int(d[0]["present_ns"])
+    t1 = int(d[-1]["present_ns"])
+    windows = [("before", t0 + 1_000_000_000, b0), ("burn first 1 s", b0, b0 + 1_000_000_000),
+               ("burn rest", b0 + 1_000_000_000, b1), ("after first 1 s", b1, b1 + 1_000_000_000),
+               ("after rest", b1 + 1_000_000_000, t1)]
+    out = []
+    for name, a, b in windows:
+        w = [r for r in d if a <= int(r["present_ns"]) < b]
+        st = interval_stats([int(r["present_ns"]) for r in w])
+        if not st:
+            continue
+        sh = [float(r["share0"]) for r in w]
+        c0 = [int(r["cost_ns"]) / 1e6 for r in w if r["gpu"] == "0" and int(r["cost_ns"]) > 0]
+        out.append((name, (b - a) / 1e9, st, sh, c0))
+    return out
+
+
 # ----------------------------------------------------------------- split
 def report_split(outdir):
     rows = []
@@ -106,30 +136,12 @@ def report_split(outdir):
     print("|---|---|---|---|---|---|---|---|---|")
     for run in burns:
         lb = label(run)
-        burner = os.path.join(outdir, lb + "-burner", "frames.csv")  # written by afrtest directly
-        try:
-            with open(burner) as f:
-                bt = [int(r["present_ns"]) for r in csv.DictReader(f)]
-            b0, b1 = bt[0], bt[-1]
-        except (OSError, IndexError, KeyError):
+        ws = burn_windows(run, outdir)
+        if ws is None:
             print(f"| {lb} | burner output missing | | | | | | | |")
             continue
-        d = detail(run)
-        warm = int(load(os.path.join(run, "app", "summary.json"))["config"].get("warmup", 30))
-        d = [r for r in d if int(r["frame"]) >= warm]
-        t0 = int(d[0]["present_ns"])
-        t1 = int(d[-1]["present_ns"])
-        windows = [("before", t0 + 1_000_000_000, b0), ("burn first 1 s", b0, b0 + 1_000_000_000),
-                   ("burn rest", b0 + 1_000_000_000, b1), ("after first 1 s", b1, b1 + 1_000_000_000),
-                   ("after rest", b1 + 1_000_000_000, t1)]
-        for name, a, b in windows:
-            w = [r for r in d if a <= int(r["present_ns"]) < b]
-            st = interval_stats([int(r["present_ns"]) for r in w])
-            if not st:
-                continue
-            sh = [float(r["share0"]) for r in w]
-            c0 = [int(r["cost_ns"]) / 1e6 for r in w if r["gpu"] == "0" and int(r["cost_ns"]) > 0]
-            print(f"| {lb} | {name} | {(b - a) / 1e9:.1f} | {fmt(st['fps'])} | {fmt(st['low1'])} | {fmt(st['cv'], 3)} | "
+        for name, secs, st, sh, c0 in ws:
+            print(f"| {lb} | {name} | {secs:.1f} | {fmt(st['fps'])} | {fmt(st['low1'])} | {fmt(st['cv'], 3)} | "
                   f"{st['runts']} | {sum(sh) / len(sh):.3f} / {sh[-1]:.3f} | {fmt(pct(c0, 50), 2)} |")
 
 
@@ -218,10 +230,85 @@ def report_repeat(outdir):
                       f"({min(A) / max(Bv):.2f}-{max(A) / min(Bv):.2f}x)")
 
 
+# ----------------------------------------------------------------- accept
+def report_accept(outdir):
+    """Acceptance of the snapped automatic split against fixed 2:3 (run_p1b_snap_accept.sh).
+
+    Criteria (all must hold; values are means over the repeats):
+      C1 no load, each cost: 1% low of auto >= 1% low of 2:3
+      C2 GPU0 burn, window after its first second: 1% low of auto >= 1.10 x that of 2:3,
+         and every auto run above the best 2:3 run ("clearly better"; earlier level 94 vs 76)
+      C3 no load, each cost: avg fps of auto >= avg fps of 2:3
+      C4 runts: 0 in every auto run (no-load and burn)
+    Returns 0 = all pass, 1 = a criterion failed, 2 = runs missing."""
+    def groups(sub):
+        g = {}
+        for run in runs_in(os.path.join(outdir, sub)):
+            m = re.match(r"(.+)-r(\d+)$", label(run))
+            if m and not label(run).endswith("-burner"):
+                g.setdefault(m.group(1), []).append(run)
+        return g
+
+    rep, burn = groups("repeat"), groups("burn")
+    results, missing = [], []
+    mean = statistics.mean
+    for cost in ("6ms", "12ms", "24ms"):
+        a, f = rep.get(cost + "-afr-auto", []), rep.get(cost + "-afr-2-3", [])
+        if len(a) < 3 or len(f) < 3:
+            missing.append(f"{cost}: auto {len(a)} / 2:3 {len(f)} runs (need 3 each)")
+            continue
+        sa = [load(os.path.join(r, "summary.json")) for r in a]
+        sf = [load(os.path.join(r, "summary.json")) for r in f]
+        la, lf = [s["fps_1pct_low"] for s in sa], [s["fps_1pct_low"] for s in sf]
+        fa, ff = [s["avg_fps"] for s in sa], [s["avg_fps"] for s in sf]
+        results.append(("C1", f"{cost} 1% low", mean(la) >= mean(lf), f"auto {mean(la):.1f} (min {min(la):.1f}) vs 2:3 {mean(lf):.1f} (min {min(lf):.1f})"))
+        results.append(("C3", f"{cost} avg fps", mean(fa) >= mean(ff), f"auto {mean(fa):.1f} vs 2:3 {mean(ff):.1f} ({100 * (mean(fa) / mean(ff) - 1):+.1f}%)"))
+        ra = sum(s["runts"] for s in sa)
+        results.append(("C4", f"{cost} runts", ra == 0, f"auto {ra} (2:3 {sum(s['runts'] for s in sf)})"))
+
+    def burn_rest(runs):
+        vals, runts = [], 0
+        for r in runs:
+            ws = burn_windows(r, os.path.join(outdir, "burn"))
+            w = [x for x in (ws or []) if x[0] == "burn rest"]
+            if not w:
+                return None, None
+            vals.append(w[0][2]["low1"])
+            runts += load(os.path.join(r, "summary.json"))["runts"]
+        return vals, runts
+    a, f = burn.get("burn-12ms-afr-auto", []), burn.get("burn-12ms-afr-2-3", [])
+    if len(a) < 3 or len(f) < 3:
+        missing.append(f"burn: auto {len(a)} / 2:3 {len(f)} runs (need 3 each)")
+    else:
+        va, rua = burn_rest(a)
+        vf, ruf = burn_rest(f)
+        if va is None or vf is None:
+            missing.append("burn: burner output missing")
+        else:
+            ok = mean(va) >= 1.10 * mean(vf) and min(va) > max(vf)
+            results.append(("C2", "burn 1% low", ok, f"auto {mean(va):.1f} ({min(va):.1f}-{max(va):.1f}) vs 2:3 {mean(vf):.1f} ({min(vf):.1f}-{max(vf):.1f})"))
+            results.append(("C4", "burn runts", rua == 0, f"auto {rua} (2:3 {ruf}, whole runs)"))
+
+    print("## Snapped automatic split vs fixed 2:3: acceptance")
+    print("| criterion | check | result | values (mean over 3 runs) |")
+    print("|---|---|---|---|")
+    for c, what, ok, vals in results:
+        print(f"| {c} | {what} | {'PASS' if ok else 'FAIL'} | {vals} |")
+    for m in missing:
+        print(f"| - | missing | MISSING | {m} |")
+    verdict = 2 if missing else (0 if all(ok for _, _, ok, _ in results) else 1)
+    print("\nVerdict: " + {0: "PASS - all criteria hold",
+                           1: "FAIL - keep fixed 2:3 as the default",
+                           2: "INCOMPLETE - runs missing, no verdict"}[verdict])
+    return verdict
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat", "accept"):
         print(__doc__)
-        return 2
+        return 64
+    if sys.argv[1] == "accept":
+        return report_accept(sys.argv[2])
     {"split": report_split, "lowcost": report_lowcost, "latency": report_latency,
      "repeat": report_repeat}[sys.argv[1]](sys.argv[2])
     return 0
