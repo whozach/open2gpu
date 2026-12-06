@@ -343,6 +343,77 @@ def QObject_():
     return QObject
 
 
+@needs_qt
+class TestOverlayRender(Base):
+    """The overlay panel drawn offscreen (software Qt) from fake frames: CPU only, no game, no hook."""
+
+    def render(self, snap):
+        qapp = qt_app()
+        import shiboken6
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from PySide6.QtQuick import QQuickWindow
+        from o2gapp import paths
+        host = self.root / "host.qml"
+        host.write_text('import QtQuick\nimport QtQuick.Window\nimport "%s"\n'
+                        'Window { width: 400; height: 250; visible: true; color: Theme.bg\n'
+                        '  OverlayPanel { objectName: "panel"; x: 10; y: 10; width: 380; snap: overlaySnap } }\n'
+                        % (paths.app_root() / "qml").as_uri())
+        eng = QQmlApplicationEngine()
+        warns = []
+        eng.warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
+        eng.rootContext().setContextProperty("overlaySnap", snap)
+        eng.rootContext().setContextProperty("monoFamily", "monospace")
+        eng.load(QUrl.fromLocalFile(str(host)))
+        self.assertTrue(eng.rootObjects(), warns)
+        win = shiboken6.wrapInstance(shiboken6.getCppPointer(eng.rootObjects()[0])[0], QQuickWindow)
+        end = time.monotonic() + 0.4
+        while time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+        img = win.grabWindow()
+        out = os.environ.get("OVERLAY_SNAP_OUT")
+        if out:
+            img.save(out)
+        bars = win.findChild(QObject_(), "overlayBars")
+        tl = bars.mapToScene(bars.boundingRect().topLeft())
+        box = (int(tl.x()), int(tl.y()), int(bars.width()), int(bars.height()))
+        eng.rootObjects()[0].deleteLater()
+        qapp.processEvents()
+        self.assertEqual(warns, [])
+        return img, box
+
+    def colour_counts(self, img, box):
+        from PySide6.QtGui import QColor
+        want = {0: QColor("#5b8def").rgb(), 1: QColor("#4fb3a9").rgb()}   # Theme.gpu0, Theme.gpu1
+        n = {0: 0, 1: 0}
+        x0, y0, w, h = box
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                p = img.pixel(x, y)
+                for g, c in want.items():
+                    if p == c:
+                        n[g] += 1
+        return n
+
+    def test_afr_bars_follow_the_split(self):
+        from o2gapp import overlay
+        m = overlay.OverlayModel(split="2:3", pacer="tick")
+        for f in overlay.fake_frames(600, fps=60, split=(2, 3), spike_every=60, spike_ms=8):
+            m.add(f)
+        img, box = self.render(m.snapshot())
+        if os.environ.get("OVERLAY_SNAP_OUT"):
+            img.save(os.environ["OVERLAY_SNAP_OUT"].replace(".png", "-afr.png"))
+        n = self.colour_counts(img, box)
+        self.assertGreater(n[0], 100)
+        self.assertAlmostEqual(n[1] / (n[0] + n[1]), 0.6, delta=0.08)
+
+    def test_waiting_state_draws_no_bars(self):
+        from o2gapp import overlay
+        img, box = self.render(overlay.OverlayModel().snapshot())
+        self.assertEqual(self.colour_counts(img, box), {0: 0, 1: 0})
+
+
 class TestMain(Base):
     def test_list_env_and_unknown(self):
         from o2gapp import main, profiles

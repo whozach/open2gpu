@@ -1034,5 +1034,74 @@ class TestReport(Base):
             report.build(self.root)
 
 
+class TestOverlayModel(unittest.TestCase):
+    """Overlay data model from synthetic frames (CPU only; no game, no hook, no GPU)."""
+
+    def model(self, frames, **kw):
+        from o2gapp import overlay
+        m = overlay.OverlayModel(**kw)
+        for f in frames:
+            m.add(f)
+        return m
+
+    def test_parser_reads_fork_columns_and_skips_junk(self):
+        from o2gapp import overlay
+        p = overlay.FeedParser()
+        lines = ["frame,present_ns,gpu,present_call_ns,gpu_done_ns,extra",
+                 "0,1000,0,900,950,x", "", "garbage", "1,2000,1,1900,1950,y", "2,3000"]
+        recs = [r for r in (p.line(x) for x in lines) if r]
+        self.assertEqual([(r.frame, r.gpu) for r in recs], [(0, 0), (1, 1), (2, -1)])
+        self.assertEqual(recs[0].present_call_ns, 900)
+        self.assertIsNone(recs[0].copy_ns)
+        with self.assertRaises(ValueError):
+            overlay.FeedParser().line("a,b,c")
+        q = overlay.FeedParser()
+        q.line("frame,present_ns,gpu,wait_copy_ns")
+        self.assertEqual(q.line("5,100,1,2500000").copy_ns, 2_500_000)
+
+    def test_afr_stats_share_and_graph(self):
+        from o2gapp import overlay
+        m = self.model(overlay.fake_frames(600, fps=60, split=(2, 3)), split="2:3", pacer="tick")
+        s = m.snapshot()
+        self.assertEqual(s["mode"], "afr")
+        self.assertAlmostEqual(s["fps"], 60, delta=0.5)
+        self.assertAlmostEqual(s["frame_ms"], 16.67, delta=0.05)
+        for got, want in zip([x["pct"] for x in s["share"]], [40.0, 60.0]):
+            self.assertAlmostEqual(got, want, delta=0.5)        # the 5 s window need not hold whole 2:3 rounds
+        self.assertEqual(len(s["graph"]), overlay.GRAPH_POINTS)
+        self.assertEqual({p["gpu"] for p in s["graph"]}, {0, 1})
+        self.assertIsNone(s["copy_ms"])                    # the feed has no copy column: not measured
+        self.assertEqual(s["gpus"], [])
+        self.assertFalse(s["stale"])
+        self.assertEqual(s["frames_total"], 600)
+
+    def test_window_spikes_copy_and_stale(self):
+        from o2gapp import overlay
+        fr = overlay.fake_frames(1200, fps=60, spike_every=50, spike_ms=20, copy_ms=1.5)
+        m = self.model(fr)
+        s = m.snapshot()
+        span = (m.frames[-1].present_ns - m.frames[0].present_ns) / 1e9
+        self.assertLessEqual(span, overlay.WINDOW_S)
+        self.assertAlmostEqual(s["worst_ms"], 36.67, delta=0.05)
+        self.assertLess(s["low1_fps"], 59)
+        self.assertEqual(s["copy_ms"], {"avg": 1.5, "max": 1.5})
+        self.assertTrue(m.snapshot(now_ns=fr[-1].present_ns + 2_000_000_000)["stale"])
+        self.assertFalse(m.add(fr[10]))                    # out-of-order record ignored
+
+    def test_modes_and_empty(self):
+        from o2gapp import overlay
+        one = self.model(overlay.fake_frames(100, split=(1, 0)))
+        self.assertEqual(one.snapshot()["mode"], "single")
+        self.assertEqual(one.snapshot()["share"], [{"gpu": 0, "pct": 100.0}, {"gpu": 1, "pct": 0.0}])
+        self.assertEqual(self.model([], enabled=False).snapshot()["mode"], "off")
+        e = overlay.OverlayModel().snapshot()
+        self.assertEqual(e["mode"], "waiting")
+        self.assertIsNone(e["fps"])
+        self.assertTrue(e["stale"])
+        m = overlay.OverlayModel()
+        m.set_gpus([{"index": 0, "util_pct": 41, "vram_used_mib": 900, "vram_total_mib": 16303}])
+        self.assertEqual(m.snapshot()["gpus"][0]["util_pct"], 41)
+
+
 if __name__ == "__main__":
     unittest.main()

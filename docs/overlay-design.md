@@ -49,6 +49,32 @@ everything including AFR pacing. It is not visible inside a fullscreen game on a
 3. **Later, only if players need AFR data in-game on one screen:** draw a minimal text line from inside our
    DXVK fork at present (we own that code), still not a separate layer. **Do not build B.**
 
+## Data model (first code step for option C)
+
+Code: `tools/app/o2gapp/overlay.py` (model) and `tools/app/qml/OverlayPanel.qml` (panel). Nothing is drawn in
+the game, no layer is loaded and no game process is touched: the model reads frame records and the panel is
+an ordinary app item. It is not shown in the app yet.
+
+- **Input record** (`FrameRecord`): `frame`, `present_ns`, `gpu`, and optional `present_call_ns`, `gpu_done_ns`
+  and a copy time (`copy_ns`, or `wait_copy_ns` as the AFR test programs write it). These are the frame CSV
+  columns the render build writes today (`frame,present_ns,gpu,present_call_ns,gpu_done_ns`), so the same
+  reader serves the CSV, the bench runner and a future live feed. `FeedParser` reads CSV lines; unknown columns
+  are ignored, broken lines skipped.
+- **Model** (`OverlayModel`): keeps the last 5 s of frames and gives a snapshot: mode (`off`, `waiting`,
+  `single`, `afr`: AFR when frames from two GPUs are seen), split and pacer as configured, FPS, average frame
+  time, 1 % low (from the 99th-percentile frame time), worst frame time, the last 240 frame intervals with the
+  GPU of each frame, each GPU's share, copy time (average and maximum), GPU load and VRAM from the app's
+  sampler, and `stale` when no frame arrived for 1 s. A value the feed does not carry is `None` and the panel
+  says "not measured"; nothing is estimated.
+- **Panel** (`OverlayPanel.qml`): header with the mode, FPS and frame figures, a bar per frame interval coloured
+  by the GPU that rendered it, a share bar, and a line with copy time and GPU load.
+- **Tests**: model tests on synthetic frames (`overlay.fake_frames`: 2:3 split, slow frames, copy time, one GPU,
+  stale feed, out-of-order records) and an offscreen render test (software Qt) that checks the bar colours follow
+  the split and that a waiting panel draws no bars. CPU only.
+
+Still to decide with the render-core owners: the live transport (shared-memory ring or Unix socket) and whether
+the build adds a copy-time column.
+
 ## Open points
 - Checked: MangoHud's `gpu_list` index matches NVML's order on this PC (0 = the desktop GPU, 1 = the
   second card). Without `gpu_list`, MangoHud showed the second card even when the app ran on the first,
