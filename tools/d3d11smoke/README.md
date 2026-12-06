@@ -54,6 +54,12 @@ WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin \
 ```
 Exit code 0 = PASS, 3 = wrong pixels, 1 = setup error.
 
+One command per check (runs the above and compares every frame's hash with `check-hashes.py`):
+```sh
+WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-check \
+./afr-check.sh afr 300 64 1280x720 [-- O2G_SPLIT=2:3]     # or: broadcast | off
+```
+
 ## Results on the team PC (2026-12-05, DXVK v3.2 built from source)
 
 | Path | GPU | Size, loops | GPU ms/frame (avg / max) | Wall fps | Pixels | Hash |

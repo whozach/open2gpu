@@ -2,7 +2,7 @@
 
 Base: DXVK v3.2 (fork branch `o2g/main`, local). Code references: `docs/dxvk-map.md` (section numbers below point there).
 Link facts used here: the link builder's P0 results (`docs/P0-RESULTS.md` on branch `p0`): one host buffer imported into both GPUs works both ways and is coherent; GPU1 copy-out of a 1440p RGBA8 frame takes 2.06 ms (7.15 GB/s, Gen4 x4), GPU0 copy-in 0.5 ms; cross-GPU sync costs 0.02–0.06 ms (CPU timeline wait or sync_fd); same buffer address on both GPUs works with capture/replay; opaque-fd VRAM import silently returns wrong data (never use).
-Status (P2 round 1): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. See section 7. Steps C–F not started.
+Status (P2 round 2): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. Step D (AFR routing) done in the tee (W9). See section 7. Steps C, E, F: see section 7.
 
 ## 1. The idea in one paragraph
 
@@ -103,7 +103,20 @@ For the core builder (core/afr):
 For the team:
 8. First P2 target: our own `tools/d3d11smoke` extended with a swap chain inside headless gamescope (fully under our control, exact hashes), then Unigine Heaven D3D11 (Windows build; see `docs/dxvk-test-titles.md`).
 
-## 7. As built: step A and the broadcast gate (P2 round 1, W6–W8)
+## 7. As built: step A, the broadcast gate (P2 round 1, W6–W8) and AFR routing (round 2, W9)
+
+**Repeat the checks** (fork at `$HOME/Projects/dxvk-o2g`, branch `o2g/afr`; `<proton>` = the Proton Experimental folder, `<prefix>` = a private Wine prefix made once with `wineboot -i` as in `docs/dxvk-build.md` section 6):
+```sh
+cd "$HOME/Projects/dxvk-o2g" && git switch o2g/afr
+PATH="$HOME/Projects/toolchains/llvm-mingw-20261202/bin:$PATH" nice -n 19 ninja -C build.win64 -j 12 install
+cd <this repo>/tools/d3d11smoke            # needs bin/d3d11smoke.exe: ./build.sh win64
+export WINE="<proton>/files/bin/wine" WINEPREFIX=<prefix> \
+       DXVK_DLLS="$HOME/Projects/dxvk-o2g/out/win64/bin" OUT_DIR=/tmp/o2g-check
+./afr-check.sh broadcast 300 64 1280x720   # W7: GPU0 = GPU1 = expected, 300/300
+./afr-check.sh afr 300 64 1280x720         # W9: owner's image = expected, 150 frames per GPU
+./afr-check.sh afr 300 64 1280x720 -- O2G_SPLIT=2:3
+```
+Each run prints the smoke result (`PASS`, exit 0), the fork's `O2G:` log lines and `check-hashes: PASS column=... frames=300 ... mismatches=0`. Files land in `$OUT_DIR/<mode>/` (`verify.csv`, `expected.csv`, `frames.csv`, DXVK logs). gamescope may print a segfault while shutting down; the `d3d11smoke exit=0` line is the result.
 
 Fork branch `o2g/afr` (local). All changes are behind `O2G_AFR`; unset means upstream behaviour.
 
@@ -112,8 +125,9 @@ Fork branch `o2g/afr` (local). All changes are behind `O2G_AFR`; unset means ups
 | unset / `0` | Upstream DXVK |
 | `1` / `device` | Step A: a second `DxvkDevice` is created on the other GPU next to the first and kept idle |
 | `broadcast` | Broadcast gate: a complete second D3D11 device on GPU1 repeats every call; GPU0 presents |
+| `afr` | Step D: like broadcast, but action calls run only on the GPU that owns the frame (below) |
 
-Other variables: `O2G_GPU1` (PCI address of the second GPU; default = first other GPU of the same vendor in PCI order; never picked by name, both cards have the same name), `O2G_VERIFY_CSV` (broadcast: hash both back buffers at every present), `O2G_FRAMES_CSV` (one row per present in `specs/METRICS.md` format), `O2G_CLOCK_OFFSET_NS` (Windows build under Wine only, see below).
+Other variables: `O2G_GPU1` (PCI address of the second GPU; default = first other GPU of the same vendor in PCI order; never picked by name, both cards have the same name), `O2G_VERIFY_CSV` (hash both back buffers at every present: `frame,owner,hash_gpu0,hash_gpu1,hash_owner,match`), `O2G_FRAMES_CSV` (one row per present in `specs/METRICS.md` format; `gpu` = the frame's owner), `O2G_SPLIT=a:b` (afr: frames per GPU in each round, default `1:1`, spread like `core::FrameRouter`), `O2G_WARMUP=N` (afr: the first N frames run everything on both GPUs, default 1), `O2G_CLOCK_OFFSET_NS` (Windows build under Wine only, see below).
 
 ### Why the tee instead of mirrors inside DxvkContext
 
@@ -142,3 +156,31 @@ What this gives up: the CPU cost of every call is paid twice on the app thread (
 Clock note: Wine's `QueryPerformanceCounter` is Linux `CLOCK_MONOTONIC_RAW` (10 MHz), and a PE DLL cannot read `CLOCK_MONOTONIC`. `run-wine.sh` passes `O2G_CLOCK_OFFSET_NS = MONOTONIC - MONOTONIC_RAW` (about 375 ms on this PC) and the fork adds it. The native build reads `CLOCK_MONOTONIC` directly.
 
 Not checked yet: a real game; MSAA, UAVs, compute, deferred contexts in the smoke test; vsync/FIFO pacing (headless gamescope presents immediately); `O2G_GPU1` override with another value; GPU0 as the second GPU.
+
+### Step D in the tee: AFR routing (W9)
+
+Owner of frame f = `deviceFor(f)` of a smooth weighted round robin over `O2G_SPLIT` (the same algorithm as `core::FrameRouter`; 1:1 gives 0,1,0,1…). The frame boundary is `Present`: the tee's present hook closes frame f and opens f+1. Frames before `O2G_WARMUP` run every call on both GPUs (loading uploads, `GenerateMips` at load) and are owned by GPU0.
+
+| Call | Runs on |
+|---|---|
+| `Draw*`, `Dispatch*`, `Clear*View`, `ClearView`, `GenerateMips`, `ResolveSubresource`, `CopyStructureCount` | owner only |
+| `CopyResource`, `CopySubresourceRegion(1)` from a GPU-writable source (bind flags RT, DS, UAV or SO) | owner only |
+| the same copies from CPU-filled sources (STAGING, DYNAMIC, IMMUTABLE, DEFAULT without those flags) | both (resource update) |
+| `Begin`/`End` of timestamp, occlusion, statistics, stream-out queries | owner only; `GetData` reads the device that ran `End` |
+| `Begin`/`End` of event and timestamp-disjoint queries | both; `GetData` = done when both are done (disjoint flag ORed) |
+| state, binds, `UpdateSubresource*`, `Map`/`Unmap` (bytes copied at Unmap), `Discard*`, `ClearState`, `Flush` | both |
+| `Map(READ)` of a STAGING resource whose last copy ran only on GPU1 | GPU0's mapping gets GPU1's bytes (tee maps the twin, waits, copies) |
+
+How it is wired: action methods use `O2G_ROUTE(isAction, note, call)` instead of `O2G_FORWARD`: it repeats the call on the shadow context if GPU1 runs it and returns early on the primary if GPU0 does not. GPU0 still presents every frame; until step E, an odd frame on GPU0's screen is the previous even frame (GPU1's image never crosses).
+
+Results (d3d11smoke, swap chain, Proton 11 Wine + fork `0e5de21b`, headless gamescope, 1280x720, 2026-12-05; another team test was using both GPUs at the same time, so the wall rates are not clean and are dominated by the per-frame verify readback):
+
+| Run | Result |
+|---|---|
+| broadcast, 300 frames, 64 loops (regression) | PASS: 300/300 GPU0 = GPU1 = expected; 0 unmirrored |
+| afr 1:1, 300 frames, 64 loops | PASS: 300/300 owner hash = expected; owners 150/150; `frames.csv` `gpu` column 0,1,0,1…; the app's own last-frame readback (`CopyResource` on GPU1 + `Map(READ)`) PASS through 1 staging pull |
+| same run: non-owner image | 299/299 frames: the non-owner's back buffer equals the expected hash of the previous frame, so the non-owner really skipped clear and draw |
+| afr 2:3, 300 frames | PASS 300/300; owners GPU0 121, GPU1 179 (frame 0 is warm-up on GPU0) |
+| afr 1:1, 120 frames, 2048 loops (0.67 ms GPU) | PASS 120/120; 60/60; per-frame timestamps read from the owner (0.672 ms avg, same as one GPU) |
+
+Limits of step D as built: query `Begin` and `End` must fall in the same frame (true for timestamps; an occlusion query spanning a present would read a half query); staging bookkeeping is per resource, not per subresource; `ID3D11Fence`, deferred contexts and the other round-1 unmirrored calls are still not routed.
