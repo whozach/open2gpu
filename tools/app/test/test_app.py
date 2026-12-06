@@ -17,7 +17,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")}
+        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+                                                     "O2G_GPU_GUARD")}
+        os.environ.pop("O2G_GPU_GUARD", None)
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")
         os.environ["XDG_STATE_HOME"] = str(self.root / "s")
         os.environ["XDG_DATA_HOME"] = str(self.root / "d")
@@ -158,16 +160,17 @@ class TestPlan(Base):
         finally:
             os.environ.pop("DISPLAY", None)
         self.assertEqual(pl.errors, [])
-        self.assertEqual(pl.argv[:3], ["timeout", "-k", "5"])
-        self.assertIn("--backend", pl.argv)
-        self.assertEqual(pl.argv[pl.argv.index("--backend") + 1], "headless")
+        self.assertEqual(pl.argv[0], "sh")
+        wrapped = next(l for l in pl.script.splitlines() if l.endswith("game.sh")).split()
+        self.assertEqual(wrapped[:3], ["timeout", "-k", "5"])
+        self.assertEqual(wrapped[wrapped.index("--backend") + 1], "headless")
         self.assertNotIn("DISPLAY", pl.env)
         self.assertNotIn("WAYLAND_DISPLAY", pl.env)
         self.assertIn("dxvk.maxFrameRate = 30", pl.env["DXVK_CONFIG"])
         self.assertTrue(pl.env["O2G_FRAMES_CSV"].endswith("/frames.csv"))
         self.assertIn("d3d11,dxgi=n", pl.env["WINEDLLOVERRIDES"])
-        self.assertIn("./d3d11smoke.exe", pl.script)
-        self.assertIn(launcher.EXIT_TAG, pl.script)
+        self.assertIn("./d3d11smoke.exe", pl.inner)
+        self.assertIn(launcher.EXIT_TAG, pl.inner)
 
     def test_wine_off_uses_builtin_and_no_o2g(self):
         from o2gapp import launcher, profiles
@@ -183,8 +186,8 @@ class TestPlan(Base):
         self.assertEqual(pl.errors, [])
         self.assertFalse(any(k.startswith("O2G_") for k in pl.env))
         self.assertIn("d3d11,dxgi=b", pl.env["WINEDLLOVERRIDES"])
-        self.assertNotIn("system32", pl.script)          # off: our DLLs are not copied
-        self.assertEqual(pl.argv[0], "sh")               # not hidden
+        self.assertNotIn("system32", pl.inner)           # off: our DLLs are not copied
+        self.assertNotIn("gamescope", pl.script)         # not hidden
 
     def test_wine_on_copies_into_own_prefix(self):
         from o2gapp import launcher, paths, profiles
@@ -194,7 +197,7 @@ class TestPlan(Base):
         exe.write_bytes(b"")
         pl = launcher.plan(profiles.Profile(id="g", name="G", exe=str(exe)), s)
         self.assertEqual(pl.prefix, str(paths.prefixes_dir() / "g"))
-        self.assertIn(str(paths.prefixes_dir() / "g") + "/drive_c/windows/system32", pl.script)
+        self.assertIn(str(paths.prefixes_dir() / "g") + "/drive_c/windows/system32", pl.inner)
         self.assertEqual(pl.env["O2G_AFR"], "afr")
 
     def test_refused_plan_has_no_argv(self):
@@ -267,6 +270,89 @@ class TestRunner(Base):
         runs = launcher.list_runs()
         self.assertEqual(runs[0]["state"], "ended")
         self.assertEqual(runs[0]["exit_code"], 0)
+
+
+class TestGuard(Base):
+    """The GPU guard around every run, with fake guard scripts (no GPU, no driver call)."""
+
+    def guard(self, pre=0, post=0, slow_post=0):
+        g = self.root / "guard.sh"
+        g.write_text("#!/bin/sh\n"
+                     f'echo "$1" >> "$2/guard.calls"\n'
+                     f'[ "$1" = pre ] && exit {pre}\n'
+                     f'[ "$1" = post ] && sleep {slow_post} && exit {post}\n'
+                     "exit 64\n")
+        g.chmod(0o755)
+        return str(g)
+
+    def run_native(self, s, cmd="sh -c 'echo hi; exit 4'", stop_after=None):
+        from o2gapp import launcher, profiles
+        p = profiles.Profile(id="n", name="N", kind="native", command=cmd, enabled=False)
+        pl = launcher.plan(p, s)
+        self.assertEqual(pl.errors, [])
+        r = launcher.Runner()
+        rec = r.start(pl, p)
+        if stop_after is not None:
+            time.sleep(stop_after)
+            self.assertTrue(r.stop(rec, grace=0.5))
+        for _ in range(200):
+            if not r.active():
+                break
+            time.sleep(0.05)
+        return launcher.read_record(rec["dir"])
+
+    def test_guard_wraps_the_run(self):
+        from o2gapp import profiles
+        rec = self.run_native(profiles.Settings(gpu_guard=self.guard()))
+        self.assertEqual(rec["exit_code"], 4)
+        self.assertEqual((rec["guard_pre_rc"], rec["guard_rc"]), (0, 0))
+        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text().split(), ["pre", "post"])
+        self.assertTrue((Path(rec["dir"]) / "game.sh").is_file())
+
+    def test_pre_refusal_starts_nothing(self):
+        from o2gapp import launcher, profiles
+        rec = self.run_native(profiles.Settings(gpu_guard=self.guard(pre=1)), cmd="sh -c 'touch ran'")
+        self.assertEqual(rec["state"], "refused")
+        self.assertEqual(rec["exit_code"], launcher.REFUSED_EXIT)
+        self.assertFalse((Path(rec["dir"]) / "ran").exists())
+        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text().split(), ["pre"])
+
+    def test_post_stop_rc_is_recorded(self):
+        from o2gapp import profiles
+        rec = self.run_native(profiles.Settings(gpu_guard=self.guard(post=3)), cmd="true")
+        self.assertEqual(rec["exit_code"], 0)
+        self.assertEqual(rec["guard_rc"], 3)
+        self.assertIn("STOP all GPU work", (Path(rec["dir"]) / "log.txt").read_text())
+
+    def test_user_stop_still_runs_post(self):
+        from o2gapp import profiles
+        rec = self.run_native(profiles.Settings(gpu_guard=self.guard(post=2, slow_post=1)),
+                              cmd="sh -c 'sleep 30'", stop_after=0.4)
+        self.assertEqual(rec["state"], "stopped")
+        self.assertEqual(rec["guard_rc"], 2)       # post ran after the stop, past the 0.5 s grace
+
+    def test_env_guard_none_and_missing(self):
+        from o2gapp import launcher, profiles
+        os.environ["O2G_GPU_GUARD"] = self.guard()
+        self.assertEqual(launcher.guard_for(profiles.Settings()), os.environ["O2G_GPU_GUARD"])
+        self.assertEqual(launcher.guard_for(profiles.Settings(gpu_guard="none")), "")
+        os.environ["O2G_GPU_GUARD"] = "none"
+        self.assertEqual(launcher.guard_for(profiles.Settings()), "")
+        p = profiles.Profile(id="n", name="N", kind="native", command="true", enabled=False)
+        pl = launcher.plan(p, profiles.Settings(gpu_guard=str(self.root / "missing.sh")))
+        self.assertTrue(any("GPU guard" in e for e in pl.errors))
+
+    def test_test_runs_keep_a_gap(self):
+        from o2gapp import launcher, paths, profiles
+        d = paths.runs_dir() / "20260101-000000-prev"
+        d.mkdir(parents=True)
+        launcher.write_record({"id": d.name, "dir": str(d), "pid": 0, "state": "ended",
+                               "started": time.time() - 30, "ended": time.time() - 3, "exit_code": 0})
+        s = self.fake_build()
+        pl = launcher.plan(profiles.Profile(id="smoke", name="Smoke", kind="test"), s)
+        self.assertTrue(any("idle between" in e for e in pl.errors))
+        pl = launcher.plan(profiles.Profile(id="smoke", name="Smoke", kind="test"), s, now=time.time() + 20)
+        self.assertFalse(any("idle between" in e for e in pl.errors))
 
 
 class TestFrames(Base):

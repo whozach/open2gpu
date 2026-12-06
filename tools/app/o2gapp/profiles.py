@@ -47,6 +47,7 @@ class Settings:
     gamescope: str = "gamescope"
     smoke_exe: str = ""      # d3d11smoke.exe for the built-in test
     gpu1_pci: str = ""       # O2G_GPU1, empty = the render build picks
+    gpu_guard: str = ""      # `<guard> pre|post <dir>` around every run; empty = $O2G_GPU_GUARD; "none" = off
 
     def to_dict(self):
         return asdict(self)

@@ -160,7 +160,13 @@ class Backend(QObject):
         if st == "running":
             return f"Running since {time.strftime('%H:%M', time.localtime(r.get('started', 0)))}"
         code = r.get("exit_code")
-        res = "stopped" if st == "stopped" else ("ok" if code == 0 else f"exit {code}")
+        res = ("stopped" if st == "stopped" else "refused by GPU guard" if st == "refused"
+               else ("ok" if code == 0 else f"exit {code}"))
+        g = r.get("guard_rc")
+        if g is not None and g >= 3:
+            res += " · GPU guard STOP"
+        elif g == 2:
+            res += " · guard rc 2"
         return f"{t} · {res}"
 
     def _load_runs(self, adopt=False):
@@ -198,7 +204,14 @@ class Backend(QObject):
         if rec.get("state") != "running":
             self.sampler.interval = 1.0
             self._poll_frames(force=True)
-            if rec.get("stopped_by_user"):
+            g = rec.get("guard_rc")
+            if g is not None and g >= 3:
+                self.toast.emit(f"GPU guard rc {g}: stop all GPU work and report. Details: guard.* in the run folder.",
+                                "error")
+            elif rec.get("state") == "refused":
+                self.toast.emit(f"The GPU guard refused {rec.get('profile_name')} (rc {rec.get('guard_pre_rc')}). "
+                                "Nothing was started.", "error")
+            elif rec.get("stopped_by_user"):
                 self.toast.emit(f"{rec.get('profile_name')} stopped.", "info")
             else:
                 code = rec.get("exit_code")
@@ -308,6 +321,7 @@ class Backend(QObject):
             st["run"] = {"id": r["id"], "name": r.get("profile_name", ""), "state": r.get("state"),
                          "kind": r.get("kind"), "enabled": bool(r.get("enabled")), "split": r.get("split", ""),
                          "hidden": bool(r.get("hidden")), "exit_code": r.get("exit_code"),
+                         "guard_rc": r.get("guard_rc"),
                          "elapsed": _fmt_dur(end - started), "dir": r.get("dir", ""),
                          "has_csv": bool(r.get("frames_csv"))}
         else:

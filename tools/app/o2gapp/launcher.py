@@ -17,7 +17,12 @@ from pathlib import Path
 from . import paths, profiles, safety
 
 EXIT_TAG = "open2gpu: exit="
+GUARD_TAG = "open2gpu: guard rc="
+GUARD_PRE_TAG = "open2gpu: guard pre rc="
+REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
+TEST_GAP_S = 10              # idle time between GPU test runs
+GUARD_TIMEOUT_S = 120        # a guard call that takes longer counts as failed (post: STOP)
 
 
 @dataclass
@@ -27,10 +32,12 @@ class Plan:
     argv: list
     env: dict              # full environment of the run
     shown_env: dict        # the variables the app sets (for env.txt and the editor preview)
-    script: str
+    script: str              # run.sh: guard pre, the wrapped game.sh, guard post
     frames_csv: str = ""
     prefix: str = ""
     wineserver: str = ""
+    inner: str = ""          # game.sh: prefix, file copies, the program itself
+    guard: str = ""
     errors: list = field(default_factory=list)
 
 
@@ -63,10 +70,34 @@ def preview_env(p, s):
     return out
 
 
+def guard_for(s):
+    """The GPU guard (`<guard> pre|post <dir>`) from Settings or $O2G_GPU_GUARD; '' = none."""
+    g = (getattr(s, "gpu_guard", "") or os.environ.get("O2G_GPU_GUARD", "")).strip()
+    return "" if g in ("", "none") else str(Path(g).expanduser())
+
+
+def gap_problem(kind, now=None):
+    """A test run must not start while another run is active or within TEST_GAP_S of the last one."""
+    if kind != "test":
+        return ""
+    now = now or time.time()
+    for r in list_runs(limit=5):
+        if r.get("state") == "running":
+            return f"Another run ({r.get('profile_name')}) is still going; tests run one at a time."
+        if r.get("ended") and now - r["ended"] < TEST_GAP_S:
+            return f"Wait {int(TEST_GAP_S - (now - r['ended'])) + 1} s: GPU runs keep {TEST_GAP_S} s idle between them."
+    return ""
+
+
 def plan(p, s, now=None, check=True):
     """Build the run without starting it. plan.errors non-empty = refused."""
     wine = str(Path(wine_for(p, s)).expanduser()) if wine_for(p, s) else ""
+    guard = guard_for(s)
     errs = (profiles.validate(p) + safety.check(p, s, wine)) if check else []
+    if check and guard and not os.access(guard, os.X_OK):
+        errs.append(f"GPU guard not found or not executable: {guard}")
+    if check and gap_problem(p.kind, now):
+        errs.append(gap_problem(p.kind, now))
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
     run_id = f"{stamp}-{p.id or profiles.slug(p.name)}"
     run_dir = paths.runs_dir() / run_id
@@ -81,7 +112,7 @@ def plan(p, s, now=None, check=True):
     shown.update(profiles.render_env(p, s, frames_csv or None))
     if p.kind == "test" and not p.enabled:
         shown["O2G_FRAMES_CSV"] = frames_csv     # the fork logs frames even with AFR off
-    lines = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.", "set -u"]
+    lines = ["#!/bin/sh", f"# Open2GPU: the program part of profile '{p.name}' ({p.kind}); run.sh starts it.", "set -u"]
     prefix = wineserver = ""
     q = shlex.quote
     extra = shlex.split(p.args)
@@ -129,7 +160,7 @@ def plan(p, s, now=None, check=True):
     if wineserver:
         lines.append(f"{q(wineserver)} -k 2>/dev/null")
     lines.append("exit $rc")
-    script = "\n".join(lines) + "\n"
+    inner = "\n".join(lines) + "\n"
 
     env = dict(os.environ)
     for k in list(env):
@@ -137,15 +168,34 @@ def plan(p, s, now=None, check=True):
                                          "QT_QUICK_BACKEND", "QT_QPA_PLATFORM"):
             env.pop(k)
     env.update(shown)
-    argv = ["sh", str(run_dir / "run.sh")]
+    wrapped = ["sh", str(run_dir / "game.sh")]
     if hidden:
         for k in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(k, None)
         w, h = p.hidden_size.split("x")
-        argv = [s.gamescope or "gamescope", "--backend", "headless", "-W", w, "-H", h, "--"] + argv
+        wrapped = [s.gamescope or "gamescope", "--backend", "headless", "-W", w, "-H", h, "--"] + wrapped
     if p.kind == "test":
-        argv = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + argv
-    return Plan(run_id, run_dir, argv, env, shown, script, frames_csv, prefix, wineserver)
+        wrapped = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + wrapped
+    out = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.",
+           "set -u", f"cd {q(str(run_dir))} || exit 1"]
+    if guard:
+        out += [f"# GPU guard around the run: pre must pass; post rc >= 3 means stop all GPU work",
+                # Stop (SIGTERM to the group) must not skip the post check: the shell waits for the
+                # program to end, then still runs the guard.
+                "trap 'echo \"open2gpu: stop requested\"' TERM INT HUP",
+                f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} pre {q(str(run_dir))}; g=$?",
+                f'echo "{GUARD_PRE_TAG}$g"',
+                f'if [ $g -ne 0 ]; then echo "open2gpu: the GPU guard refused this run"; '
+                f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
+    out += [" ".join(q(c) for c in wrapped), "rc=$?"]
+    if guard:
+        out += [f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} post {q(str(run_dir))}; g=$?",
+                f'echo "{GUARD_TAG}$g"',
+                f'[ $g -ge 3 ] && echo "open2gpu: GPU guard says STOP all GPU work and report (rc $g)"']
+    out.append("exit $rc")
+    script = "\n".join(out) + "\n"
+    return Plan(run_id, run_dir, ["sh", str(run_dir / "run.sh")], env, shown, script, frames_csv, prefix,
+                wineserver, inner=inner, guard=guard)
 
 
 # ---------- run records ----------
@@ -236,7 +286,12 @@ def write_record(rec):
     os.replace(tmp, d / "run.json")
 
 
-def exit_from_log(log_path):
+def tag_from_log(log_path, tag):
+    """Last integer after `tag` at the start of a line in the log's tail, or None."""
+    return exit_from_log(log_path, tag)
+
+
+def exit_from_log(log_path, tag=EXIT_TAG):
     try:
         with open(log_path, "rb") as f:
             f.seek(0, 2)
@@ -246,9 +301,9 @@ def exit_from_log(log_path):
         return None
     code = None
     for line in tail.splitlines():
-        if line.startswith(EXIT_TAG):
+        if line.startswith(tag):
             try:
-                code = int(line[len(EXIT_TAG):].strip())
+                code = int(line[len(tag):].strip())
             except ValueError:
                 pass
     return code
@@ -261,6 +316,7 @@ def settle_dead(rec):
     rec["state"] = "stopped" if rec.get("stopped_by_user") else "ended"
     if rec.get("exit_code") is None:
         rec["exit_code"] = exit_from_log(log)
+    _guard_fields(rec)
     if not rec.get("ended"):
         try:
             rec["ended"] = log.stat().st_mtime
@@ -270,6 +326,15 @@ def settle_dead(rec):
         write_record(rec)                   # so other readers (and the next start) see the result
     except OSError:
         pass
+    return rec
+
+
+def _guard_fields(rec):
+    log = Path(rec["dir"]) / "log.txt"
+    rec["guard_pre_rc"] = tag_from_log(log, GUARD_PRE_TAG)
+    rec["guard_rc"] = tag_from_log(log, GUARD_TAG)
+    if rec.get("exit_code") == REFUSED_EXIT and rec["guard_pre_rc"] not in (None, 0):
+        rec["state"] = "refused"
     return rec
 
 
@@ -302,6 +367,7 @@ class Runner:
             raise ValueError("; ".join(pl.errors))
         pl.run_dir.mkdir(parents=True, exist_ok=True)
         (pl.run_dir / "run.sh").write_text(pl.script)
+        (pl.run_dir / "game.sh").write_text(pl.inner)
         (pl.run_dir / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in pl.shown_env.items()))
         (pl.run_dir / "argv.txt").write_text(" ".join(shlex.quote(a) for a in pl.argv) + "\n")
         log = open(pl.run_dir / "log.txt", "ab", buffering=0)
@@ -313,6 +379,7 @@ class Runner:
             "kind": profile.kind, "enabled": profile.enabled, "split": profile.split,
             "hidden": profile.hidden or profile.kind == "test",
             "frames_csv": pl.frames_csv, "prefix": pl.prefix, "wineserver": pl.wineserver,
+            "guard": pl.guard, "guard_pre_rc": None, "guard_rc": None,
             "pid": proc.pid, "pid_start": _proc_start(proc.pid), "started": time.time(),
             "ended": None, "exit_code": None, "state": "running", "stopped_by_user": False,
         }
@@ -332,6 +399,7 @@ class Runner:
         rec["outer_exit"] = rc
         rec["ended"] = time.time()
         rec["state"] = "stopped" if rec.get("stopped_by_user") else "ended"
+        _guard_fields(rec)
         write_record(rec)
         with self._lock:
             self._procs.pop(rec["id"], None)
@@ -370,6 +438,10 @@ class Runner:
                     pass
             # whatever ignored SIGTERM (gamescope's reaper does), plus late wine services
             left = [(p, s) for p, s in ours if _proc_start(p) == s] + prefix_procs(pfx, start)
+            if rec.get("guard"):
+                # run.sh traps SIGTERM and still runs the guard's post check; let it finish
+                # (the guard call has its own timeout). Its program children are still killed.
+                left = [(p, s) for p, s in left if p != pid]
             _signal_exact(left, signal.SIGKILL)
             if not mine:                          # adopted run (app restarted): no waiter thread
                 rec["state"], rec["ended"] = "stopped", time.time()

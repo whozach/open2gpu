@@ -55,7 +55,18 @@ Each run writes `bench-runs/<time>-<label>/` (or `--out DIR`):
 | `--hz N` | sample rate (default 10) |
 | `--idle-seconds N` | sample N s before launch (default 1) to record background load as `idle_util_avg` |
 | `--mode single\|afr`, `--scene`, `--resolution` | stored in `config`; mode defaults to `afr` when frames come from 2+ GPUs |
+| `--guard PATH` / `--no-guard` | GPU guard around the run (see below); default `$O2G_GPU_GUARD`. Without a guard, `run` refuses unless `--no-guard` (or `O2G_GPU_GUARD=none`) is given on purpose |
 | placeholders | `{RUNDIR}` `{APPDIR}` `{FRAMES}` `{GPUIDX}` `{PCI}` in the command are filled in; `O2G_FRAMES_CSV` and (when pinned) `O2G_GPU` are set in its environment |
+
+### GPU guard
+Every GPU run is wrapped by a guard script with the interface `GUARD pre DIR` / `GUARD post DIR`:
+`pre` runs before NVML is opened and before the command starts; non-zero means the run is not started
+(`run` exits non-zero, nothing touches a GPU). `post` runs after the command and the sampler have
+stopped: 0 = fine, 2 = correctable PCIe errors only (logged, the series goes on), 3 or more = stop the
+whole series and report (`run` exits 3; `run-afr-compare.sh` and `selftest` stop at once). A guard call
+that takes longer than 120 s counts as rc 3. The guard writes its own files into the run folder;
+`guard.pre.out` / `guard.post.out` keep its output and rc. `summary.json` has `run.guard`,
+`run.guard_pre_rc`, `run.guard_post_rc`, and the notes say `guard rc=<n>`.
 
 ## Frame-time sources, and which one for games
 | source | from | GPU per frame | notes |
@@ -109,6 +120,9 @@ other GPU users: check it before publishing a result file.
 tools/bench/run-afr-compare.sh                      # from the repo root, after building afrtest
 tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
 ```
+0. Needs a guard: `--guard PATH` or `$O2G_GPU_GUARD`; `--no-guard` only on purpose. The calibration
+   run and every measured run are wrapped in `pre`/`post`; post rc >= 3 stops the series (exit 6).
+   `--gap-seconds N` (default 10) of idle time separates GPU runs.
 1. Refuses to start while another GPU test is running (`--force` overrides).
 2. Calibrates afrtest once on GPU1 (`--target-ms`, default 12) and passes that fixed `--steps`
    to every run, so all runs do the same work per frame.

@@ -57,7 +57,8 @@ Item {
                                 { k: "wine", label: "Wine binary", hint: "Wine or Proton's Wine, e.g. <Proton>/files/bin/wine. Used read-only.", ph: "/path/to/wine", dlg: wineDialog },
                                 { k: "smoke_exe", label: "Smoke test program", hint: "d3d11smoke.exe, built with tools/d3d11smoke/build.sh win64.", ph: "/path/to/d3d11smoke.exe", dlg: smokeDialog },
                                 { k: "gamescope", label: "gamescope", hint: "Used for hidden runs (headless back end).", ph: "gamescope", dlg: null },
-                                { k: "gpu1_pci", label: "Second GPU (optional)", hint: "PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card.", ph: "auto", dlg: null }
+                                { k: "gpu1_pci", label: "Second GPU (optional)", hint: "PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card.", ph: "auto", dlg: null },
+                                { k: "gpu_guard", label: "GPU guard (optional)", hint: "A health check run before and after every launch (guard pre|post <run folder>). Refusal stops the launch; exit 3 or more means stop all GPU work. Empty: $O2G_GPU_GUARD.", ph: "none", dlg: null }
                             ]
                             delegate: Row {
                                 required property var modelData

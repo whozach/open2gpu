@@ -5,8 +5,14 @@
 #
 # usage: test/hidden-run.sh <out-dir> [motion|reduced]
 #   APP_SEED=<dir>    optional: copied into the private XDG_CONFIG_HOME (profiles, settings)
-#   RUN_PROFILE=<id>  optional: start this profile with `open2gpu run` and shoot the Live page mid-run
+#   RUN_PROFILE=<id>  optional: start this profile with `open2gpu run` and shoot the Live page mid-run.
+#                     This uses the GPUs, so it needs O2G_GPU_GUARD=<guard script> (run before and after
+#                     the run; post rc >= 3 fails this script with exit 3), or O2G_GPU_GUARD=none on
+#                     purpose.
 set -euo pipefail
+if [[ -n "${RUN_PROFILE:-}" && -z "${O2G_GPU_GUARD:-}" ]]; then
+    echo "RUN_PROFILE uses the GPUs: set O2G_GPU_GUARD=<guard script> (or =none on purpose)" >&2; exit 2
+fi
 OUT=${1:?out dir}
 MODE=${2:-}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -78,7 +84,7 @@ o=[]; walk(json.load(sys.stdin), o); print("windows:", o)'
     kill $SWAY 2>/dev/null || true; wait $SWAY 2>/dev/null || true
 }
 export -f inner
-export RUN OUT MODE HERE RUN_PROFILE
+export RUN OUT MODE HERE RUN_PROFILE O2G_GPU_GUARD
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
 export XDG_RUNTIME_DIR="$RUN/rt" QT_NO_XDG_DESKTOP_PORTAL=1
 dbus-run-session -- bash -c inner
@@ -90,5 +96,17 @@ missing=$(comm -23 <(sort <<<"$x11_before") <(sort <<<"$x11_after") | grep -v '^
 if [[ -z "$missing" ]]; then echo "x11: real sockets unchanged"; else echo "WARNING: x11 sockets missing or changed:" >&2; echo "$missing" >&2; fi
 extra=$(comm -13 <(sort <<<"$x11_before") <(sort <<<"$x11_after") | grep -v '^total' || true)
 [[ -n "$extra" ]] && echo "x11: new entries (other sessions): $extra"
+guard_stop=0
+if [[ -n "${RUN_PROFILE:-}" ]]; then
+    for d in "$RUN"/state/open2gpu/runs/*/; do
+        [[ -f "$d/log.txt" ]] || continue
+        mkdir -p "$OUT/run/$(basename "$d")"
+        cp "$d"/log.txt "$d"/run.json "$d"/guard.* "$OUT/run/$(basename "$d")/" 2>/dev/null || true
+        g=$(sed -n 's/^open2gpu: guard rc=//p' "$d/log.txt" | tail -n1)
+        echo "run $(basename "$d"): guard rc=${g:-none}"
+        [[ -n "$g" && "$g" -ge 3 ]] && guard_stop=1
+    done
+fi
 rm -rf "$RUN"
 echo "screens in $OUT"
+if [[ $guard_stop -eq 1 ]]; then echo "GPU guard: STOP all GPU work and report" >&2; exit 3; fi

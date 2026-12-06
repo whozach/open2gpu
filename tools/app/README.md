@@ -56,8 +56,9 @@ cross = "link"                # link | staging
 hidden = false                # run inside a headless gamescope
 ```
 
-Run folders (`run.sh`, `env.txt`, `log.txt`, `frames.csv`, DXVK logs, `run.json`) are in
-`$XDG_STATE_HOME/open2gpu/runs/`; `run.sh` is the whole launch and can be re-run by hand. Wine
+Run folders (`run.sh`, `game.sh`, `env.txt`, `log.txt`, `frames.csv`, DXVK logs, `run.json`, the
+guard's `guard.*` files) are in `$XDG_STATE_HOME/open2gpu/runs/`; `run.sh` is the whole launch (guard
+checks around `game.sh`, the program part) and can be re-run by hand. Wine
 prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
 
 ## Safety rules (enforced before every launch)
@@ -66,6 +67,11 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
   changes Steam's files.
 - Games with anti-cheat next to them (EasyAntiCheat, BattlEye, Vanguard, `start_protected_game.exe`,
   ...) are refused.
+- **GPU guard:** with Settings → GPU guard (or `$O2G_GPU_GUARD`) set, `run.sh` runs `GUARD pre <run
+  folder>` before the program and `GUARD post <run folder>` after it, also after Stop. A non-zero
+  `pre` starts nothing (run state "refused"). `post` 2 = correctable PCIe errors, logged; 3 or more =
+  stop all GPU work and report: the app shows an error and the run is marked red. `none` turns it off.
+- Smoke tests run one at a time, with at least 10 s idle after the previous run.
 - Stop only signals the run's own process group (then `wineserver -k` for the run's own prefix).
   Nothing is killed by name; the app never attaches to or injects into a running process.
 
@@ -88,7 +94,9 @@ test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private 
 `hidden-run.sh` starts a private headless sway (own runtime folder and session bus, no Xwayland,
 the real `WAYLAND_DISPLAY`/`DISPLAY` removed first), runs the real launcher there, switches pages
 through the single-instance hand-over and saves screenshots. `APP_SEED=<dir>` copies a config tree in;
-`RUN_PROFILE=<id>` also launches a profile and shoots the Live page mid-run.
+`RUN_PROFILE=<id>` also launches a profile and shoots the Live page mid-run; it needs
+`O2G_GPU_GUARD=<guard>` (or `none` on purpose), copies the run's log and `guard.*` files to the output
+folder, and exits 3 if the guard said stop.
 The smoke test renders on both GPUs (lightly, 60 fps); on a shared machine, book GPU time first.
 
 Reduced motion: `OPEN2GPU_REDUCED_MOTION=1`, or the desktop's "animations off" setting.

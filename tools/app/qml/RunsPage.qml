@@ -64,7 +64,7 @@ Item {
                         Rectangle {
                             x: Theme.s24; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             width: 8; height: 8; radius: 4
-                            color: row.modelData.state === "running" ? Theme.green : (row.modelData.exit_code === 0 || row.modelData.state === "stopped" ? Theme.muted : Theme.red)
+                            color: row.modelData.state === "running" ? Theme.green : ((row.modelData.guard_rc || 0) < 3 && (row.modelData.exit_code === 0 || row.modelData.state === "stopped") ? Theme.muted : Theme.red)
                         }
                         Column {
                             x: Theme.s24 + 20; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
@@ -75,7 +75,8 @@ Item {
                                 width: parent.width; elide: Text.ElideRight
                                 color: Theme.muted; font.pixelSize: Theme.fs12
                                 text: row.modelData.when + " · " + row.modelData.duration + " · "
-                                      + (row.modelData.state === "running" ? "running" : row.modelData.state === "stopped" ? "stopped" : "exit " + row.modelData.exit_code)
+                                      + (row.modelData.state === "running" ? "running" : row.modelData.state === "stopped" ? "stopped" : row.modelData.state === "refused" ? "guard refused" : "exit " + row.modelData.exit_code)
+                                      + (row.modelData.guard_rc !== undefined && row.modelData.guard_rc !== null ? " · guard " + row.modelData.guard_rc : "")
                                       + (row.modelData.enabled ? " · on" : " · off")
                             }
                         }

@@ -226,3 +226,89 @@ class Summary(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeNvml:
+    """Stands in for NVML so the guard tests never touch a GPU or the driver."""
+    made = 0
+    pcie_source = ["counter", "counter"]
+
+    def __init__(self):
+        FakeNvml.made += 1
+
+    def count(self): return 2
+    def mem(self, i): return {"total_mib": 16000, "free_mib": 15000, "used_mib": 1000}
+    def link_max(self, i): return (4, 16)
+    def name(self, i): return "fake"
+    def pci(self, i): return f"0000:0{i}:00.0"
+    def driver_version(self): return "fake"
+
+    def sample(self, i):
+        import time as _t
+        return {"t_ns": _t.monotonic_ns(), "gpu": i, "util_pct": 0, "mem_used_mib": 1000.0, "pcie_tx_kbs": 0,
+                "pcie_rx_kbs": 0, "pcie_gen": 1, "pcie_width": 16, "power_w": 10.0, "clk_gr_mhz": 0, "temp_c": 30}
+
+
+class GuardHook(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from o2gbench import cli, nvml
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self._saved = (nvml.Nvml, cli.gpu_processes, os.environ.pop("O2G_GPU_GUARD", None))
+        nvml.Nvml = FakeNvml
+        cli.gpu_processes = lambda n: []
+        FakeNvml.made = 0
+
+    def tearDown(self):
+        from o2gbench import cli, nvml
+        nvml.Nvml, cli.gpu_processes, env = self._saved
+        if env is not None:
+            os.environ["O2G_GPU_GUARD"] = env
+        self.tmp.cleanup()
+
+    def guard(self, pre_rc, post_rc):
+        p = os.path.join(self.dir, "guard.sh")
+        with open(p, "w") as f:
+            f.write(f'#!/bin/sh\necho "$1" >> "$2/guard.calls"\n[ "$1" = pre ] && exit {pre_rc}\nexit {post_rc}\n')
+        os.chmod(p, 0o755)
+        return p
+
+    def run_cli(self, extra):
+        import argparse
+        from o2gbench import cli
+        ap = argparse.ArgumentParser()
+        cli.add_run_opts(ap)
+        ap.add_argument("command", nargs=argparse.REMAINDER)
+        a = ap.parse_args(["--out", os.path.join(self.dir, "run"), "--idle-seconds", "0", "--frames", "none"]
+                          + extra + ["--", "true"])
+        return cli.cmd_run(a, quiet=True)
+
+    def test_no_guard_refuses(self):
+        from o2gbench import guard
+        with self.assertRaises(guard.GuardError):
+            self.run_cli([])
+        self.assertEqual(FakeNvml.made, 0)
+
+    def test_pre_refusal_stops_before_nvml(self):
+        from o2gbench import guard
+        with self.assertRaises(guard.GuardError):
+            self.run_cli(["--guard", self.guard(1, 0)])
+        self.assertEqual(FakeNvml.made, 0)
+
+    def test_post_stop_is_recorded(self):
+        rundir, s = self.run_cli(["--guard", self.guard(0, 3)])
+        self.assertEqual(s["run"]["guard_pre_rc"], 0)
+        self.assertEqual(s["run"]["guard_post_rc"], 3)
+        self.assertIn("guard rc=3", s["notes"])
+        with open(os.path.join(rundir, "guard.calls")) as f:
+            self.assertEqual(f.read().split(), ["pre", "post"])
+
+    def test_env_guard_and_explicit_none(self):
+        os.environ["O2G_GPU_GUARD"] = self.guard(0, 0)
+        _, s = self.run_cli([])
+        self.assertEqual(s["run"]["guard_post_rc"], 0)
+        os.environ.pop("O2G_GPU_GUARD")
+        _, s = self.run_cli(["--no-guard"])
+        self.assertIsNone(s["run"]["guard"])
+        self.assertIn("guard: none (--no-guard)", s["notes"])

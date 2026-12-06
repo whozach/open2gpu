@@ -21,6 +21,7 @@ import sys
 import time
 
 from . import frames as fr
+from . import guard as gd
 from . import nvml as nv
 from . import report, stats
 
@@ -150,6 +151,11 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
                                           "frames_kept", "sampler_hz_target", "sampler_cpu_pct",
                                           "sampler_overruns", "pcie_source", "created_utc")}
     s["run"]["skip_s"] = skip
+    gmeta = meta.get("guard") or {}
+    s["run"]["guard"] = gmeta.get("path")
+    s["run"]["guard_pre_rc"] = gmeta.get("pre_rc")
+    s["run"]["guard_post_rc"] = gmeta.get("post_rc")
+    notes.append(f"guard rc={gmeta.get('post_rc')}" if gmeta.get("path") else "guard: none (--no-guard)")
     s["env"] = {"gpu_processes": meta.get("gpu_processes") or []}
     for p in s["env"]["gpu_processes"]:
         if "llama" in (p.get("name") or "").lower():
@@ -175,11 +181,17 @@ def cmd_run(a, quiet=False):
     if not a.command:
         raise SystemExit("usage: o2g-bench run [options] -- <command...>")
     cmd = a.command[1:] if a.command[0] == "--" else a.command
+    guard = gd.resolve(getattr(a, "guard", None), getattr(a, "no_guard", False))
     label = a.label or re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(cmd[0]))[:40]
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     rundir = os.path.abspath(a.out or os.path.join("bench-runs", f"{stamp}-{label}"))
     appdir = os.path.join(rundir, "app")
     os.makedirs(appdir, exist_ok=True)
+    guard_pre = guard_post = None
+    if guard:                                   # before anything touches the GPUs, NVML included
+        guard_pre, out = gd.call(guard, "pre", rundir)
+        if guard_pre != 0:
+            raise gd.GuardError(f"GPU guard refused the run (pre rc={guard_pre}): {out}")
     nvml = nv.Nvml()
     gpu_info = {}
     for i in range(nvml.count()):
@@ -233,6 +245,10 @@ def cmd_run(a, quiet=False):
     t_end = time.monotonic_ns()
     sampler.stop()
     log.close()
+    if guard:
+        guard_post, out = gd.call(guard, "post", rundir)
+        if guard_post:
+            notes.append(f"GPU guard post said: {out[:300]}")
     wall = (t_end - t_start) / 1e9
     rows = sampler.sorted_rows()
     nv.write_gpu_csv(os.path.join(rundir, "gpu.csv"), rows)
@@ -253,7 +269,9 @@ def cmd_run(a, quiet=False):
             "wall_s": round(wall, 3), "frame_source": source, "sampler_hz_target": a.hz,
             "sampler_cpu_pct": round(cpu_pct, 2), "sampler_overruns": sum(sampler.overruns),
             "pcie_source": {str(i): v for i, v in enumerate(nvml.pcie_source)},
-            "gpu_processes": procs, "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+            "gpu_processes": procs, "guard": {"path": redact(guard) if guard else None, "pre_rc": guard_pre,
+                                              "post_rc": guard_post},
+            "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     with open(os.path.join(rundir, "run-meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
     s = build_summary(label, rundir, rows, frames, meta, a)
@@ -261,6 +279,7 @@ def cmd_run(a, quiet=False):
     if not quiet:
         print(txt)
         print(f"\nwrote {redact(rundir)}/{{summary.json,summary.txt,gpu.csv,frames.csv,stdout.log}}")
+        print(f"guard rc={guard_post if guard else 'none (--no-guard)'}")
         if p.returncode not in (0, None) or timed_out:
             print(f"command exit code {p.returncode}{' (timed out)' if timed_out else ''}; last output lines:")
             with open(os.path.join(rundir, "stdout.log"), "rb") as f:
@@ -345,6 +364,8 @@ def add_run_opts(ap):
     ap.add_argument("--mode", choices=["single", "afr"], help="config.mode (default: afr if frames come from 2+ GPUs)")
     ap.add_argument("--scene", help="config.scene label")
     ap.add_argument("--resolution", help="config.resolution, e.g. 2560x1440")
+    ap.add_argument("--guard", help="GPU guard run as `<guard> pre|post <run folder>` (default $O2G_GPU_GUARD)")
+    ap.add_argument("--no-guard", action="store_true", help="run without a GPU guard (must be explicit)")
 
 
 def main(argv=None):
@@ -371,9 +392,14 @@ def main(argv=None):
     t.add_argument("--afrtest", help="path to a built afrtest binary for a real GPU run (default: look in build/)")
     t.add_argument("--gpu", default="1", help="GPU for the afrtest run (default 1)")
     t.add_argument("--keep", help="keep self-test runs in this folder")
+    t.add_argument("--guard", help="GPU guard for the runs (default $O2G_GPU_GUARD)")
+    t.add_argument("--no-guard", action="store_true", help="run without a GPU guard (must be explicit)")
     a = ap.parse_args(argv)
     if a.cmd == "run":
-        cmd_run(a)
+        _, s = cmd_run(a)
+        if (s.get("run", {}).get("guard_post_rc") or 0) >= gd.STOP:
+            print("GPU guard says STOP: end the series and report", file=sys.stderr)
+            sys.exit(gd.STOP)
     elif a.cmd == "summarize":
         cmd_summarize(a)
     elif a.cmd == "compare":

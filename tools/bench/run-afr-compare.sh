@@ -17,6 +17,10 @@
 #   --afr-args "..."   afrtest options for the two-GPU run (default "--gpus gpu0,gpu1"; add e.g. --split 4:5)
 #   --out DIR          results folder (default ./bench-runs/afr-compare-<time>)
 #   --force            run even if another GPU test seems to be running
+#   --guard PATH       GPU guard, called as `PATH pre|post <run folder>` around EVERY GPU run, the
+#                      calibration included (default $O2G_GPU_GUARD); post rc >= 3 stops the series
+#   --no-guard         run without a guard (must be explicit)
+#   --gap-seconds N    idle time between GPU runs (default 10)
 # Output: DIR/<run>/ (o2g-bench run folders), DIR/results.md (table + settings), stdout.
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -24,7 +28,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 BENCH="$HERE/o2g-bench"
 
 AFRTEST="$ROOT/build/afrtest/afrtest"; SIZE=2560x1440; FRAMES=600; WARMUP=60; TARGET=12; STEPS=""
-RUNS="gpu1 gpu0 afr"; AFR_ARGS="--gpus gpu0,gpu1"; OUT=""; FORCE=0
+RUNS="gpu1 gpu0 afr"; AFR_ARGS="--gpus gpu0,gpu1"; OUT=""; FORCE=0; GUARD=${O2G_GPU_GUARD:-}; GAP=10
 while [[ $# -gt 0 ]]; do
     case $1 in
         --afrtest) AFRTEST=$2; shift 2 ;;
@@ -37,12 +41,18 @@ while [[ $# -gt 0 ]]; do
         --afr-args) AFR_ARGS=$2; shift 2 ;;
         --out) OUT=$2; shift 2 ;;
         --force) FORCE=1; shift ;;
-        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+        --guard) GUARD=$2; shift 2 ;;
+        --no-guard) GUARD=none; shift ;;
+        --gap-seconds) GAP=$2; shift 2 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
 [[ -x $AFRTEST ]] || { echo "afrtest not found at $AFRTEST (build it: see tools/afrtest/README.md)" >&2; exit 2; }
 OUT=${OUT:-bench-runs/afr-compare-$(date +%Y%m%d-%H%M%S)}
+[[ -n $GUARD ]] || { echo "no GPU guard: pass --guard PATH or set O2G_GPU_GUARD (or --no-guard)" >&2; exit 2; }
+[[ $GUARD == none || -x $GUARD ]] || { echo "GPU guard not executable: $GUARD" >&2; exit 2; }
+if [[ $GUARD == none ]]; then BENCH_GUARD=(--no-guard); else BENCH_GUARD=(--guard "$GUARD"); fi
 mkdir -p "$OUT"
 
 # 1. never measure on top of someone else's GPU test
@@ -61,17 +71,24 @@ has_afr=0
 # 3. calibrate once on GPU1
 if [[ -z $STEPS ]]; then
     echo "== calibrating scene cost on GPU1 (target ${TARGET} ms/frame at $SIZE)"
-    cal=$(mktemp -d)
-    "$AFRTEST" --gpu gpu1 --size "$SIZE" --target-ms "$TARGET" --frames 30 --warmup 10 --out "$cal" > "$cal/log" 2>&1 \
-        || { cat "$cal/log" >&2; rm -rf "$cal"; exit 4; }
+    cal="$OUT/calibrate"; mkdir -p "$cal"     # kept: holds the guard files of this GPU run
+    if [[ $GUARD != none ]]; then "$GUARD" pre "$cal" || { echo "GPU guard refused the calibration run" >&2; exit 6; }; fi
+    calrc=0
+    "$AFRTEST" --gpu gpu1 --size "$SIZE" --target-ms "$TARGET" --frames 30 --warmup 10 --out "$cal" > "$cal/log" 2>&1 || calrc=$?
+    if [[ $GUARD != none ]]; then
+        grc=0; "$GUARD" post "$cal" || grc=$?; echo "guard rc=$grc" > "$cal/guard.rc"
+        (( grc >= 3 )) && { echo "GPU guard says STOP after calibration (rc=$grc): series ended, report it" >&2; exit 6; }
+    fi
+    (( calrc == 0 )) || { cat "$cal/log" >&2; exit 4; }
     STEPS=$(sed -n 's/^calibrate: using steps \([0-9]*\).*/\1/p' "$cal/log" | tail -1)
-    rm -rf "$cal"
     [[ -n $STEPS ]] || { echo "could not read the calibrated steps from afrtest" >&2; exit 4; }
+    did_gpu_run=1
 fi
 echo "== scene cost: --steps $STEPS at $SIZE, $FRAMES frames (+$WARMUP warm-up) per run"
 
 common=(--size "$SIZE" --steps "$STEPS" --frames "$FRAMES" --warmup "$WARMUP" --out "{APPDIR}")
 done_runs=()
+did_gpu_run=${did_gpu_run:-0}
 for r in $RUNS; do
     case $r in
         gpu0|gpu1) args=(--gpu "$r") mode=single ;;
@@ -82,9 +99,17 @@ for r in $RUNS; do
             read -r -a args <<< "$AFR_ARGS"; mode=afr ;;
         *) echo "unknown run '$r' (use gpu0, gpu1, afr)" >&2; exit 2 ;;
     esac
+    if (( did_gpu_run )); then echo "== idle ${GAP} s before the next GPU run"; sleep "$GAP"; fi
     echo "== run $r: afrtest ${args[*]} ${common[*]}"
-    "$BENCH" run --label "$r" --out "$OUT/$r" --mode "$mode" --scene "afrtest-steps$STEPS" --resolution "$SIZE" \
-        --idle-seconds 1 -- "$AFRTEST" "${args[@]}" "${common[@]}" | sed -n '/^frames /,/^$/p'
+    set +e
+    "$BENCH" run "${BENCH_GUARD[@]}" --label "$r" --out "$OUT/$r" --mode "$mode" --scene "afrtest-steps$STEPS" --resolution "$SIZE" \
+        --idle-seconds 1 -- "$AFRTEST" "${args[@]}" "${common[@]}" > "$OUT/$r.out" 2>&1
+    brc=$?
+    set -e
+    sed -n '/^frames /,/^$/p; /^guard rc=/p' "$OUT/$r.out"
+    did_gpu_run=1
+    if (( brc == 3 )); then echo "GPU guard says STOP after run $r: series ended, report it" >&2; exit 6; fi
+    if [[ ! -f $OUT/$r/summary.json ]]; then tail -5 "$OUT/$r.out" >&2; echo "run $r did not start (guard or setup), see $OUT/$r.out" >&2; exit 5; fi
     if ! python3 -c "import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s.get('avg_fps') and s['run']['exit_code']==0 else 1)" "$OUT/$r/summary.json"; then
         echo "run $r failed; see $OUT/$r/stdout.log" >&2; exit 5
     fi

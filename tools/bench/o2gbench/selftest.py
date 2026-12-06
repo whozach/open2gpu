@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from . import cli, stats
+from . import cli, guard, stats
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,12 +23,18 @@ def _check(results, name, ok, detail=""):
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}{'  ' + detail if detail else ''}")
 
 
+GUARD_ARGS = []      # set by run(): ["--guard", PATH] or ["--no-guard"]
+
+
 def _run(rundir, label, extra, cmd):
     ap = argparse.ArgumentParser()
     cli.add_run_opts(ap)
     ap.add_argument("command", nargs=argparse.REMAINDER)
-    a = ap.parse_args(["--label", label, "--out", rundir, "--idle-seconds", "0.5"] + extra + ["--"] + cmd)
-    return cli.cmd_run(a, quiet=True)
+    a = ap.parse_args(["--label", label, "--out", rundir, "--idle-seconds", "0.5"] + GUARD_ARGS + extra + ["--"] + cmd)
+    rundir, s = cli.cmd_run(a, quiet=True)
+    if (s["run"].get("guard_post_rc") or 0) >= guard.STOP:
+        raise guard.GuardError(f"GPU guard says STOP after {label}: end the series and report")
+    return rundir, s
 
 
 def find_afrtest():
@@ -41,6 +47,9 @@ def find_afrtest():
 
 
 def run(a):
+    global GUARD_ARGS
+    g = guard.resolve(a.guard, a.no_guard)      # checked before anything starts
+    GUARD_ARGS = ["--guard", g] if g else ["--no-guard"]
     results = []
     print("1. unit tests")
     suite = unittest.defaultTestLoader.discover(os.path.join(HERE, "tests"), top_level_dir=HERE)
