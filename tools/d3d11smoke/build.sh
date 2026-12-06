@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Build d3d11smoke.
+#   Windows exe : needs a mingw-w64 C++ compiler (x86_64-w64-mingw32-g++ on PATH,
+#                 e.g. llvm-mingw unpacked in a user folder).
+#   Linux native: needs a DXVK-native install; set DXVK_NATIVE_PREFIX to it
+#                 (the folder that has include/dxvk and lib/).
+# Output goes to ./bin (gitignored). Usage: ./build.sh [win64|native|all]
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/bin"
+mkdir -p "$out"
+what="${1:-all}"
+
+if [[ "$what" == win64 || "$what" == all ]]; then
+  cxx="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
+  if command -v "$cxx" >/dev/null; then
+    "$cxx" -std=c++17 -O2 -Wall -static -o "$out/d3d11smoke.exe" "$here/d3d11smoke.cpp" \
+      -ld3d11 -ldxgi -luuid
+    echo "built $out/d3d11smoke.exe"
+  else
+    echo "skip win64: $cxx not found" >&2
+  fi
+fi
+
+if [[ "$what" == native || "$what" == all ]]; then
+  prefix="${DXVK_NATIVE_PREFIX:-}"
+  if [[ -n "$prefix" && -d "$prefix/include/dxvk" ]]; then
+    "${CXX:-g++}" -std=c++17 -O2 -Wall -o "$out/d3d11smoke" "$here/d3d11smoke.cpp" \
+      -I"$prefix/include/dxvk" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" \
+      -ldxvk_d3d11 -ldxvk_dxgi
+    echo "built $out/d3d11smoke"
+  else
+    echo "skip native: set DXVK_NATIVE_PREFIX to a DXVK-native install" >&2
+  fi
+fi
