@@ -2,13 +2,15 @@
 //
 //   o2g_link_test stream [--fmt=rgba8|rgba16f] [--sync=syncfd|cpu] [--seconds=4]
 //       [--rate=82.5] [--slots=3] [--verify-every=8] [--render-ms=0]
-//       [--keepalive=none|compute|pcie] [--keepalive-us=1000] [--csv=frames.csv]
+//       [--keepalive=none|compute|pcie|gfx-shared|own-gfx|own-compute] [--keepalive-us=1000] [--csv=frames.csv]
 //     GPU1 "renders" (pattern shader + optional calibrated ALU load) and sends
 //     each frame to GPU0 through FrameLink; GPU0 reads back and checks pixels.
 //   o2g_link_test paired ...   (see paired_alloc tests)
 //
 // Output: one JSON object on stdout.
 #include "link/frame_link.h"
+#include "link/keep_alive.h"
+#include <memory>
 #include "link/gpu_monitor.h"
 #include "vk/check.h"
 #include "vk/clock.h"
@@ -246,7 +248,17 @@ static int cmdStream(const Args& a) {
     std::atomic<uint64_t> kaCount{0};
     std::thread kaThread;
     core::Buffer kaHost, kaDev;
-    if (ka != "none") {
+    // core/link KeepAlive helper: gfx-shared (GPU1 graphics queue + gfxMu), own-gfx, own-compute
+    std::unique_ptr<link::KeepAlive> kaHelper;
+    if (ka == "gfx-shared" || ka == "own-gfx" || ka == "own-compute") {
+        link::KeepAliveConfig kc;
+        kc.periodUs = uint32_t(kaUs);
+        kc.where = ka == "gfx-shared" ? link::KeepAliveConfig::Where::SharedGraphicsQueue : link::KeepAliveConfig::Where::OwnDevice;
+        kc.graphicsQueueLock = &gfxMu;
+        kc.ownCompute = ka == "own-compute";
+        kaHelper = std::make_unique<link::KeepAlive>(g1, kc);
+        fprintf(stderr, "keep-alive: %s\n", kaHelper->describe().c_str());
+    } else if (ka == "compute" || ka == "pcie") {
         kaHost = core::createBuffer(g1, 64 << 10, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         kaDev = core::createBuffer(g1, 64 << 10, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -276,7 +288,8 @@ static int cmdStream(const Args& a) {
                 }
                 kaCount++;
                 next += int64_t(kaUs * 1000);
-                sleepUntil(next);
+                // plain timed sleep (no spinning): keep-alive timing need not be exact
+                std::this_thread::sleep_for(std::chrono::nanoseconds(std::max<int64_t>(0, next - core::monotonicNs())));
             }
             vkWaitForFences(g1.handle(), 1, &f, VK_TRUE, 1000000000ull);
             vkDestroyFence(g1.handle(), f, nullptr);
@@ -394,6 +407,8 @@ static int cmdStream(const Args& a) {
     const double c1 = cpuSec();
     kaStop = true;
     if (kaThread.joinable()) kaThread.join();
+    const uint64_t kaHelperSubmits = kaHelper ? kaHelper->submits() : 0;
+    kaHelper.reset();
     mon.stop();
 
     // per-frame timing (frames after the warm-up)
@@ -454,7 +469,7 @@ static int cmdStream(const Args& a) {
            (unsigned long long)lowGen, (unsigned long long)slow, genMin == 9 ? 0 : genMin);
     printf("  \"gpu1\": {\"util_avg\": %.1f, \"power_avg_w\": %.1f, \"pcie_tx_avg_mbs\": %.0f}, \"gpu0\": {\"util_avg\": %.1f, \"power_avg_w\": %.1f},\n",
            avg(1, 0), avg(1, 1), avg(1, 2), avg(0, 0), avg(0, 1));
-    printf("  \"keepalive_submits\": %llu, \"cpu_pct_one_core\": %.1f\n}\n", (unsigned long long)kaCount.load(),
+    printf("  \"keepalive_submits\": %llu, \"cpu_pct_one_core\": %.1f\n}\n", (unsigned long long)(kaCount.load() + kaHelperSubmits),
            (c1 - c0) / ((tDone - t0) / 1e9) * 100);
 
     // cleanup

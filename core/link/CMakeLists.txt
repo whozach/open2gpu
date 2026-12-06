@@ -5,7 +5,8 @@ find_package(Threads REQUIRED)
 
 add_library(o2g_link STATIC
   frame_link.cpp
-  gpu_monitor.cpp)
+  gpu_monitor.cpp
+  keep_alive.cpp)
 add_library(o2g::link ALIAS o2g_link)
 target_include_directories(o2g_link PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(o2g_link PUBLIC o2g::core Threads::Threads ${CMAKE_DL_LIBS})
