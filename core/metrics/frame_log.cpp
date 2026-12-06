@@ -125,14 +125,15 @@ void FrameLog::writeDetailCsv(const std::string& path) const {
     FILE* f = openOrThrow(path);
     std::fprintf(f,
                  "frame,present_ns,gpu,gpu_begin_ns,gpu_end_ns,gpu_ms,submit_ns,done_ns,hash,"
-                 "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0\n");
+                 "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns\n");
     for (const auto& r : recs_)
-        std::fprintf(f, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f\n",
+        std::fprintf(f, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f,%lld\n",
                      (unsigned long long)r.frame, (long long)r.presentNs, r.gpu,
                      (long long)r.gpuBeginNs, (long long)r.gpuEndNs, r.gpuMs,
                      (long long)r.submitNs, (long long)r.doneNs, (unsigned long long)r.hash,
                      (long long)r.readyNs, (long long)r.waitRenderNs, (long long)r.waitCopyNs,
-                     (long long)r.sleepLateNs, (long long)r.costNs, r.share0);
+                     (long long)r.sleepLateNs, (long long)r.costNs, r.share0,
+                     (long long)r.submitPhaseNs);
     std::fclose(f);
 }
 

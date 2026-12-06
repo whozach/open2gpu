@@ -28,6 +28,8 @@ struct FrameRecord {
     int64_t sleepLateNs = 0;  // woke this long after the paced show time
     int64_t costNs = 0;       // GPU busy time for it (see SplitController::observe)
     double share0 = 0.0;      // display GPU's share of frames when it was routed
+    int64_t submitPhaseNs = 0; // frame loop: time spent submitting other frames just before
+                               // waiting for this one (0 with a submit thread)
 };
 
 struct FrameStats {

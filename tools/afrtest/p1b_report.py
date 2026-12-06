@@ -98,7 +98,7 @@ def report_split(outdir):
               f"{fmt(gpu_field(s, 0, 'idle_util_avg'), 0)} | {fmt(gpu_field(s, 0, 'util_avg'), 0)} / {fmt(gpu_field(s, 1, 'util_avg'), 0)} | "
               f"{share.split(':')[0] if share else '-'} | {fmt(app.get('cost_ms_gpu0'), 2)} / {fmt(app.get('cost_ms_gpu1'), 2)} |")
 
-    burns = [r for r in runs_in(outdir) if label(r).startswith("burn-")]
+    burns = [r for r in runs_in(outdir) if label(r).startswith("burn-") and not label(r).endswith("-burner")]
     if not burns:
         return
     print("\n## Load change on GPU0 (burn: 6 ms frames at 60 fps on GPU0 only)")
@@ -106,7 +106,7 @@ def report_split(outdir):
     print("|---|---|---|---|---|---|---|---|---|")
     for run in burns:
         lb = label(run)
-        burner = os.path.join(outdir, lb + "-burner", "frames.csv")
+        burner = os.path.join(outdir, lb + "-burner", "frames.csv")  # written by afrtest directly
         try:
             with open(burner) as f:
                 bt = [int(r["present_ns"]) for r in csv.DictReader(f)]

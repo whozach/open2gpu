@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +32,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -49,6 +52,7 @@ struct Args {
     double headroom = 0.85;                 // --split auto: target load of the display GPU
     double maxFps = 0.0;                    // single GPU: cap the frame rate (burn load), 0 = off
     uint32_t spinUs = 0;                    // pacer sleep: spin the last N us instead of sleeping
+    bool submitThread = false;              // submit frames on their own thread (present loop never blocks on a submit)
     std::string transport = "link";         // link | cpu
     std::string linkSync = "syncfd";        // syncfd | cpu
     int pacer = -1;                         // -1 = on for 2+ GPUs, off for one
@@ -75,6 +79,8 @@ void usage() {
         "  --headroom X           --split auto: target load of the display GPU, 0.5-1 (default 0.85)\n"
         "  --max-fps N            cap the frame rate (e.g. a background burn load), 0 = off\n"
         "  --spin-us N            pacer: busy-wait the last N us before a show time (default 0)\n"
+        "  --submit-thread        submit frames from a separate thread, so a slow submit never delays\n"
+        "                         showing a finished frame (default: one loop does both)\n"
         "  --transport link|cpu   how B's frames reach A: pinned host ring (default) or CPU memcpy\n"
         "  --link-sync syncfd|cpu hand-off inside the link (default syncfd)\n"
         "  --pacer on|off         even frame spacing (default on with 2 GPUs, off with 1)\n"
@@ -121,6 +127,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--headroom") a.headroom = std::strtod(val(), nullptr);
         else if (k == "--max-fps") a.maxFps = std::strtod(val(), nullptr);
         else if (k == "--spin-us") a.spinUs = uint32_t(std::strtoul(val(), nullptr, 10));
+        else if (k == "--submit-thread") a.submitThread = true;
         else if (k == "--transport") a.transport = val();
         else if (k == "--link-sync") a.linkSync = val();
         else if (k == "--pacer") {
@@ -228,7 +235,8 @@ public:
         vkFreeCommandBuffers(d_.handle(), d_.graphics().pool, 1, &cb_);
         destroy(d_, buf_);
     }
-    const uint8_t* read(VkImage img, VkSemaphore sem, uint64_t value) {
+    const uint8_t* read(VkImage img, VkSemaphore sem, uint64_t value, std::mutex& queueMu) {
+        std::lock_guard<std::mutex> lk(queueMu);
         O2G_CHECK(vkResetCommandBuffer(cb_, 0));
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -422,37 +430,111 @@ int main(int argc, char** argv) {
         std::vector<uint64_t> perGpu(gpus.size(), 0);
         uint64_t nextSubmit = 0, hashed = 0;
         const int64_t runStart = monotonicNs();
-        for (uint64_t f = 0; f < total; ++f) {
-            while (nextSubmit < total) {
-                const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
-                if (gpus[g].inUse >= a.inflight) break;
-                int dst = -1;
-                if (g != 0) {
-                    for (size_t i = 0; i < dstBusy.size(); ++i)
-                        if (!dstBusy[i]) {
-                            dst = int(i);
-                            break;
-                        }
-                    if (dst < 0) break;
-                }
-                InFlight x{nextSubmit, g, dst, {}, monotonicNs(), split.shares()[0]};
-                gpus[g].scene->submit(nextSubmit, steps);
-                if (g == 0) {
-                    x.done = {gpus[0].scene->timeline(), nextSubmit + 1};
-                } else {
-                    x.done = transport->send(nextSubmit, gpus[g].scene->image(nextSubmit),
-                                             gpus[g].scene->timeline(), nextSubmit + 1,
-                                             dstImages[size_t(dst)].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                    dstBusy[size_t(dst)] = true;
-                }
-                ++gpus[g].inUse;
-                if (autoSplit) split.commit();
-                q.push_back(x);
-                ++nextSubmit;
+
+        // Shared by the present loop and (with --submit-thread) the submit
+        // thread: q, nextSubmit, inUse, dstBusy, split routing.
+        std::mutex mu, gfx0Mu;  // gfx0Mu: display GPU graphics queue (scene + readback)
+        std::condition_variable cv;
+        bool stop = false;
+        std::string submitError;
+
+        // Reserves the next frame (GPU, display image) under 'mu'; false = no room yet.
+        auto reserve = [&](InFlight& x) -> bool {
+            if (nextSubmit >= total) return false;
+            const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
+            if (gpus[g].inUse >= a.inflight) return false;
+            int dst = -1;
+            if (g != 0) {
+                for (size_t i = 0; i < dstBusy.size(); ++i)
+                    if (!dstBusy[i]) {
+                        dst = int(i);
+                        break;
+                    }
+                if (dst < 0) return false;
+                dstBusy[size_t(dst)] = true;
             }
-            if (q.empty() || q.front().frame != f) throw std::logic_error("frame queue out of order");
-            const InFlight x = q.front();
-            q.pop_front();
+            x = InFlight{nextSubmit, g, dst, {}, monotonicNs(), split.shares()[0]};
+            ++gpus[g].inUse;
+            if (autoSplit) split.commit();
+            ++nextSubmit;
+            return true;
+        };
+        // Records + submits a reserved frame (outside 'mu').
+        auto submitFrame = [&](InFlight& x) {
+            if (x.gpu == 0) {
+                std::lock_guard<std::mutex> lk(gfx0Mu);
+                gpus[0].scene->submit(x.frame, steps);
+                x.done = {gpus[0].scene->timeline(), x.frame + 1};
+            } else {
+                gpus[x.gpu].scene->submit(x.frame, steps);
+                x.done = transport->send(x.frame, gpus[x.gpu].scene->image(x.frame), gpus[x.gpu].scene->timeline(),
+                                         x.frame + 1, dstImages[size_t(x.dst)].image,
+                                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            }
+        };
+        std::thread submitter;
+        if (a.submitThread) {
+            submitter = std::thread([&] {
+                try {
+                    for (;;) {
+                        InFlight x{};
+                        {
+                            std::unique_lock<std::mutex> lk(mu);
+                            cv.wait(lk, [&] { return stop || nextSubmit >= total || reserve(x); });
+                            if (stop || x.submitNs == 0) return;  // done (nothing reserved)
+                        }
+                        submitFrame(x);
+                        {
+                            std::lock_guard<std::mutex> lk(mu);
+                            q.push_back(x);
+                        }
+                        cv.notify_all();
+                    }
+                } catch (const std::exception& e) {
+                    std::lock_guard<std::mutex> lk(mu);
+                    submitError = e.what();
+                    stop = true;
+                    cv.notify_all();
+                }
+            });
+        }
+        struct Joiner {  // stops and joins the submit thread on every exit path
+            std::thread& t;
+            std::mutex& m;
+            std::condition_variable& c;
+            bool& stopFlag;
+            ~Joiner() {
+                if (!t.joinable()) return;
+                {
+                    std::lock_guard<std::mutex> lk(m);
+                    stopFlag = true;
+                }
+                c.notify_all();
+                t.join();
+            }
+        } joiner{submitter, mu, cv, stop};
+
+        for (uint64_t f = 0; f < total; ++f) {
+            const int64_t p0 = monotonicNs();
+            if (!a.submitThread) {
+                for (;;) {
+                    InFlight x{};
+                    if (!reserve(x)) break;
+                    submitFrame(x);
+                    q.push_back(x);
+                }
+            }
+            const int64_t p1 = monotonicNs();
+            InFlight x{};
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] { return !q.empty() || stop; });
+                if (!submitError.empty()) throw std::runtime_error("submit thread: " + submitError);
+                if (q.empty() || q.front().frame != f) throw std::logic_error("frame queue out of order");
+                x = q.front();
+                q.pop_front();
+            }
+
             Gpu& gr = gpus[x.gpu];
 
             const int64_t w0 = monotonicNs();
@@ -472,6 +554,7 @@ int main(int argc, char** argv) {
             rec.doneNs = readyNs;
             rec.gpuMs = double(r.tsEnd - r.tsBegin) * gr.dev->timestampPeriodNs() / 1e6;
             rec.readyNs = readyNs;
+            rec.submitPhaseNs = p1 - p0;
             rec.waitRenderNs = w1 - w0;
             rec.waitCopyNs = readyNs - w1;
             rec.share0 = x.share0;
@@ -486,7 +569,10 @@ int main(int argc, char** argv) {
             } else {
                 rec.costNs = int64_t(rec.gpuMs * 1e6);
             }
-            split.observe(x.gpu, rec.costNs);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                split.observe(x.gpu, rec.costNs);
+            }
 
             int64_t show = pacer.schedule(x.gpu, readyNs);
             if (a.maxFps > 0.0)  // frame-rate cap (burn load): never faster than maxFps
@@ -499,7 +585,7 @@ int main(int argc, char** argv) {
                                              (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame)));
             if (doHash) {
                 const VkImage img = x.gpu == 0 ? gr.scene->image(f) : dstImages[size_t(x.dst)].image;
-                const uint8_t* px = readback->read(img, x.done.sem, x.done.value);
+                const uint8_t* px = readback->read(img, x.done.sem, x.done.value, gfx0Mu);
                 rec.hash = fnv1a(px, size_t(a.width) * a.height * kBpp);
                 ++hashed;
                 if (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame))
@@ -518,8 +604,12 @@ int main(int argc, char** argv) {
             }
             log.add(rec);
 
-            --gr.inUse;  // shown: its target (and display image) may be reused
-            if (x.dst >= 0) dstBusy[size_t(x.dst)] = false;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                --gr.inUse;  // shown: its target (and display image) may be reused
+                if (x.dst >= 0) dstBusy[size_t(x.dst)] = false;
+            }
+            cv.notify_all();
         }
         const double wallS = double(monotonicNs() - runStart) / 1e9;
 
@@ -546,6 +636,7 @@ int main(int argc, char** argv) {
             {"resolution", res}, {"scene", "raymarch-v1"}, {"mode", afr ? "afr" : "single"},
             {"gpu_list", gpuList}, {"split", splitName}, {"headroom", autoSplit ? std::to_string(a.headroom) : "null"},
             {"max_fps", std::to_string(a.maxFps)}, {"spin_us", std::to_string(a.spinUs)},
+            {"submit_thread", a.submitThread ? "true" : "false"},
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},

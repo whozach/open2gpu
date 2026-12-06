@@ -12,7 +12,7 @@ mkdir -p "$OUT"
 
 # cost label : steps (0.0205 ms per step on GPU1 at 2560x1440) : measured frames
 COSTS=${COSTS:-"6ms:291:900 12ms:584:600 24ms:1169:300"}
-SPLITS=${SPLITS:-"1:1 2:3 4:5 auto"}
+SPLITS=${SPLITS:-"1:1 2:3 4:5 auto auto+st"}
 BURN_SPLITS=${BURN_SPLITS:-"2:3 auto"}
 
 
@@ -30,16 +30,18 @@ run() {  # label, mode, afrtest args...
 for c in $COSTS; do
   IFS=: read -r name steps frames <<<"$c"
   for sp in $SPLITS; do
-    run "$name-afr-${sp/:/-}" afr --gpus gpu0,gpu1 --split "$sp" --steps "$steps" --frames "$frames" --warmup 30
+    # shellcheck disable=SC2046
+    run "$name-afr-$(split_label "$sp")" afr --gpus gpu0,gpu1 $(split_args "$sp") --steps "$steps" --frames "$frames" --warmup 30
   done
 done
 
-# 2) Load change: 12 ms scene, ~11 s run. After 3 s a burn starts on GPU0
+# 2) Load change: 12 ms scene, ~11 s run. After ~4 s of AFR a burn starts on GPU0
 #    only (6 ms frames capped at 60 fps, headless, ~45 MiB VRAM) for 4 s.
 for sp in $BURN_SPLITS; do
   label="burn-12ms-afr-${sp/:/-}"
   prerun
-  ( sleep 3; exec "$B" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 \
+  # 3 s idle sample by the runner + ~1 s start-up, then ~4 s of AFR before the burn.
+  ( sleep 8; exec "$B" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 \
         --out "$OUT/$label-burner" > "$OUT/$label-burner.log" 2>&1 ) &
   burner=$!
   O2G_PRERUN= run "$label" afr --gpus gpu0,gpu1 --split "$sp" --steps 584 --frames 1500 --warmup 30

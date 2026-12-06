@@ -6,6 +6,7 @@
 #include "vk/resources.h"
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 namespace afrtest {
@@ -48,6 +49,8 @@ private:
     };
     const Slot& slotOf(uint64_t frame) const;
     uint64_t submitted_ = 0;  // frames submitted on this GPU (slot = submitted_ % inflight)
+    // submit() may run on another thread than wait()/image(): guards Slot::frame.
+    mutable std::mutex slotMu_;
 
     o2g::core::Device& dev_;
     Config cfg_;

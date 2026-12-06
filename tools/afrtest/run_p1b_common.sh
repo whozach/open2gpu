@@ -16,3 +16,7 @@ run() {  # label, mode, afrtest args...   (needs OUT)
   grep -E '^result|1% low' "$OUT/$label/stdout.log" 2>/dev/null | head -2 || true
   echo "ok $label"
 }
+
+# Split tokens: "2:3", "auto", or with "+st" for a separate submit thread ("auto+st").
+split_args() { local t=$1; local a="--split ${t%+st}"; [ "$t" != "${t%+st}" ] && a="$a --submit-thread"; echo "$a"; }
+split_label() { local t=${1/:/-}; echo "${t/+st/-st}"; }
