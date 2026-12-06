@@ -57,6 +57,7 @@ Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 
 - The looser per-GPU rule may be built only as a setting that is off by default.
 - It may be turned on for a title only after step F (the fork's detection, with D3D12 barrier events) shows no cross-frame dependency for that title.
 - Its gain over the strict rule must be measured on GPUs before anyone recommends it.
+- Built (local fork): `O2G_FENCE=strict|own`, default `strict`. The model has both rules. The skeleton counts every queue wait under both and acts on neither. The app-visible fence value keeps app order under both rules, because `own` only changes what a queue wait waits for. Hook test: with three frames in flight, 97 of 97 "frame two back" waits are cross-GPU under `strict` and local under `own`.
 
 ## 5. Risks
 
