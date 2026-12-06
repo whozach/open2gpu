@@ -112,7 +112,7 @@ tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
 1. Refuses to start while another GPU test is running (`--force` overrides).
 2. Calibrates afrtest once on GPU1 (`--target-ms`, default 12) and passes that fixed `--steps`
    to every run, so all runs do the same work per frame.
-3. Runs GPU1 alone, GPU0 alone and both GPUs (`--afr-args`, default `--gpu afr`) through
+3. Runs GPU1 alone, GPU0 alone and both GPUs (`--afr-args`, default `--gpus gpu0,gpu1`, plus e.g. `--split 4:5`) through
    `o2g-bench run`. The two-GPU run is skipped with a message while afrtest has no two-GPU mode.
 4. Writes `results.md`: one table with avg FPS, lows, p99, interval CV, runts, load and
    pre-run load per GPU, and the speedup against the first run and the best single-GPU run.

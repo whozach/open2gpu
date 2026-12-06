@@ -14,7 +14,7 @@
 #   --target-ms X      calibration target per frame on one GPU (default 12)
 #   --steps N          skip calibration and use this cost
 #   --runs LIST        which runs, in order (default "gpu1 gpu0 afr"; first one is the reference)
-#   --afr-args "..."   afrtest options for the two-GPU run (default "--gpu afr")
+#   --afr-args "..."   afrtest options for the two-GPU run (default "--gpus gpu0,gpu1"; add e.g. --split 4:5)
 #   --out DIR          results folder (default ./bench-runs/afr-compare-<time>)
 #   --force            run even if another GPU test seems to be running
 # Output: DIR/<run>/ (o2g-bench run folders), DIR/results.md (table + settings), stdout.
@@ -24,7 +24,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 BENCH="$HERE/o2g-bench"
 
 AFRTEST="$ROOT/build/afrtest/afrtest"; SIZE=2560x1440; FRAMES=600; WARMUP=60; TARGET=12; STEPS=""
-RUNS="gpu1 gpu0 afr"; AFR_ARGS="--gpu afr"; OUT=""; FORCE=0
+RUNS="gpu1 gpu0 afr"; AFR_ARGS="--gpus gpu0,gpu1"; OUT=""; FORCE=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         --afrtest) AFRTEST=$2; shift 2 ;;
