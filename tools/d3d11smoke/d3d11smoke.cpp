@@ -1,0 +1,315 @@
+// d3d11smoke: tiny headless Direct3D 11 test for Open2GPU's DXVK work.
+//
+// Renders N frames of a fullscreen pixel shader into an offscreen texture
+// (no window, no swap chain), updates a constant buffer each frame with
+// Map(WRITE_DISCARD) (the upload path AFR must broadcast), measures GPU time
+// per frame with timestamp queries, then reads the image back and checks it.
+//
+// Builds as a Windows exe (mingw / llvm-mingw, run under Wine/Proton with
+// DXVK) or as a Linux program against DXVK-native (libdxvk_d3d11/dxgi).
+// Shaders are compiled at run time with d3dcompiler_47 on Windows/Wine; the
+// native build loads the DXBC blobs written by a Windows run (--dump-dxbc).
+//
+// SPDX-License-Identifier: MIT
+
+#include <d3d11.h>
+#include <dxgi.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <d3dcompiler.h>
+#endif
+
+namespace {
+
+[[maybe_unused]] const char* kShaderSrc = R"(
+cbuffer Frame : register(b0) {
+  float4 params; // x = frame index, y = loop count, z = width, w = height
+};
+
+float4 vs_main(uint id : SV_VertexID) : SV_Position {
+  float2 uv = float2((id << 1) & 2, id & 2);
+  return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+float4 ps_main(float4 pos : SV_Position) : SV_Target {
+  // Expensive but deterministic loop so the GPU is the bottleneck.
+  float acc = 0.0;
+  float2 p = pos.xy / params.zw;
+  int n = (int)params.y;
+  [loop] for (int i = 0; i < n; i++) {
+    acc += sin(p.x * 12.9898 + p.y * 78.233 + (float)i * 0.001);
+  }
+  // RGB is exact and checkable; alpha keeps the loop alive.
+  uint fx = (uint)pos.x, fy = (uint)pos.y, fr = (uint)params.x;
+  return float4((fx & 255) / 255.0, (fy & 255) / 255.0, (fr & 255) / 255.0,
+                saturate(abs(acc) * 1e-6));
+}
+)";
+
+struct Args {
+  int adapter = 0;
+  int width = 1280;
+  int height = 720;
+  int frames = 300;
+  int loops = 64;
+  bool listOnly = false;
+  std::string dumpDir;   // write vs.dxbc / ps.dxbc here (needs D3DCompile)
+  std::string dxbcDir;   // load vs.dxbc / ps.dxbc from here
+};
+
+void usage() {
+  std::printf(
+      "usage: d3d11smoke [--list] [--adapter N] [--size WxH] [--frames N]\n"
+      "                  [--loops N] [--dump-dxbc DIR] [--dxbc DIR]\n");
+}
+
+bool parseArgs(int argc, char** argv, Args& a) {
+  for (int i = 1; i < argc; i++) {
+    std::string s = argv[i];
+    auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+    const char* v = nullptr;
+    if (s == "--list") a.listOnly = true;
+    else if (s == "--adapter" && (v = next())) a.adapter = std::atoi(v);
+    else if (s == "--frames" && (v = next())) a.frames = std::atoi(v);
+    else if (s == "--loops" && (v = next())) a.loops = std::atoi(v);
+    else if (s == "--size" && (v = next())) {
+      if (std::sscanf(v, "%dx%d", &a.width, &a.height) != 2) return false;
+    }
+    else if (s == "--dump-dxbc" && (v = next())) a.dumpDir = v;
+    else if (s == "--dxbc" && (v = next())) a.dxbcDir = v;
+    else return false;
+  }
+  return a.width > 0 && a.height > 0 && a.frames > 0 && a.loops >= 0;
+}
+
+std::string narrow(const WCHAR* w) {
+  std::string out;
+  for (; *w; w++) out.push_back(*w < 128 ? char(*w) : '?');
+  return out;
+}
+
+bool readFile(const std::string& path, std::vector<uint8_t>& out) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  std::fseek(f, 0, SEEK_END);
+  long n = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  out.resize(n > 0 ? size_t(n) : 0);
+  bool ok = n > 0 && std::fread(out.data(), 1, out.size(), f) == out.size();
+  std::fclose(f);
+  return ok;
+}
+
+[[maybe_unused]] bool writeFile(const std::string& path, const void* data, size_t size) {
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return false;
+  bool ok = std::fwrite(data, 1, size, f) == size;
+  std::fclose(f);
+  return ok;
+}
+
+bool getShaders(const Args& a, std::vector<uint8_t>& vs, std::vector<uint8_t>& ps) {
+  if (!a.dxbcDir.empty()) {
+    return readFile(a.dxbcDir + "/vs.dxbc", vs) && readFile(a.dxbcDir + "/ps.dxbc", ps);
+  }
+#ifdef _WIN32
+  HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
+  if (!lib) { std::printf("error: d3dcompiler_47.dll not found\n"); return false; }
+  auto compile = reinterpret_cast<pD3DCompile>(GetProcAddress(lib, "D3DCompile"));
+  if (!compile) return false;
+  auto build = [&](const char* entry, const char* target, std::vector<uint8_t>& out) {
+    ID3DBlob* code = nullptr;
+    ID3DBlob* errors = nullptr;
+    HRESULT hr = compile(kShaderSrc, std::strlen(kShaderSrc), "d3d11smoke.hlsl", nullptr,
+                         nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                         &code, &errors);
+    if (errors) {
+      std::printf("compiler: %.*s\n", int(errors->GetBufferSize()),
+                  static_cast<const char*>(errors->GetBufferPointer()));
+      errors->Release();
+    }
+    if (FAILED(hr) || !code) return false;
+    auto p = static_cast<const uint8_t*>(code->GetBufferPointer());
+    out.assign(p, p + code->GetBufferSize());
+    code->Release();
+    return true;
+  };
+  if (!build("vs_main", "vs_5_0", vs) || !build("ps_main", "ps_5_0", ps)) return false;
+  if (!a.dumpDir.empty()) {
+    if (!writeFile(a.dumpDir + "/vs.dxbc", vs.data(), vs.size()) ||
+        !writeFile(a.dumpDir + "/ps.dxbc", ps.data(), ps.size())) {
+      std::printf("error: cannot write DXBC to %s\n", a.dumpDir.c_str());
+      return false;
+    }
+  }
+  return true;
+#else
+  std::printf("error: native build has no HLSL compiler; pass --dxbc DIR "
+              "(blobs from a Windows run with --dump-dxbc)\n");
+  return false;
+#endif
+}
+
+template <typename T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Args a;
+  if (!parseArgs(argc, argv, a)) { usage(); return 2; }
+
+  IDXGIFactory1* factory = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+    std::printf("error: CreateDXGIFactory1 failed\n");
+    return 1;
+  }
+
+  IDXGIAdapter1* chosen = nullptr;
+  for (UINT i = 0;; i++) {
+    IDXGIAdapter1* ad = nullptr;
+    if (factory->EnumAdapters1(i, &ad) == DXGI_ERROR_NOT_FOUND) break;
+    DXGI_ADAPTER_DESC1 d = {};
+    ad->GetDesc1(&d);
+    std::printf("adapter %u: %s vendor=0x%04x device=0x%04x vram=%llu MiB\n", i,
+                narrow(d.Description).c_str(), d.VendorId, d.DeviceId,
+                (unsigned long long)(d.DedicatedVideoMemory >> 20));
+    if (int(i) == a.adapter) chosen = ad; else ad->Release();
+  }
+  if (a.listOnly) { release(chosen); release(factory); return 0; }
+  if (!chosen) { std::printf("error: adapter %d not found\n", a.adapter); return 1; }
+
+  std::vector<uint8_t> vsCode, psCode;
+  if (!getShaders(a, vsCode, psCode)) { std::printf("error: shaders unavailable\n"); return 1; }
+
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0, got = {};
+  HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &want, 1,
+                                 D3D11_SDK_VERSION, &dev, &got, &ctx);
+  if (FAILED(hr)) { std::printf("error: D3D11CreateDevice hr=0x%08x\n", unsigned(hr)); return 1; }
+
+  int rc = 1;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  ID3D11Texture2D* rt = nullptr;
+  ID3D11Texture2D* staging = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11Query* disjoint = nullptr;
+  std::vector<ID3D11Query*> tsBegin(a.frames, nullptr), tsEnd(a.frames, nullptr);
+  ID3D11Query* done = nullptr;
+
+  do {
+    if (FAILED(dev->CreateVertexShader(vsCode.data(), vsCode.size(), nullptr, &vs)) ||
+        FAILED(dev->CreatePixelShader(psCode.data(), psCode.size(), nullptr, &ps))) {
+      std::printf("error: shader creation failed\n"); break;
+    }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) { std::printf("error: cbuffer\n"); break; }
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = a.width; td.Height = a.height; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) { std::printf("error: rt\n"); break; }
+    td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &staging))) { std::printf("error: staging\n"); break; }
+    if (FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv))) { std::printf("error: rtv\n"); break; }
+
+    D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    for (int f = 0; f < a.frames; f++) { dev->CreateQuery(&qd, &tsBegin[f]); dev->CreateQuery(&qd, &tsEnd[f]); }
+    qd.Query = D3D11_QUERY_EVENT;
+    dev->CreateQuery(&qd, &done);
+
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, float(a.width), float(a.height), 0.0f, 1.0f };
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+
+    auto t0 = std::chrono::steady_clock::now();
+    ctx->Begin(disjoint);
+    for (int f = 0; f < a.frames; f++) {
+      D3D11_MAPPED_SUBRESOURCE m = {};
+      if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { std::printf("error: map\n"); break; }
+      float params[4] = { float(f), float(a.loops), float(a.width), float(a.height) };
+      std::memcpy(m.pData, params, sizeof(params));
+      ctx->Unmap(cb, 0);
+
+      ctx->End(tsBegin[f]);
+      const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+      ctx->ClearRenderTargetView(rtv, clear);
+      ctx->Draw(3, 0);
+      ctx->End(tsEnd[f]);
+      ctx->Flush();  // one submission per "frame", like a present would cause
+    }
+    ctx->End(disjoint);
+    ctx->End(done);
+    while (ctx->GetData(done, nullptr, 0, 0) == S_FALSE) {}
+    double wallMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    while (ctx->GetData(disjoint, &dj, sizeof(dj), 0) == S_FALSE) {}
+    std::vector<double> gpuMs;
+    for (int f = 0; f < a.frames && !dj.Disjoint && dj.Frequency; f++) {
+      UINT64 b = 0, e = 0;
+      while (ctx->GetData(tsBegin[f], &b, sizeof(b), 0) == S_FALSE) {}
+      while (ctx->GetData(tsEnd[f], &e, sizeof(e), 0) == S_FALSE) {}
+      gpuMs.push_back(double(e - b) * 1000.0 / double(dj.Frequency));
+    }
+    double sum = 0.0, mx = 0.0;
+    for (double v : gpuMs) { sum += v; if (v > mx) mx = v; }
+
+    // Read back and check: RGB depends only on pixel position and last frame.
+    ctx->CopyResource(staging, rt);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) { std::printf("error: readback map\n"); break; }
+    uint64_t hash = 1469598103934665603ull;
+    long bad = 0;
+    uint8_t lastFrame = uint8_t((a.frames - 1) & 255);
+    for (int y = 0; y < a.height; y++) {
+      const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
+      for (int x = 0; x < a.width; x++) {
+        const uint8_t* px = row + x * 4;
+        if (px[0] != uint8_t(x & 255) || px[1] != uint8_t(y & 255) || px[2] != lastFrame) bad++;
+        for (int c = 0; c < 3; c++) { hash ^= px[c]; hash *= 1099511628211ull; }
+      }
+    }
+    ctx->Unmap(staging, 0);
+
+    std::printf("result: adapter=%d size=%dx%d frames=%d loops=%d\n", a.adapter, a.width,
+                a.height, a.frames, a.loops);
+    std::printf("result: wall_ms=%.1f wall_fps=%.1f gpu_ms_avg=%.3f gpu_ms_max=%.3f disjoint=%d\n",
+                wallMs, a.frames * 1000.0 / wallMs, gpuMs.empty() ? -1.0 : sum / gpuMs.size(),
+                gpuMs.empty() ? -1.0 : mx, int(dj.Disjoint));
+    std::printf("result: pixels_bad=%ld rgb_fnv1a=%016llx %s\n", bad, (unsigned long long)hash,
+                bad == 0 ? "PASS" : "FAIL");
+    rc = bad == 0 ? 0 : 3;
+  } while (false);
+
+  for (auto* q : tsBegin) release(q);
+  for (auto* q : tsEnd) release(q);
+  release(done); release(disjoint); release(rtv); release(staging); release(rt);
+  release(cb); release(ps); release(vs); release(ctx); release(dev);
+  release(chosen); release(factory);
+  return rc;
+}
