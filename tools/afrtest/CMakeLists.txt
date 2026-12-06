@@ -1,0 +1,37 @@
+# Open2GPU P1 synthetic AFR test. SPDX-License-Identifier: MIT
+#
+# Build:  cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest
+# Run:    build/afrtest/afrtest --list
+cmake_minimum_required(VERSION 3.20)
+project(o2g_afrtest CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Vulkan REQUIRED)
+find_program(GLSLC glslc REQUIRED)
+
+if(NOT TARGET o2g_core)
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core ${CMAKE_CURRENT_BINARY_DIR}/core)
+endif()
+
+set(SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+set(SHADER_INCS)
+foreach(s fullscreen.vert scene.frag)
+  set(out ${SHADER_OUT}/${s}.inc)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT}
+    COMMAND ${GLSLC} --target-env=vulkan1.3 -O -mfmt=num -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}
+    COMMENT "glslc ${s}")
+  list(APPEND SHADER_INCS ${out})
+endforeach()
+
+add_executable(afrtest src/main.cpp src/scene.cpp ${SHADER_INCS})
+target_include_directories(afrtest PRIVATE ${SHADER_OUT})
+target_link_libraries(afrtest PRIVATE o2g::core)
+target_compile_options(afrtest PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
