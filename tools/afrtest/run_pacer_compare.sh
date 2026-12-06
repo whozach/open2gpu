@@ -4,6 +4,8 @@
 #           hashed; the same frame numbers must hash the same
 #   repeat  AFR 2:3, 2 frames in flight, 6 / 12 / 24 ms, tick and ema, 3 runs each, interleaved
 #   burn    12 ms with a 4 s load on GPU0 (6 ms frames at 60 fps), tick and ema, 1 run each
+#   options (not in the default PARTS) 6 / 12 ms, tick with --tick-div 2, --unshown 2, --latest-ready,
+#           1 run each, for the record (no rule)
 # Then `p1b_report.py pacer OUTDIR` prints PASS / FAIL per rule (see GPU-PLAN.md) and exits
 # 0 pass, 1 fail, 2 runs missing.
 # Every GPU run goes through run_p1b_common.sh: guard before and after, stop file, >= 10 s
@@ -44,6 +46,19 @@ if want repeat; then
         OUT=$O run "$name-afr-2-3-$p-r$r" afr --gpus gpu0,gpu1 --split 2:3 $(pargs $p) --inflight 2 \
             --steps "$steps" --frames "$frames" --warmup 30
       done
+    done
+  done
+fi
+
+if want options; then
+  O=$OUT/options
+  mkdir -p "$O"
+  for c in "6ms:291:900" "12ms:584:600"; do
+    IFS=: read -r name steps frames <<<"$c"
+    for opt in "div2:--tick-div 2" "unshown2:--unshown 2" "latest:--latest-ready"; do
+      # shellcheck disable=SC2046,SC2086
+      OUT=$O run "$name-afr-2-3-tick-${opt%%:*}" afr --gpus gpu0,gpu1 --split 2:3 $(pargs tick) ${opt#*:} \
+          --inflight 2 --steps "$steps" --frames "$frames" --warmup 30
     done
   done
 fi

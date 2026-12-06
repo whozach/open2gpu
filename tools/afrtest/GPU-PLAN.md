@@ -59,9 +59,23 @@ Pass/fail (`p1b_report.py pacer`, exit 0 pass / 1 fail / 2 incomplete):
 
 C0 failing stops all timing runs (a correctness bug). Any of T1-T4 failing stops
 the pacer runs; report before going on. Reported without pass/fail: 1% low,
-interval cv, latency p50/p99 for `tick` vs `ema`, and the burn windows. Expected
+interval cv, latency p50/p99 for `tick` vs `ema`, the burn windows, and an
+advisory "suggested tick rate" per cost: the highest refresh / N (N = 1..8)
+at or below the stream's 1% low under `ema`. It is report text only; a person
+may set `O2G_PACER_DIV` from it, no tool applies it. Expected
 from the CPU study (docs/tick-pacing.md): at 12 ms (about 137 fps) `tick` shows
 1- and 2-tick intervals, 1% low near 82.5 fps; `ema` near its average.
+
+## 2b. Tick options (after section 2 passes; for the record, no verdict)
+
+Same 12 ms and 6 ms AFR 2:3 scenes, 1 run each, guarded like the rest
+(`PARTS=options tools/afrtest/run_pacer_compare.sh OUT/pacer`, 6 runs):
+`--tick-div 2`, `--unshown 2`, `--latest-ready`. Compared with section 2's
+`tick` runs: average fps, 1% low, cv, latency p50/p99, dropped frames
+(`dropped_frames_counted` in `app/summary.json`). Expected from the CPU study
+(docs/tick-pacing.md): at 6 ms, `--unshown 2` and `--latest-ready` cut latency
+by about one tick at 165 fps; at 12 ms, `--tick-div 2` is even at 82.5 fps and
+`--unshown 2` loses fps.
 
 ## 3. Automatic split acceptance (snapped auto vs fixed 2:3)
 
