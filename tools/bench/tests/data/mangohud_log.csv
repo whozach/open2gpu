@@ -1,0 +1,8 @@
+os,cpu,gpu,ram,kernel,driver,cpuscheduler
+Linux,example-cpu,example-gpu,0,example-kernel,,performance
+fps,frametime,cpu_load,cpu_power,gpu_load,cpu_temp,gpu_temp,gpu_core_clock,gpu_mem_clock,gpu_vram_used,gpu_power,ram_used,swap_used,process_rss,cpu_mhz,elapsed
+62.5000,16.0000,10,0,90,50,60,2500,14000,1.2,250,8,0,0,4000,16000000
+62.5000,16.0000,10,0,90,50,60,2500,14000,1.2,250,8,0,0,4000,32000000
+58.8235,17.0000,10,0,90,50,60,2500,14000,1.2,250,8,0,0,4000,49000000
+66.6667,15.0000,10,0,90,50,60,2500,14000,1.2,250,8,0,0,4000,64000000
+31.2500,32.0000,10,0,90,50,60,2500,14000,1.2,250,8,0,0,4000,96000000

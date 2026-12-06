@@ -1,0 +1,5 @@
+# one frame time in ms per line
+8
+8
+8
+16
