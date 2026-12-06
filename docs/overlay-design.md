@@ -50,8 +50,11 @@ everything including AFR pacing. It is not visible inside a fullscreen game on a
    DXVK fork at present (we own that code), still not a separate layer. **Do not build B.**
 
 ## Open points
-- The MangoHud preset needs a test on this PC with two identical GPUs: whether `gpu_list=0,1` labels them in a
-  stable order (MangoHud's index may not match NVML's), and the overlay's own cost on GPU0.
+- Checked: MangoHud's `gpu_list` index matches NVML's order on this PC (0 = the desktop GPU, 1 = the
+  second card). Without `gpu_list`, MangoHud showed the second card even when the app ran on the first,
+  and `pci_dev` with the full address did not change it, so the preset must set `gpu_list=0,1`.
+  Still open: the overlay's own cost on GPU0, and whether both GPUs show at once with `gpu_list=0,1`
+  (only one GPU per log was checked).
 - The per-frame stats record format should be agreed with the render-core and DXVK owners before P1 AFR code
   writes it; suggestion: reuse the METRICS.md frame fields so the runner, the panel and CSV logs share one reader.
 - Not checked: Windows (MangoHud is Linux-only; a Windows overlay would follow option C or the fork-drawn text).

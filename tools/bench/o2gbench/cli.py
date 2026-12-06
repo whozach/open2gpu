@@ -199,8 +199,8 @@ def cmd_run(a, quiet=False):
     if a.frames == "mangohud":
         env["MANGOHUD"] = "1"
         # keep logging on: in MangoHud 0.8.x no_display also turns logging off (found by the baseline harness)
-        env["MANGOHUD_CONFIG"] = (f"output_folder={appdir},autostart_log={int(a.skip_seconds)},log_interval=0,"
-                                  f"log_duration={int(a.duration or 60)}")
+        env["MANGOHUD_CONFIG"] = (f"output_folder={appdir},autostart_log={max(1, int(a.skip_seconds))},log_interval=0,"
+                                  f"log_duration={int(a.duration or 60)}" + (f",{a.mangohud_config}" if a.mangohud_config else ""))
     if a.min_free_mib:
         for k, d in gpu_info.items():
             if d["free_mib"] < a.min_free_mib:
@@ -334,6 +334,7 @@ def add_run_opts(ap):
     ap.add_argument("--gpu", default="all", help="all (no pin) | GPU index | PCI address; pins Vulkan via Mesa device-select")
     ap.add_argument("--frames", default="auto", choices=["auto", "o2g", "gpuload", "mangohud", "plain", "none"],
                     help="frame-time source format (auto detects from the header)")
+    ap.add_argument("--mangohud-config", help="extra MangoHud settings appended to MANGOHUD_CONFIG, e.g. pci_dev=0000:07:00.0")
     ap.add_argument("--frames-file", help="frame file the command writes (default {APPDIR}/frames.csv = {FRAMES})")
     ap.add_argument("--skip-seconds", type=float, default=0.0, help="drop frames and GPU samples of the first N s (warm-up)")
     ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")
