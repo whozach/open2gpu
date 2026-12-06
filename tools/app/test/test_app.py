@@ -915,5 +915,124 @@ class TestDoctor(Base):
         self.assertIn("gpus", [c["id"] for c in d["checks"]])
 
 
+class TestReport(Base):
+    """Run reports from synthetic run folders: honest gaps, no personal paths."""
+
+    def make_run(self, name="20260101-120000-demo", enabled=True, frames=True, guard_rc=0, pacer=True,
+                 kind="wine", refused=""):
+        from o2gapp import launcher, paths
+        d = paths.runs_dir() / name
+        d.mkdir(parents=True)
+        home = str(Path.home())
+        csv = d / "frames.csv"
+        if frames:
+            t, rows = 1_000_000_000, ["frame,present_ns,gpu"]
+            for i in range(300):
+                t += 16_666_667 if i % 50 else 25_000_000
+                rows.append(f"{i},{t},{[0, 0, 1, 1, 1][i % 5]}")
+            csv.write_text("\n".join(rows) + "\n")
+        env = {"O2G_AFR": "afr", "O2G_SPLIT": "2:3", "O2G_CROSS": "link", "O2G_PACER": "tick",
+               "O2G_PACER_HZ": "60", "DXVK_CONFIG": "dxgi.maxFrameLatency = 2", "O2G_FRAMES_CSV": str(csv),
+               "WINEPREFIX": f"{home}/.local/share/open2gpu/prefixes/demo",
+               "DXVK_LOG_PATH": str(d)} if enabled else {"WINEPREFIX": f"{home}/Games/My Prefix"}
+        (d / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+        log = [f"open2gpu: guard pre rc=0", f"running {home}/Games/Demo Game/Demo.exe on {self.host}"]
+        if pacer:
+            log.append("O2G: pacer tick at 60 Hz: 12 of 300 presents held, avg 1.2 ms, max 4.0 ms")
+        log += ["open2gpu: exit=0", f"open2gpu: guard rc={guard_rc}"]
+        (d / "log.txt").write_text("\n".join(log) + "\n")
+        (d / "guard.pre.txt").write_text("serial 1234\n")
+        rec = {"id": name, "dir": str(d), "profile_id": "demo", "profile_name": "Demo Game", "kind": kind,
+               "enabled": enabled, "split": "2:3", "hidden": False, "frames_csv": str(csv) if frames else "",
+               "guard": "/opt/guard.sh", "started": 1_700_000_000.0, "ended": 1_700_000_065.0,
+               "exit_code": 0, "state": "refused" if refused else "ended", "stopped_by_user": False}
+        if refused:
+            rec["refused"] = refused
+        launcher.write_record(rec)
+        launcher._guard_fields(rec)
+        launcher.write_record(rec)
+        return d
+
+    def setUp(self):
+        super().setUp()
+        import socket
+        self.host = socket.gethostname()
+
+    def assert_private(self, text):
+        import getpass
+        self.assertNotIn(str(Path.home()), text)
+        self.assertNotIn(str(self.root), text)
+        user = getpass.getuser()
+        if len(user) > 2:
+            self.assertNotRegex(text, rf"\b{user}\b")
+        if len(self.host) > 2:
+            self.assertNotRegex(text, rf"\b{self.host}\b")
+
+    def test_full_run(self):
+        from o2gapp import report
+        d = self.make_run()
+        text = report.build(d)
+        self.assert_private(text)
+        self.assertIn("| Split (GPU0 : GPU1) | 2:3 |", text)
+        self.assertIn("| Pacer | tick at 60 Hz |", text)
+        self.assertIn("12 of 300 presents held", text)
+        self.assertIn("pre rc 0, post rc 0", text)
+        self.assertIn("GPU0 40 % / GPU1 60 %", text)
+        self.assertIn("| Frames | 300 |", text)
+        self.assertIn(f"O2G_FRAMES_CSV={report.RUN_FOLDER}/frames.csv", text)
+        self.assertRegex(text, r"WINEPREFIX=demo #[0-9a-f]{8}")
+        self.assertIn("GPU load, VRAM used", text)          # honest: the app keeps no GPU samples per run
+        self.assertIn("not measured", text)
+        self.assertIn("`guard.pre.txt`", text)
+        self.assertNotIn("serial 1234", text)                # guard files are listed, not copied
+        self.assertIn("| Duration | 1:05 (m:ss) |", text)
+
+    def test_off_run_and_no_frames_say_not_measured(self):
+        from o2gapp import report
+        d = self.make_run(enabled=False, frames=False, pacer=False)
+        text = report.build(d)
+        self.assert_private(text)
+        self.assertIn("| Two-GPU rendering | off |", text)
+        self.assertIn("not measured (Open2GPU was off for this run)", text)
+        self.assertIn("Pacer result: not measured", text)
+        self.assertRegex(text, r"WINEPREFIX=My Prefix #[0-9a-f]{8}")
+
+    def test_guard_stop_and_refusal_are_reported(self):
+        from o2gapp import report
+        d = self.make_run(guard_rc=3, refused=f"GPU_STOP is set ({Path.home()}/x/GPU_STOP)")
+        text = report.build(d)
+        self.assert_private(text)
+        self.assertIn("post rc 3 (STOP", text)
+        self.assertRegex(text, r"\| Refused \| GPU_STOP is set \(GPU_STOP #[0-9a-f]{8}\) \|")
+
+    def test_scrubber_rules(self):
+        from o2gapp import report
+        sc = report.Scrubber("/r/run1", home="/home/someone", user="someone", host="box-17")
+        self.assertEqual(sc.path("/r/run1/frames.csv"), "<run folder>/frames.csv")
+        self.assertEqual(sc.value("/a b/c d.exe"), f"c d.exe #{report.short_hash('/a b/c d.exe')}")
+        self.assertEqual(sc.text("GPU0 : GPU1 / 2:3"), "GPU0 : GPU1 / 2:3")
+        self.assertEqual(sc.text("someone@box-17 ran it"), "<user>@<host> ran it")
+        self.assertNotIn("/srv/data", sc.text("see /srv/data/x.log and <run folder>/log.txt"))
+        self.assertIn("<run folder>/log.txt", sc.text("see <run folder>/log.txt"))
+
+    def test_export_and_cli(self):
+        import contextlib
+        import io
+        from o2gapp import main, report
+        d = self.make_run()
+        out = report.export(d)
+        self.assertEqual(out, d / "report.md")
+        self.assertTrue(out.read_text().startswith("# Open2GPU run report"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(main.main(["report", d.name, "--stdout"]), 0)
+        self.assertIn("## Frames", buf.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main.main(["report", "no-such-run"]), 2)
+        self.assertIsNone(report.find_run("../etc"))
+        with self.assertRaises(FileNotFoundError):
+            report.build(self.root)
+
+
 if __name__ == "__main__":
     unittest.main()

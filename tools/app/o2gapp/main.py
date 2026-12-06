@@ -7,6 +7,8 @@
     open2gpu env <profile-id>    print the variables a launch would set
     open2gpu dry-run <profile-id> [--json]
                                  the exact command, run.sh, game.sh and variables; starts nothing
+    open2gpu report <run> [--stdout]
+                                 a shareable Markdown report of one run (no personal paths)
     open2gpu doctor [--json]     health check of this machine (read-only; exit 1 = something to fix)
 """
 import argparse
@@ -72,6 +74,19 @@ def cmd_env(a):
         return 2
     for k, v in launcher.preview_env(p, profiles.load_settings()).items():
         print(f"{k}={v}")
+    return 0
+
+
+def cmd_report(a):
+    from . import report
+    d = report.find_run(a.run)
+    if d is None:
+        print(f"no run '{a.run}'", file=sys.stderr)
+        return 2
+    if a.stdout:
+        sys.stdout.write(report.build(d))
+    else:
+        print(report.export(d))
     return 0
 
 
@@ -213,7 +228,12 @@ def main(argv=None):
     dr.add_argument("--json", action="store_true")
     dc = sub.add_parser("doctor", help="health check: is this machine ready? (read-only, no GPU call)")
     dc.add_argument("--json", action="store_true")
+    rp = sub.add_parser("report", help="write report.md (Markdown, no personal paths) into a run folder")
+    rp.add_argument("run", help="run id (see the Runs page) or run folder")
+    rp.add_argument("--stdout", action="store_true", help="print the report instead of writing it")
     a = ap.parse_args(argv)
+    if a.cmd == "report":
+        return cmd_report(a)
     if a.cmd == "doctor":
         return cmd_doctor(a)
     if a.cmd == "dry-run":

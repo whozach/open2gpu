@@ -127,6 +127,18 @@ class TestBackend(Base):
         self.assertEqual(len(self.b.gpus), 2)
         self.assertEqual(self.b.gpuState["state"], "ok")
 
+    def test_export_report_slot(self):
+        from o2gapp import launcher, paths
+        d = paths.runs_dir() / "20260101-000000-x"
+        d.mkdir(parents=True)
+        launcher.write_record({"id": d.name, "dir": str(d), "profile_name": "X", "kind": "native",
+                               "enabled": False, "state": "ended", "exit_code": 0})
+        r = self.b.exportReport(d.name)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((d / "report.md").is_file())
+        self.assertFalse(self.b.exportReport("nope")["ok"])
+        self.assertFalse(self.b.exportReport("")["ok"])
+
     def test_health_check_slot(self):
         r = self.b.healthCheck()
         self.assertIn(r["state"], ("ok", "warn", "error"))

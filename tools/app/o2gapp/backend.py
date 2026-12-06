@@ -357,6 +357,20 @@ class Backend(QObject):
             parts.append(f"── {name}\n{ANSI.sub('', txt).rstrip()}")
         return "\n\n".join(parts)
 
+    @Slot(str, result="QVariantMap")
+    def exportReport(self, run_id):
+        """Write report.md (Markdown, no personal paths) into the run's folder."""
+        from . import report
+        d = report.find_run(run_id) if run_id else None
+        if d is None:
+            return {"ok": False, "error": "No such run."}
+        try:
+            out = report.export(d)
+        except OSError as e:
+            return {"ok": False, "error": f"Could not write the report: {e.strerror or e}"}
+        self.toast.emit("Report saved as report.md in the run folder.", "info")
+        return {"ok": True, "path": str(out), "error": ""}
+
     @Slot(str)
     def openFolder(self, path):
         p = Path(path)

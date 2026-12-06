@@ -115,6 +115,11 @@ Item {
                 anchors.right: parent.right
                 spacing: Theme.s8
                 Btn { text: "Show in Live"; kind: "quiet"; onClicked: { app.showRun(rp.sel); rp.openLive() } }
+                Btn {
+                    text: "Export report"; kind: "quiet"
+                    enabled: rp.cur !== null && rp.cur.state !== "running"
+                    onClicked: app.exportReport(rp.sel)
+                }
                 Btn { text: "Open folder"; onClicked: app.openFolder(rp.cur.dir) }
             }
         }

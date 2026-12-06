@@ -13,6 +13,7 @@ tools/app/open2gpu --page live     # open on a page: games | live | runs | setti
 tools/app/open2gpu list            # profiles
 tools/app/open2gpu env <profile>   # the variables a launch would set
 tools/app/open2gpu dry-run <profile> [--json]  # the exact command, scripts and variables; starts nothing
+tools/app/open2gpu report <run> [--stdout]  # report.md of one run: settings, guard, pacer, frames; no personal paths
 tools/app/open2gpu doctor [--json]  # health check: render build, Wine, gamescope, two GPUs (sysfs), guard, GPU_STOP, disk
 tools/app/open2gpu run <profile> [--wait]   # launch without the window; an open window shows it
 ```
