@@ -9,6 +9,7 @@
 #include "afr/cpu_transport.h"
 #include "afr/pacer.h"
 #include "afr/router.h"
+#include "afr/split.h"
 #include "afr/transport.h"
 #include "link_transport.h"
 #include "metrics/frame_log.h"
@@ -44,7 +45,10 @@ constexpr uint32_t kBpp = 4;
 struct Args {
     bool list = false;
     std::vector<std::string> gpus{"gpu0"};  // first = display GPU
-    std::string split;                      // "" = equal
+    std::string split;                      // "" = equal, "auto" = SplitController
+    double headroom = 0.85;                 // --split auto: target load of the display GPU
+    double maxFps = 0.0;                    // single GPU: cap the frame rate (burn load), 0 = off
+    uint32_t spinUs = 0;                    // pacer sleep: spin the last N us instead of sleeping
     std::string transport = "link";         // link | cpu
     std::string linkSync = "syncfd";        // syncfd | cpu
     int pacer = -1;                         // -1 = on for 2+ GPUs, off for one
@@ -66,7 +70,11 @@ void usage() {
         "  --list                 list GPUs (sorted by PCI address) and exit\n"
         "  --gpu SPEC             single GPU: gpu0 | gpu1 | PCI address like 07:00.0 (default gpu0)\n"
         "  --gpus A,B             AFR on two GPUs; A shows the frames (display GPU), e.g. gpu0,gpu1\n"
-        "  --split a:b            frames per GPU in each round, e.g. 4:5 (default 1:1)\n"
+        "  --split a:b|auto       frames per GPU in each round, e.g. 4:5 (default 1:1); auto = measure\n"
+        "                         each GPU and keep adjusting (display GPU loaded to --headroom)\n"
+        "  --headroom X           --split auto: target load of the display GPU, 0.5-1 (default 0.85)\n"
+        "  --max-fps N            cap the frame rate (e.g. a background burn load), 0 = off\n"
+        "  --spin-us N            pacer: busy-wait the last N us before a show time (default 0)\n"
         "  --transport link|cpu   how B's frames reach A: pinned host ring (default) or CPU memcpy\n"
         "  --link-sync syncfd|cpu hand-off inside the link (default syncfd)\n"
         "  --pacer on|off         even frame spacing (default on with 2 GPUs, off with 1)\n"
@@ -110,6 +118,9 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--gpu") a.gpus = {val()};
         else if (k == "--gpus") a.gpus = splitList(val(), ',');
         else if (k == "--split") a.split = val();
+        else if (k == "--headroom") a.headroom = std::strtod(val(), nullptr);
+        else if (k == "--max-fps") a.maxFps = std::strtod(val(), nullptr);
+        else if (k == "--spin-us") a.spinUs = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--transport") a.transport = val();
         else if (k == "--link-sync") a.linkSync = val();
         else if (k == "--pacer") {
@@ -140,6 +151,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     if (a.transport != "link" && a.transport != "cpu") return false;
     if (a.linkSync != "syncfd" && a.linkSync != "cpu") return false;
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
+    if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000) return false;
     if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
     if (a.gpus.size() > 1 && a.steps == 0) {
         std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
@@ -178,10 +190,19 @@ double pct(std::vector<double> v, double p) {
     return v[lo] + (v[hi] - v[lo]) * (k - double(lo));
 }
 
-void sleepUntil(int64_t ns) {
-    timespec ts{time_t(ns / 1000000000LL), long(ns % 1000000000LL)};
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
+// Sleeps until 'ns' (CLOCK_MONOTONIC). With spinNs > 0 it sleeps until
+// ns - spinNs and busy-waits the rest (less wake-up jitter, costs CPU).
+// Returns how late it woke up.
+int64_t sleepUntil(int64_t ns, int64_t spinNs = 0) {
+    const int64_t sleepTo = ns - spinNs;
+    if (sleepTo > monotonicNs()) {
+        timespec ts{time_t(sleepTo / 1000000000LL), long(sleepTo % 1000000000LL)};
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
+        }
     }
+    int64_t now = monotonicNs();
+    while (now < ns) now = monotonicNs();
+    return now - ns;
 }
 
 // Copies a shown image (TRANSFER_SRC_OPTIMAL on the display GPU) to the
@@ -292,6 +313,7 @@ struct InFlight {
     int dst;       // display-GPU image index for frames from another GPU, else -1
     FrameTransport::Done done;
     int64_t submitNs;
+    double share0;
 };
 
 }  // namespace
@@ -313,10 +335,24 @@ int main(int argc, char** argv) {
         }
         const bool afr = a.gpus.size() > 1;
         const bool pacerOn = a.pacer < 0 ? afr : a.pacer == 1;
-        const FrameRouter router = a.split.empty() ? FrameRouter(uint32_t(a.gpus.size()))
-                                                   : FrameRouter(FrameRouter::parseSplit(a.split));
+        const bool autoSplit = a.split == "auto";
+        if (autoSplit && !afr) throw std::runtime_error("--split auto needs two GPUs (--gpus)");
+        const FrameRouter router = (a.split.empty() || autoSplit)
+                                       ? FrameRouter(uint32_t(a.gpus.size()))
+                                       : FrameRouter(FrameRouter::parseSplit(a.split));
         if (router.deviceCount() != a.gpus.size())
             throw std::runtime_error("--split needs one weight per GPU");
+        // Auto split starts at 1:1 and adapts; a fixed split only uses it to
+        // log the measured per-GPU cost.
+        SplitController::Options sopts;
+        sopts.gpuCount = uint32_t(a.gpus.size());
+        sopts.adaptive = autoSplit;
+        sopts.headroom = a.headroom;
+        std::vector<double> w;
+        for (uint32_t x : router.weights()) w.push_back(double(x));
+        sopts.initialShares = w;
+        SplitController split(sopts);
+        const std::string splitName = autoSplit ? std::string("auto") : router.splitString();
 
         // ---- devices (one per GPU, picked by PCI address) and scenes
         std::vector<Gpu> gpus(a.gpus.size());
@@ -364,7 +400,7 @@ int main(int argc, char** argv) {
             std::printf("gpu%d: VRAM used by test %.1f MiB\n", gpus[i].info->ordinal,
                         double(gpus[i].dev->deviceLocalAllocated()) / (1 << 20));
         std::printf("mode %s, split %s, transport %s, pacer %s, steps %u, %ux%u, %u in flight per GPU\n",
-                    afr ? "afr" : "single", router.splitString().c_str(),
+                    afr ? "afr" : "single", splitName.c_str(),
                     transport ? transport->name() : "none", pacerOn ? "on" : "off", steps, a.width,
                     a.height, a.inflight);
 
@@ -380,14 +416,15 @@ int main(int argc, char** argv) {
         const uint64_t total = uint64_t(a.warmup) + a.frames;
         FrameLog log;
         std::deque<InFlight> q;
-        std::vector<double> copyMs, holdMs;
+        std::vector<double> copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;
+        std::vector<int64_t> prevEnd(gpus.size(), 0);
         std::vector<std::vector<double>> renderMs(gpus.size());
         std::vector<uint64_t> perGpu(gpus.size(), 0);
         uint64_t nextSubmit = 0, hashed = 0;
         const int64_t runStart = monotonicNs();
         for (uint64_t f = 0; f < total; ++f) {
             while (nextSubmit < total) {
-                const uint32_t g = router.deviceFor(nextSubmit);
+                const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
                 if (gpus[g].inUse >= a.inflight) break;
                 int dst = -1;
                 if (g != 0) {
@@ -398,7 +435,7 @@ int main(int argc, char** argv) {
                         }
                     if (dst < 0) break;
                 }
-                InFlight x{nextSubmit, g, dst, {}, monotonicNs()};
+                InFlight x{nextSubmit, g, dst, {}, monotonicNs(), split.shares()[0]};
                 gpus[g].scene->submit(nextSubmit, steps);
                 if (g == 0) {
                     x.done = {gpus[0].scene->timeline(), nextSubmit + 1};
@@ -409,6 +446,7 @@ int main(int argc, char** argv) {
                     dstBusy[size_t(dst)] = true;
                 }
                 ++gpus[g].inUse;
+                if (autoSplit) split.commit();
                 q.push_back(x);
                 ++nextSubmit;
             }
@@ -417,7 +455,9 @@ int main(int argc, char** argv) {
             q.pop_front();
             Gpu& gr = gpus[x.gpu];
 
+            const int64_t w0 = monotonicNs();
             const SyntheticScene::Result r = gr.scene->wait(f);  // rendered (on its GPU)
+            const int64_t w1 = monotonicNs();
             if (x.gpu != 0 && waitTimeline(disp, x.done.sem, x.done.value, 5'000'000'000ull) == VK_TIMEOUT)
                 throw std::runtime_error("frame " + std::to_string(f) + ": copy to display GPU timed out");
             const int64_t readyNs = monotonicNs();  // complete on the display GPU
@@ -431,14 +471,28 @@ int main(int argc, char** argv) {
             rec.submitNs = x.submitNs;
             rec.doneNs = readyNs;
             rec.gpuMs = double(r.tsEnd - r.tsBegin) * gr.dev->timestampPeriodNs() / 1e6;
+            rec.readyNs = readyNs;
+            rec.waitRenderNs = w1 - w0;
+            rec.waitCopyNs = readyNs - w1;
+            rec.share0 = x.share0;
             if (gr.dev->hasCalibratedClock()) {
                 rec.gpuBeginNs = gr.dev->ticksToMonotonicNs(r.tsBegin);
                 rec.gpuEndNs = gr.dev->ticksToMonotonicNs(r.tsEnd);
+                // Busy time: from when this GPU could start it (submitted and
+                // its previous frame done) to its end. Desktop work that ran
+                // in between counts; idle time does not.
+                rec.costNs = rec.gpuEndNs - std::max(prevEnd[x.gpu], x.submitNs);
+                prevEnd[x.gpu] = rec.gpuEndNs;
+            } else {
+                rec.costNs = int64_t(rec.gpuMs * 1e6);
             }
+            split.observe(x.gpu, rec.costNs);
 
             int64_t show = pacer.schedule(x.gpu, readyNs);
-            if (show > readyNs) sleepUntil(show);
-            rec.presentNs = pacerOn ? std::max(show, monotonicNs()) : readyNs;
+            if (a.maxFps > 0.0)  // frame-rate cap (burn load): never faster than maxFps
+                show = std::max(show, runStart + int64_t(double(f) * 1e9 / a.maxFps));
+            if (show > monotonicNs()) rec.sleepLateNs = sleepUntil(show, int64_t(a.spinUs) * 1000);
+            rec.presentNs = (pacerOn || a.maxFps > 0.0) ? std::max(show, monotonicNs()) : readyNs;
 
             const uint64_t rel = f >= a.warmup ? f - a.warmup : ~0ull;
             const bool doHash = readback && ((a.hashEvery && f % a.hashEvery == 0) ||
@@ -455,6 +509,11 @@ int main(int argc, char** argv) {
                 ++perGpu[x.gpu];
                 renderMs[x.gpu].push_back(rec.gpuMs);
                 holdMs.push_back(double(rec.presentNs - readyNs) / 1e6);
+                latMs.push_back(double(rec.presentNs - rec.submitNs) / 1e6);
+                readyLatMs.push_back(double(readyNs - rec.submitNs) / 1e6);
+                waitRMs.push_back(double(rec.waitRenderNs) / 1e6);
+                waitCMs.push_back(double(rec.waitCopyNs) / 1e6);
+                if (rec.sleepLateNs) lateMs.push_back(double(rec.sleepLateNs) / 1e6);
                 if (x.gpu != 0 && rec.gpuEndNs) copyMs.push_back(double(readyNs - rec.gpuEndNs) / 1e6);
             }
             log.add(rec);
@@ -485,27 +544,39 @@ int main(int argc, char** argv) {
         gpusJson += "]";
         std::map<std::string, std::string> cfg{
             {"resolution", res}, {"scene", "raymarch-v1"}, {"mode", afr ? "afr" : "single"},
-            {"gpu_list", gpuList}, {"split", router.splitString()},
+            {"gpu_list", gpuList}, {"split", splitName}, {"headroom", autoSplit ? std::to_string(a.headroom) : "null"},
+            {"max_fps", std::to_string(a.maxFps)}, {"spin_us", std::to_string(a.spinUs)},
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};
         FrameTransport::Stats ts;
         if (transport) ts = transport->stats();
-        char extra[512];
+        char extra[2048];
         std::snprintf(extra, sizeof extra,
                       "\"copy_ms_p50\": %.4f, \"copy_ms_p95\": %.4f, \"transport_copies\": %llu, "
                       "\"transport_ms_p50\": %.4f, \"transport_ms_p95\": %.4f, \"transport_slow\": %llu, "
                       "\"hold_ms_p50\": %.4f, \"hold_ms_p95\": %.4f, \"hold_ms_max\": %.4f, "
+                      "\"latency_ms_p50\": %.4f, \"latency_ms_p95\": %.4f, \"latency_ms_p99\": %.4f, "
+                      "\"ready_latency_ms_p50\": %.4f, \"ready_latency_ms_p95\": %.4f, "
+                      "\"wait_render_ms_p50\": %.4f, \"wait_render_ms_p99\": %.4f, "
+                      "\"wait_copy_ms_p50\": %.4f, \"wait_copy_ms_p99\": %.4f, "
+                      "\"sleep_late_ms_p50\": %.4f, \"sleep_late_ms_p99\": %.4f, \"sleep_late_ms_max\": %.4f, "
+                      "\"split_final\": \"%s\", \"split_updates\": %llu, "
+                      "\"cost_ms_gpu0\": %.4f, \"cost_ms_gpu1\": %.4f, "
                       "\"wall_s\": %.3f",
                       pct(copyMs, 50), pct(copyMs, 95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
                       (unsigned long long)ts.slowCopies, pct(holdMs, 50), pct(holdMs, 95), pct(holdMs, 100),
-                      wallS);
+                      pct(latMs, 50), pct(latMs, 95), pct(latMs, 99), pct(readyLatMs, 50), pct(readyLatMs, 95),
+                      pct(waitRMs, 50), pct(waitRMs, 99), pct(waitCMs, 50), pct(waitCMs, 99), pct(lateMs, 50),
+                      pct(lateMs, 99), pct(lateMs, 100), split.sharesString().c_str(),
+                      (unsigned long long)split.updates(), split.costNs(0) / 1e6,
+                      gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0, wallS);
         log.writeSummaryJson(a.out + "/summary.json", s, cfg,
                              gpus[0].info->driverName + " " + gpus[0].info->driverInfo, gpusJson, extra);
 
         std::printf("result: %s %s split %s  steps %u  %zu frames  avg %.2f fps (%.3f ms)  p50 %.3f  p95 %.3f  p99 %.3f ms\n",
-                    afr ? "afr" : "single", gpuList.c_str(), router.splitString().c_str(), steps, s.frames,
+                    afr ? "afr" : "single", gpuList.c_str(), splitName.c_str(), steps, s.frames,
                     s.avgFps, 1000.0 / s.avgFps, s.p50Ms, s.p95Ms, s.p99Ms);
         std::printf("        1%% low %.2f fps  0.1%% low %.2f fps  interval_cv %.4f  stutter %.4f  runts %zu\n",
                     s.fps1pctLow, s.fps0p1pctLow, s.intervalCv, s.stutterRatio, s.runts);
@@ -518,6 +589,11 @@ int main(int argc, char** argv) {
                         ts.p50Ms, ts.p95Ms, (unsigned long long)ts.slowCopies);
         std::printf("        pacer hold p50 %.3f p95 %.3f max %.3f ms  hashed %llu  wall %.2f s\n", pct(holdMs, 50),
                     pct(holdMs, 95), pct(holdMs, 100), (unsigned long long)hashed, wallS);
+        std::printf("        latency submit->shown p50 %.3f p95 %.3f p99 %.3f ms (submit->ready p50 %.3f)\n",
+                    pct(latMs, 50), pct(latMs, 95), pct(latMs, 99), pct(readyLatMs, 50));
+        std::printf("        split %s (final shares %s, %llu changes), cost/frame gpu0 %.3f gpu1 %.3f ms\n",
+                    splitName.c_str(), split.sharesString().c_str(), (unsigned long long)split.updates(),
+                    split.costNs(0) / 1e6, gpus.size() > 1 ? split.costNs(1) / 1e6 : 0.0);
         std::printf("        wrote %s/{frames.csv,frames-detail.csv,summary.json}\n", a.out.c_str());
 
         transport.reset();  // drains copies before the images go away

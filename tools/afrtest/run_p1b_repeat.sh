@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Open2GPU P1b-4: F5 configurations repeated (interleaved), for mean and spread.
+# Usage: tools/afrtest/run_p1b_repeat.sh [OUTDIR]  (Env: O2G_PRERUN, REPEATS, COSTS, AFR_SPLITS, PAUSE)
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+source "$(dirname "$0")/run_p1b_common.sh"
+OUT=$(realpath -m "${1:-$ROOT/build/p1b-repeat}")
+mkdir -p "$OUT"
+REPEATS=${REPEATS:-3}
+COSTS=${COSTS:-"6ms:291:900 12ms:584:600 24ms:1169:300"}
+AFR_SPLITS=${AFR_SPLITS:-"2:3 auto"}
+PAUSE=${PAUSE:-5}
+for r in $(seq 1 "$REPEATS"); do
+  for c in $COSTS; do
+    IFS=: read -r name steps frames <<<"$c"
+    run "$name-gpu0-r$r" single --gpu gpu0 --steps "$steps" --frames "$frames" --warmup 30; sleep "$PAUSE"
+    run "$name-gpu1-r$r" single --gpu gpu1 --steps "$steps" --frames "$frames" --warmup 30; sleep "$PAUSE"
+    for sp in $AFR_SPLITS; do
+      run "$name-afr-${sp/:/-}-r$r" afr --gpus gpu0,gpu1 --split "$sp" --steps "$steps" --frames "$frames" --warmup 30
+      sleep "$PAUSE"
+    done
+  done
+done
+python3 "$ROOT/tools/afrtest/p1b_report.py" repeat "$OUT" | tee "$OUT/report.txt"

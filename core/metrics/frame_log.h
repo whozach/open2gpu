@@ -21,6 +21,13 @@ struct FrameRecord {
     int64_t submitNs = 0;    // CPU time the frame was submitted
     int64_t doneNs = 0;      // CPU time the completion was observed
     uint64_t hash = 0;       // image hash when checked, else 0
+    // Frame-loop detail (P1b; 0 = not measured)
+    int64_t readyNs = 0;      // CPU saw it complete on the display GPU (before pacing)
+    int64_t waitRenderNs = 0; // CPU blocked waiting for its render
+    int64_t waitCopyNs = 0;   // CPU blocked waiting for its copy to the display GPU
+    int64_t sleepLateNs = 0;  // woke this long after the paced show time
+    int64_t costNs = 0;       // GPU busy time for it (see SplitController::observe)
+    double share0 = 0.0;      // display GPU's share of frames when it was routed
 };
 
 struct FrameStats {

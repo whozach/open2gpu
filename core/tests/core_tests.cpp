@@ -1,6 +1,7 @@
 // Open2GPU core unit tests (no GPU needed). SPDX-License-Identifier: MIT
 #include "afr/pacer.h"
 #include "afr/router.h"
+#include "afr/split.h"
 #include "metrics/frame_log.h"
 #include "vk/instance.h"
 
@@ -137,11 +138,92 @@ static void testPacer() {
     CHECK(off.schedule(0, 100) == 100 && off.schedule(1, 103) == 103);
 }
 
+
+// Automatic split: routing pattern, convergence after a load change, no
+// back-and-forth on noisy measurements.
+static void testSplit() {
+    // Fixed shares 0.4/0.6 route exactly like FrameRouter {2, 3}.
+    {
+        SplitController::Options o;
+        o.adaptive = false;
+        o.initialShares = {2, 3};
+        SplitController sc(o);
+        FrameRouter fr(std::vector<uint32_t>{2, 3});
+        bool same = true;
+        for (uint64_t f = 0; f < 100; ++f) {
+            same &= sc.peek() == fr.deviceFor(f);
+            sc.commit();
+        }
+        CHECK(same);
+    }
+    // Shares near 0.3 give 3 of every 10 frames to GPU0, never two in a row.
+    {
+        SplitController::Options o;
+        o.adaptive = false;
+        o.initialShares = {0.3, 0.7};
+        SplitController sc(o);
+        int n0 = 0, prev = -1;
+        bool twoInRow = false;
+        for (int f = 0; f < 1000; ++f) {
+            const int d = int(sc.peek());
+            sc.commit();
+            n0 += d == 0;
+            twoInRow |= d == 0 && prev == 0;
+            prev = d;
+        }
+        CHECK(n0 == 300 && !twoInRow);
+    }
+    // Simulated: GPU1 12 ms/frame, GPU0 15 ms (desktop), then GPU0 24 ms
+    // (extra load), then back. +-8% noise on every sample.
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> noise(0.92, 1.08);
+    SplitController sc({});
+    auto runPhase = [&](double c0ms, int frames, int& flips) {
+        int lastDir = 0;
+        uint64_t lastUpdates = sc.updates();
+        double lastShare = sc.shares()[0];
+        for (int f = 0; f < frames; ++f) {
+            const uint32_t g = sc.peek();
+            sc.commit();
+            sc.observe(g, int64_t((g == 0 ? c0ms : 12.0) * 1e6 * noise(rng)));
+            if (sc.updates() != lastUpdates) {
+                const int dir = sc.shares()[0] > lastShare ? 1 : -1;
+                if (lastDir && dir != lastDir) ++flips;
+                lastDir = dir;
+                lastShare = sc.shares()[0];
+                lastUpdates = sc.updates();
+            }
+        }
+    };
+    const double want15 = (0.85 / 15) / (0.85 / 15 + 1.0 / 12);  // 0.405
+    const double want24 = (0.85 / 24) / (0.85 / 24 + 1.0 / 12);  // 0.298
+    int flips = 0;
+    runPhase(15.0, 600, flips);
+    const double s1 = sc.shares()[0];
+    runPhase(24.0, 600, flips);
+    const double s2 = sc.shares()[0];
+    runPhase(15.0, 600, flips);
+    const double s3 = sc.shares()[0];
+    // Steady noise only: count how many times it moves at all.
+    const uint64_t before = sc.updates();
+    int flipsSteady = 0;
+    runPhase(15.0, 1200, flipsSteady);
+    const uint64_t steadyMoves = sc.updates() - before;
+    std::printf("split: share0 %.3f (want %.3f) -> %.3f (want %.3f) -> %.3f; flips %d; moves in 1200 steady frames %llu\n",
+                s1, want15, s2, want24, s3, flips, (unsigned long long)steadyMoves);
+    CHECK(std::fabs(s1 - want15) < 0.03);
+    CHECK(std::fabs(s2 - want24) < 0.03);
+    CHECK(std::fabs(s3 - want15) < 0.03);
+    CHECK(flips <= 2);
+    CHECK(steadyMoves <= 3);
+}
+
 int main() {
     testPci();
     testRouter();
     testStats();
     testPacer();
+    testSplit();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;
