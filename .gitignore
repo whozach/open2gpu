@@ -6,3 +6,9 @@ build/
 .cache/
 __pycache__/
 *.pyc
+# run folders and result files stay local (no GravityMark results in git)
+runs/
+results/
+*.run/
+gravitymark*/
+GravityMark*/

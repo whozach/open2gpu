@@ -31,7 +31,7 @@ on a GPU yet. Commands are relative to the repository root.
 - A guard result of 3 or more (any Xid, a non-fatal or fatal AER, a GPU lost or
   `nvidia-smi` failing, more than 10 correctable AER in an hour) ends the series
   with exit code 3. The stop file appearing does the same before the next run.
-- Then: no more GPU runs of any kind; tell the test lead and the system owner.
+- Then: no more GPU runs of any kind; tell the test lead and the system administrator.
   Nobody resets, reboots or uses root. Guard result 2 (correctable AER only) is
   logged and the series goes on.
 - Every run folder keeps `guard.*` files; the reports print the guard results.

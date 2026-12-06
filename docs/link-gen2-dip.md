@@ -103,9 +103,9 @@ loading screens, copy-only tests). Above that, it only costs power.
 - **Other driver versions.** Not tested.
 - **Real games.** Only the compute stand-in for AFR load was tested.
 - **The NVIDIA "prefer maximum performance" setting.** This is a system
-  change, so it was **not applied**. Described below for the owner only.
+  change, so it was **not applied**. Described below as an option only.
 
-## For the owner: the system-wide alternative (not applied)
+## The system-wide alternative (not applied)
 
 NVIDIA's "PowerMizer" setting can keep a GPU in its highest performance state,
 so its link would not drop either. It is the driver-level version of the
@@ -122,7 +122,7 @@ runs) and changes the whole PC. Where it lives (not tried here):
   (`NVreg_RegistryDwords` with PowerMizer keys) in a modprobe config. This
   needs root and a driver reload or reboot, and affects both GPUs.
 
-All three are system changes. They would need the owner's OK. The
+All three are system changes. They would need the maintainer's OK. The
 `KeepAlive` helper avoids them.
 
 Raw data: `build/l2/*.json` and per-frame `build/l2/*.csv` (not committed;

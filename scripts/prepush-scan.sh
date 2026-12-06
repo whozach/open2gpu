@@ -34,6 +34,7 @@ run_checks() { # reads stdin once into a temp file, runs every pattern on it
   c "secret/token"      '(ghp_[A-Za-z0-9]{20,}|github_pat_|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|api[_-]?key *[:=] *[A-Za-z0-9]{16,})'
   c "monitor name"      '\bDP-[0-9]+\b'
   c "monitor serial"    '(serial|EDID)[ _-]?(number|no)?[ :=]+[A-Za-z0-9]{6,}' -i
+  c "GravityMark result" 'GravityMark[^|]{0,60}(score|[0-9]+(\.[0-9]+)? ?fps)' -i
   c "private IP"        '\b(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})\b'
   # private blocklist (owner/team/platform names etc.): lives in .git/info, never committed or pushed
   if [ -r "$BLOCKLIST" ]; then

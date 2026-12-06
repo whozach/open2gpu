@@ -178,3 +178,7 @@ command's output goes to `stdout.log`.
 `o2g-bench` entry point · `o2gbench/cli.py` commands · `o2gbench/nvml.py` NVML + sampler · `o2gbench/frames.py`
 frame readers · `o2gbench/stats.py` statistics + compare · `o2gbench/report.py` tables ·
 `o2gbench/selftest.py`, `o2gbench/synthload.py` self-test · `tests/` unit tests with fixed inputs in `tests/data/`.
+
+## GravityMark
+
+No GravityMark numbers, screenshots or result files are published or committed (rule set by the maintainer; local reference runs only). Run folders are ignored by git.

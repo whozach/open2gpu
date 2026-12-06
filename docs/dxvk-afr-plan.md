@@ -83,7 +83,7 @@ Tier-1 benchmarks without temporal effects (Unigine Heaven/Valley, our own scene
 1. Shared host memory for dynamic/constant data moves GPU reads from VRAM/ReBAR to system RAM over PCIe; on GPU1 that is Gen4 x4 shared with the frame copies. Could cost more than expected in draw-heavy games. Measure in step C.
 2. Running every state command twice doubles CS-thread CPU time; CPU-bound games get slower. Two CS threads later.
 3. VRAM: everything mirrored, so usable VRAM is one card's. Today's tests are capped at 1 GB per GPU because of the LLM server.
-4. GPU0 also drives the desktop (70–98 % busy in P0/the perf tester runs), so GPU0 is the slow side of every AFR pair. Even AFR then waits on GPU0.
+4. GPU0 also drives the desktop (70–98 % busy in the P0 and performance runs), so GPU0 is the slow side of every AFR pair. Even AFR then waits on GPU0.
 5. GPU1's link drops to Gen2 in ~200 ms windows under light load (P0): frame copies take 8.1 ms instead of 2.06 ms there. Visible stutter unless the pacer or a keep-alive handles it.
 6. DXVK upstream moves fast (descriptor heap code is new in 3.x); keep the fork's diff small and in few files so rebasing stays cheap.
 
