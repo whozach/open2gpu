@@ -41,6 +41,8 @@ export WINEDLLOVERRIDES="d3d11,dxgi=n"   # native (ours) instead of Wine's wined
 | `O2G_SPLIT` | `a:b` | AFR frame split (default 1:1) |
 | `O2G_FRAMES_CSV` | path (Wine `Z:` form) | `frame,present_ns,gpu,present_call_ns,gpu_done_ns` per presented frame |
 | `O2G_DETECT` | `1` | step F v1 log: reads of data only the other GPU has (count and bytes) |
+| `O2G_PACER` | unset = `tick`, `tick`, `ema`, `off` | `afr` only. `tick`: each present is released on the next free tick of a fixed grid at `O2G_PACER_HZ` (at most one present per tick; the app thread waits at most one period). Without `O2G_PACER_HZ`, nothing is held. `ema` is not part of the fork: it is logged, and nothing is held. Unknown values are logged as an error, and nothing is held. End-of-run line: `O2G: pacer tick at <hz> Hz: <n> of <m> presents held, avg/max ms` |
+| `O2G_PACER_HZ` | 1..1000 | tick rate for `O2G_PACER=tick` (e.g. the display refresh). Unset = no grid |
 | `O2G_GENTLE_EXIT` | unset, `1` (500 ms), `<ms>` (max 5000) | at device release: drain both GPUs, keep them idle for that long, then destroy the link and GPU1's device (logs `O2G: gentle teardown`). Has no effect when the process exits without releasing the device (DLL detach) |
 | `DXVK_LOG_PATH` | directory | DXVK and O2G log lines (`O2G:` prefix) |
 | `DXVK_HUD` | unset | no overlay (it would change the image) |

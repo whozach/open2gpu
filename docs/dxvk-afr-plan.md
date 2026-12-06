@@ -333,3 +333,19 @@ The second GPU's device appears and disappears at sharp moments. What the fork d
   - It does nothing during DLL detach (process exit without releasing the device): DXVK skips all waits there, because its worker threads are already gone.
 - Test programs add `--ramp N` (d3d11smoke) so the load itself rises and falls over N frames.
 - Untested on the GPUs (all GPU work is stopped). First guarded check after the restart: logs and the guard result with and without the switch.
+
+### Pacing in the fork (`O2G_PACER`)
+
+Before fork commit `9599767f` the fork did no pacing of its own. Each present went out as soon as the tee had queued the frame's hand-off (for GPU1 frames, the link copy). The only waits in the present path were DXVK's own:
+- the frame latency wait (`SyncFrameLatency`, max frames in flight);
+- the optional built-in frame rate limiter and present timing (`dxgi.maxFrameRate`, presenter target times);
+- NVIDIA low-latency sleep, when the app uses it.
+The O2G code added none of these.
+
+Now `O2G_PACER=tick|ema|off`, default `tick`, in `afr` mode only:
+- **`tick`:** after the tee's present hook, the app thread is held until the present's release tick. The ticks lie on a fixed grid at `O2G_PACER_HZ`: tick 0 is the first present, and each later present takes the first tick at or after the moment it was presented, never the same tick as the one before. While the caller waits for each release, a hold is never longer than one period (CPU-tested). "Ready" is the present call, not GPU completion; the D3D11 layer does not see when the GPU finishes a frame. So this is a CPU-side release grid, not a measurement of frame completion.
+  - **Without `O2G_PACER_HZ` the default `tick` holds nothing.** The fork does not guess a display rate: headless runs have none.
+- **`ema`:** the frame-time-average pacer exists only in the core library and is not in the fork. The setting is logged, and nothing is held.
+- **`off`:** nothing is held.
+- Code: `src/d3d11/d3d11_o2g_pacer.h` (setting and grid, no D3D11 types), `O2gTee::pace()`, called from `D3D11SwapChain::Present`. Test: `tests/o2g/pacer_test.cpp`. The default path has no `ema` code to reach, and the test checks that no default setting selects it.
+- Untested on the GPUs.
