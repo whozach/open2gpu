@@ -13,6 +13,9 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
   little CPU and no GPU time, even while a game runs on both cards.
 - Flat look: solid surfaces, one accent colour, one spacing scale (4/8 px), short fade and slide
   animations (150/200/240 ms, one easing curve). With reduced motion set, every animation is instant.
+- Smallest window 1040 x 620 logical pixels; checked at 1x, 1.5x and 2x scale (Hyprland's monitor scale or
+  `QT_SCALE_FACTOR`). Long values wrap (run logs) or shorten with "…" (file paths in fields); the frame
+  graph keeps its labels in a gutter so the newest frames never cover them.
 
 ## 2. Screens
 
@@ -216,7 +219,8 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   truncated or replaced file, missing file, broken lines).
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
-  `GPU_STOP`), the command line, paths, and packaging files.
+  `GPU_STOP`), every page at 1.5x and 2x scale in the smallest window, the command line, paths, install
+  in a temporary home, and packaging files.
 - `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
   `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
 

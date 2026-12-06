@@ -1,9 +1,12 @@
 import QtQuick
 
 // Frame-time graph: one line per frame interval (ms), newest on the right, with 16.7 / 33.3 ms guides.
+// The guide labels sit in a gutter on the right, so the newest frames never draw over them.
 Item {
     id: g
     property var values: []
+    TextMetrics { id: gm; text: "1000 ms"; font.pixelSize: Theme.fs12; font.family: Theme.mono }
+    readonly property real gutter: Math.ceil(gm.width) + Theme.s8
     property real ceiling: {
         let m = 0
         for (let i = 0; i < values.length; i++) m = Math.max(m, values[i])
@@ -21,16 +24,16 @@ Item {
             required property real modelData
             width: g.width; height: 1
             y: g.height - modelData / g.ceiling * g.height
-            Rectangle { width: parent.width; height: 1; color: Theme.line }
-            Txt { anchors.right: parent.right; anchors.bottom: parent.top; text: modelData + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
+            Rectangle { width: parent.width - g.gutter; height: 1; color: Theme.line }
+            Txt { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: modelData + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
         }
     }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.lineStrong }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width - g.gutter; height: 1; color: Theme.lineStrong }
     Txt { anchors.right: parent.right; y: 0; text: g.ceiling + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
 
     Canvas {
         id: canvas
-        anchors.fill: parent
+        width: parent.width - g.gutter; height: parent.height
         renderStrategy: Canvas.Immediate
         onPaint: {
             const ctx = getContext("2d")

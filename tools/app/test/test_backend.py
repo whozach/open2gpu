@@ -550,6 +550,32 @@ class TestBrandAndPackaging(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+@needs_qt
+class TestScaling(unittest.TestCase):
+    """Every page at 1.5x and 2x in the smallest window (offscreen, software Qt, fake GPUs): the
+    image has the scaled size and no QML warning is printed (clipping is checked by eye on the same shots)."""
+
+    def test_pages_at_scale(self):
+        from PySide6.QtGui import QImage
+        for scale in ("1.5", "2"):
+            with self.subTest(scale=scale), tempfile.TemporaryDirectory() as t:
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_", "SNAP_"))}
+                env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=scale, OPEN2GPU_REDUCED_MOTION="1",
+                           XDG_CONFIG_HOME=f"{t}/c", XDG_STATE_HOME=f"{t}/s", XDG_DATA_HOME=f"{t}/d",
+                           SNAP_STEPS="games,live,runs,settings,health", PYTHONDONTWRITEBYTECODE="1")
+                r = subprocess.run([sys.executable, str(HERE / "snap.py"), f"{t}/out", "1040x620"], env=env,
+                                   capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                out = r.stdout + r.stderr
+                self.assertNotIn(".qml:", out)                 # QML warnings name the file and line
+                shots = sorted(Path(t, "out").glob("*.png"))
+                self.assertEqual(len(shots), 5, [p.name for p in shots])
+                for p in shots:
+                    img = QImage(str(p))
+                    self.assertEqual((img.width(), img.height()),
+                                     (round(1040 * float(scale)), round(620 * float(scale))), p.name)
+
+
 class TestInstall(unittest.TestCase):
     """install.sh and the package layout in a temp prefix: nothing is written to the real home or system."""
     APP = HERE.parent

@@ -113,7 +113,9 @@ Item {
             id: head
             x: Theme.s24; y: Theme.s24
             width: parent.width - 2 * Theme.s24; height: Theme.control
-            Txt { text: rp.cur ? rp.cur.id : ""; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.sub; anchors.verticalCenter: parent.verticalCenter; width: parent.width - btns.width - Theme.s16; elide: Text.ElideMiddle }
+            // the run id sits here when it fits, else first in the result strip below
+            readonly property bool idFits: runId.implicitWidth <= width - btns.width - Theme.s16
+            Txt { id: runId; visible: head.idFits; text: rp.cur ? rp.cur.id : ""; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.sub; anchors.verticalCenter: parent.verticalCenter }
             Row {
                 id: btns
                 anchors.right: parent.right
@@ -135,6 +137,8 @@ Item {
             x: Theme.s24; y: head.y + head.height + Theme.s12
             width: parent.width - 2 * Theme.s24
             spacing: Theme.s8
+            Txt { visible: !head.idFits; width: facts.width; height: 22; verticalAlignment: Text.AlignVCenter
+                  text: rp.cur ? rp.cur.id : ""; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.sub; elide: Text.ElideMiddle }
             Chip {
                 text: !rp.cur ? "" : rp.cur.state === "running" ? "Running" : rp.cur.state === "stopped" ? "Stopped"
                       : rp.cur.state === "refused" ? "Not started" : (rp.cur.exit_code === 0 ? "Finished" : "Failed · exit " + rp.cur.exit_code)
@@ -171,7 +175,9 @@ Item {
                 TextArea {
                     readOnly: true
                     text: rp.logText
-                    wrapMode: TextEdit.NoWrap
+                    // long lines (paths) wrap: nothing is cut off at the right edge
+                    width: logView.availableWidth
+                    wrapMode: TextEdit.Wrap
                     font.family: Theme.mono
                     font.pixelSize: Theme.fs12
                     color: Theme.sub

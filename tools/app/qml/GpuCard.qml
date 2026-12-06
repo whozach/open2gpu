@@ -45,7 +45,7 @@ Card {
             Repeater {
                 model: [
                     { k: "VRAM", v: Theme.fmtMib(c.v("mem_used_mib")) + " / " + Theme.fmtMib(c.v("vram_total_mib")) },
-                    { k: "PCIe link", v: c.v("pcie_gen") > 0 ? "Gen" + c.v("pcie_gen") + " x" + c.v("pcie_width") + (c.v("max_gen") > 0 ? "  (max Gen" + c.v("max_gen") + " x" + c.v("max_width") + ")" : "") : "—" },
+                    { k: "PCIe link", v: c.v("pcie_gen") > 0 ? "Gen" + c.v("pcie_gen") + " x" + c.v("pcie_width") + (c.v("max_gen") > 0 ? " (max Gen" + c.v("max_gen") + (c.v("max_width") !== c.v("pcie_width") ? " x" + c.v("max_width") : "") + ")" : "") : "—" },
                     { k: "PCIe in / out", v: Theme.fmtRate(c.v("pcie_rx_kbs")) + " / " + Theme.fmtRate(c.v("pcie_tx_kbs")) },
                     { k: "Temp, power", v: (c.v("temp_c") >= 0 ? c.v("temp_c") + " °C" : "—") + ", " + (c.v("power_w") >= 0 ? Math.round(c.v("power_w")) + " W" : "—") }
                 ]
