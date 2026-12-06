@@ -54,7 +54,7 @@ FrameStats computeStats(const std::vector<int64_t>& presentNs);
 // Writes frame records to the CSV files as they arrive and keeps only fixed-size
 // running stats, so memory stays flat for any run length. Output files and
 // stats are the same as writing everything at the end: exact up to
-// Dist::kDefaultExactCap frame intervals, then from a fine histogram (see dist.h).
+// Dist::kDefaultExactCap (4096) frame intervals, then from a fine histogram (see dist.h).
 class FrameLog {
 public:
     FrameLog() = default;

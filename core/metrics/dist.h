@@ -18,7 +18,7 @@ namespace o2g::core {
 
 class Dist {
 public:
-    static constexpr size_t kDefaultExactCap = 20000;
+    static constexpr size_t kDefaultExactCap = 4096;
     explicit Dist(size_t exactCap = kDefaultExactCap);
 
     void add(double ms);
