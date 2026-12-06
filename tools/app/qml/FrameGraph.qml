@@ -1,0 +1,51 @@
+import QtQuick
+
+// Frame-time graph: one line per frame interval (ms), newest on the right, with 16.7 / 33.3 ms guides.
+Item {
+    id: g
+    property var values: []
+    property real ceiling: {
+        let m = 0
+        for (let i = 0; i < values.length; i++) m = Math.max(m, values[i])
+        const steps = [8.3, 16.7, 33.3, 50, 100, 200, 500, 1000]
+        for (let s of steps) if (m <= s) return s
+        return m
+    }
+    onValuesChanged: canvas.requestPaint()
+    onCeilingChanged: canvas.requestPaint()
+    onWidthChanged: canvas.requestPaint()
+
+    Repeater {
+        model: [16.7, 33.3].filter(v => v < g.ceiling)
+        delegate: Item {
+            required property real modelData
+            width: g.width; height: 1
+            y: g.height - modelData / g.ceiling * g.height
+            Rectangle { width: parent.width; height: 1; color: Theme.line }
+            Txt { anchors.right: parent.right; anchors.bottom: parent.top; text: modelData + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
+        }
+    }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.lineStrong }
+    Txt { anchors.right: parent.right; y: 0; text: g.ceiling + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+        renderStrategy: Canvas.Immediate
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            const v = g.values
+            if (!v || v.length < 2) return
+            const n = v.length, dx = width / (n - 1)
+            ctx.lineWidth = 1.5
+            ctx.strokeStyle = Theme.accent
+            ctx.beginPath()
+            for (let i = 0; i < n; i++) {
+                const y = height - Math.min(1, v[i] / g.ceiling) * (height - 1)
+                if (i === 0) ctx.moveTo(0, y); else ctx.lineTo(i * dx, y)
+            }
+            ctx.stroke()
+        }
+    }
+}

@@ -1,0 +1,189 @@
+"""Entry point: the window (single instance) and a small command line.
+
+    open2gpu                     open the window (or bring the open one to the front)
+    open2gpu --page live         open on a page: games | live | runs | settings
+    open2gpu run <profile-id>    start a profile without the window; the window shows it if open
+    open2gpu list                list profiles
+    open2gpu env <profile-id>    print the variables a launch would set
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from . import brand, launcher, paths, profiles
+
+SOCKET_NAME = f"{brand.APP_ID}.sock"
+
+
+def _reduced_motion():
+    if os.environ.get("OPEN2GPU_REDUCED_MOTION", "") not in ("", "0"):
+        return True
+    gs = shutil.which("gsettings")
+    if gs:
+        try:
+            out = subprocess.run([gs, "get", "org.gnome.desktop.interface", "enable-animations"],
+                                 capture_output=True, text=True, timeout=1).stdout.strip()
+            return out == "false"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+def cmd_run(a):
+    p = profiles.get_profile(a.profile)
+    if not p:
+        print(f"no profile '{a.profile}' in {paths.profiles_dir()}", file=sys.stderr)
+        return 2
+    paths.ensure()
+    pl = launcher.plan(p, profiles.load_settings())
+    if pl.errors:
+        for e in pl.errors:
+            print("refused:", e, file=sys.stderr)
+        return 3
+    r = launcher.Runner()
+    rec = r.start(pl, p)
+    print(f"run {rec['id']} started (pid {rec['pid']}), folder {rec['dir']}")
+    if a.wait:
+        while r.active():
+            time.sleep(0.2)
+        rec = launcher.read_record(rec["dir"])
+        print(f"run {rec['id']} {rec['state']}, exit code {rec['exit_code']}")
+        return 0 if rec["exit_code"] == 0 else 1
+    return 0
+
+
+def cmd_list(_a):
+    for p in profiles.load_profiles():
+        print(f"{p.id:24} {p.kind:7} {'on ' if p.enabled else 'off'} split {p.split}  {p.name}")
+    return 0
+
+
+def cmd_env(a):
+    p = profiles.get_profile(a.profile)
+    if not p:
+        print(f"no profile '{a.profile}'", file=sys.stderr)
+        return 2
+    for k, v in launcher.preview_env(p, profiles.load_settings()).items():
+        print(f"{k}={v}")
+    return 0
+
+
+def run_window(page=None, select=None):
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")     # CPU drawing: no GPU time, no driver load
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    from PySide6.QtCore import QUrl, QByteArray
+    from PySide6.QtGui import QGuiApplication, QIcon, QFontDatabase
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    from PySide6.QtQml import QQmlApplicationEngine
+
+    sock_path = str(paths.runtime_dir() / SOCKET_NAME)
+    msg = json.dumps({"page": page or "", "select": select or ""}).encode()
+    probe = QLocalSocket()
+    probe.connectToServer(sock_path)
+    if probe.waitForConnected(300):                            # already open: hand over and exit
+        probe.write(QByteArray(msg))
+        probe.waitForBytesWritten(300)
+        probe.disconnectFromServer()
+        return 0
+
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName(brand.NAME)
+    app.setApplicationDisplayName(brand.NAME)
+    app.setOrganizationName(brand.APP_ID)
+    app.setDesktopFileName(brand.APP_ID)
+    icon_path = paths.app_root() / "packaging" / f"{brand.APP_ID}.svg"
+    app.setWindowIcon(QIcon(str(icon_path)))
+
+    from .backend import Backend
+    backend = Backend(reduced_motion=_reduced_motion())
+
+    QLocalServer.removeServer(sock_path)
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    server.listen(sock_path)
+
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("app", backend)
+    engine.rootContext().setContextProperty("startPage", page or "")
+    engine.rootContext().setContextProperty("startSelect", select or "")
+    engine.rootContext().setContextProperty("monoFamily",
+                                            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
+    engine.rootContext().setContextProperty("windowState", _load_geometry())
+    engine.warnings.connect(lambda ws: [print("qml:", w.toString(), file=sys.stderr) for w in ws])
+    engine.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
+    if not engine.rootObjects():
+        return 1
+    win = engine.rootObjects()[0]
+
+    def on_conn():
+        c = server.nextPendingConnection()
+        def read():
+            try:
+                d = json.loads(bytes(c.readAll()).decode() or "{}")
+            except ValueError:
+                d = {}
+            if d.get("page"):
+                backend.pageRequested.emit(d["page"])
+            if d.get("select"):
+                backend.selectRequested.emit(d["select"])
+            win.show()
+            win.raise_()
+            win.requestActivate()
+        c.readyRead.connect(read)
+        c.disconnected.connect(c.deleteLater)
+    server.newConnection.connect(on_conn)
+
+    def on_quit():
+        _save_geometry(win)
+        backend.shutdown()
+        server.close()
+    app.aboutToQuit.connect(on_quit)
+    return app.exec()
+
+
+def _geom_file():
+    return paths.state_dir() / "window.json"
+
+
+def _load_geometry():
+    try:
+        d = json.loads(_geom_file().read_text())
+        return {"w": max(900, int(d.get("w", 1180))), "h": max(620, int(d.get("h", 760))),
+                "maximized": bool(d.get("maximized"))}
+    except (OSError, ValueError, TypeError):
+        return {"w": 1180, "h": 760, "maximized": False}
+
+
+def _save_geometry(win):
+    try:
+        from PySide6.QtGui import QWindow
+        d = {"w": win.width(), "h": win.height(), "maximized": win.visibility() == QWindow.Visibility.Maximized}
+        _geom_file().parent.mkdir(parents=True, exist_ok=True)
+        _geom_file().write_text(json.dumps(d))
+    except Exception:
+        pass
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog=brand.APP_ID, description=f"{brand.NAME}: {brand.TAGLINE}")
+    ap.add_argument("--page", choices=("games", "live", "runs", "settings"))
+    ap.add_argument("--select", help="profile id to select on the Games page")
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="start a profile without the window")
+    r.add_argument("profile")
+    r.add_argument("--wait", action="store_true", help="wait for the run to end and return its result")
+    sub.add_parser("list", help="list profiles")
+    e = sub.add_parser("env", help="print the variables a launch would set")
+    e.add_argument("profile")
+    a = ap.parse_args(argv)
+    if a.cmd == "run":
+        return cmd_run(a)
+    if a.cmd == "list":
+        return cmd_list(a)
+    if a.cmd == "env":
+        return cmd_env(a)
+    return run_window(a.page, a.select)

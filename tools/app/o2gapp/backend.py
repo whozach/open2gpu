@@ -1,0 +1,319 @@
+"""The QML-facing object: profiles, settings, runs and live data as properties, actions as slots."""
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+
+from . import brand, launcher, live, paths, profiles
+
+PAGES = ("games", "live", "runs", "settings")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _fmt_dur(s):
+    s = int(max(0, s))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+class Backend(QObject):
+    profilesChanged = Signal()
+    settingsChanged = Signal()
+    runsChanged = Signal()
+    gpusChanged = Signal()
+    liveChanged = Signal()
+    pageRequested = Signal(str)
+    selectRequested = Signal(str)
+    toast = Signal(str, str)                 # text, kind (info | error)
+    _gpuSample = Signal(list)                # from the sampler thread
+    _runChanged = Signal(dict)               # from waiter threads
+
+    def __init__(self, reduced_motion=False):
+        super().__init__()
+        paths.ensure()
+        self._reduced = reduced_motion
+        self._profiles = []
+        self._settings = profiles.load_settings()
+        self._runs = []
+        self._gpus = []
+        self._live = {}
+        self._cur = None                      # run record shown on the Live page
+        self._tail = None
+        self.runner = launcher.Runner(on_change=self._runChanged.emit)
+        self._runChanged.connect(self._on_run_changed)
+        self._gpuSample.connect(self._on_gpu_sample)
+        self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0)
+        self._gpus = [dict(s, util_pct=-1, mem_used_mib=-1) for s in self.sampler.static]
+        self._load_runs(adopt=True)
+        self._load_profiles()
+        self._frame_timer = QTimer(self, interval=250, timeout=self._poll_frames)
+        self._frame_timer.start()
+        self._slow_timer = QTimer(self, interval=1000, timeout=self._slow_tick)
+        self._slow_timer.start()
+        self.sampler.start()
+        self._update_live()
+
+    # ---------- properties ----------
+    def _get_profiles(self): return self._profiles
+    def _get_settings(self): return self._settings.to_dict()
+    def _get_runs(self): return self._runs
+    def _get_gpus(self): return self._gpus
+    def _get_live(self): return self._live
+    def _get_reduced(self): return self._reduced
+    def _get_gpu_error(self): return self.sampler.error
+
+    profiles = Property("QVariantList", _get_profiles, notify=profilesChanged)
+    settings = Property("QVariantMap", _get_settings, notify=settingsChanged)
+    runs = Property("QVariantList", _get_runs, notify=runsChanged)
+    gpus = Property("QVariantList", _get_gpus, notify=gpusChanged)
+    live = Property("QVariantMap", _get_live, notify=liveChanged)
+    reducedMotion = Property(bool, _get_reduced, constant=True)
+    gpuError = Property(str, _get_gpu_error, constant=True)
+    appName = Property(str, lambda self: brand.NAME, constant=True)
+    version = Property(str, lambda self: brand.VERSION, constant=True)
+    folders = Property("QVariantMap", lambda self: {
+        "profiles": str(paths.profiles_dir()), "runs": str(paths.runs_dir()),
+        "prefixes": str(paths.prefixes_dir()), "settings": str(paths.settings_file())}, constant=True)
+
+    # ---------- profiles ----------
+    def _load_profiles(self):
+        last = {}
+        for r in self._runs:
+            last.setdefault(r.get("profile_id"), r)
+        out = []
+        for p in profiles.load_profiles():
+            d = p.to_dict()
+            r = last.get(p.id)
+            d["last_run"] = self._run_summary(r) if r else ""
+            d["last_ok"] = bool(r and r.get("exit_code") == 0)
+            out.append(d)
+        self._profiles = out
+        self.profilesChanged.emit()
+
+    @Slot(str, result="QVariantMap")
+    def newProfile(self, kind):
+        p = profiles.Profile(kind=kind if kind in profiles.KINDS else "wine")
+        if p.kind == "test":
+            p.name, p.hidden = "Smoke test (hidden)", True
+        else:
+            p.name = "New game"
+        return p.to_dict()
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def saveProfile(self, d):
+        p = profiles.profile_from_dict(d)
+        errs = profiles.save_profile(p)
+        if errs:
+            return {"ok": False, "errors": errs, "id": p.id}
+        self._load_profiles()
+        return {"ok": True, "errors": [], "id": p.id}
+
+    @Slot(str, result=bool)
+    def deleteProfile(self, pid):
+        ok = profiles.delete_profile(pid)
+        self._load_profiles()
+        return ok
+
+    @Slot(str, bool)
+    def setEnabled(self, pid, on):
+        p = profiles.get_profile(pid)
+        if p:
+            p.enabled = on
+            profiles.save_profile(p)
+            self._load_profiles()
+
+    @Slot("QVariantMap", result="QVariantList")
+    def previewEnv(self, d):
+        p = profiles.profile_from_dict(d)
+        env = launcher.preview_env(p, self._settings)
+        return [{"k": k, "v": v, "reserved": k in profiles.RESERVED} for k, v in env.items()]
+
+    @Slot("QVariantMap", result="QVariantList")
+    def validateProfile(self, d):
+        return profiles.validate(profiles.profile_from_dict(d))
+
+    # ---------- settings ----------
+    @Slot("QVariantMap", result="QVariantList")
+    def saveSettings(self, d):
+        s = profiles._coerce(profiles.Settings, d)
+        errs = []
+        if s.dxvk_dlls and not (Path(s.dxvk_dlls).expanduser() / "d3d11.dll").is_file():
+            errs.append("No d3d11.dll in the DXVK folder.")
+        if s.wine and not Path(s.wine).expanduser().is_file():
+            errs.append("Wine binary not found.")
+        if s.smoke_exe and not Path(s.smoke_exe).expanduser().is_file():
+            errs.append("d3d11smoke.exe not found.")
+        profiles.save_settings(s)
+        self._settings = s
+        self.settingsChanged.emit()
+        return errs
+
+    # ---------- runs ----------
+    def _run_summary(self, r):
+        if not r:
+            return ""
+        t = time.strftime("%b %d %H:%M", time.localtime(r.get("started", 0)))
+        st = r.get("state")
+        if st == "running":
+            return f"Running since {time.strftime('%H:%M', time.localtime(r.get('started', 0)))}"
+        code = r.get("exit_code")
+        res = "stopped" if st == "stopped" else ("ok" if code == 0 else f"exit {code}")
+        return f"{t} · {res}"
+
+    def _load_runs(self, adopt=False):
+        recs = launcher.list_runs()
+        ours = {r["id"] for r in self.runner.active()}
+        out = []
+        for r in recs:
+            if r["id"] in ours:
+                r = next(a for a in self.runner.active() if a["id"] == r["id"])
+            started = r.get("started") or 0
+            end = r.get("ended") or (time.time() if r.get("state") == "running" else started)
+            out.append({**r, "summary": self._run_summary(r), "duration": _fmt_dur(end - started),
+                        "when": time.strftime("%b %d, %H:%M:%S", time.localtime(started))})
+        self._runs = out
+        self.runsChanged.emit()
+        if adopt or self._cur is None:
+            alive = [r for r in recs if r.get("state") == "running"]
+            pick = alive[0] if alive else (recs[0] if recs else None)
+            if pick and (self._cur is None or self._cur["id"] != pick["id"]):
+                self._attach(pick)
+
+    def _attach(self, rec):
+        self._cur = rec
+        csv = rec.get("frames_csv")
+        self._tail = live.FramesTail(csv) if csv else None
+        self.sampler.interval = 0.5 if rec.get("state") == "running" else 1.0
+        self._poll_frames(force=True)
+
+    def _on_run_changed(self, rec):
+        if self._cur is None or rec["id"] == self._cur["id"] or rec.get("state") == "running":
+            if self._cur is None or rec["id"] != self._cur["id"]:
+                self._attach(rec)
+            else:
+                self._cur = rec
+        if rec.get("state") != "running":
+            self.sampler.interval = 1.0
+            self._poll_frames(force=True)
+            if rec.get("stopped_by_user"):
+                self.toast.emit(f"{rec.get('profile_name')} stopped.", "info")
+            else:
+                code = rec.get("exit_code")
+                self.toast.emit(f"{rec.get('profile_name')} ended" + ("." if code == 0 else f" with exit code {code}."),
+                                "info" if code == 0 else "error")
+        self._load_runs()
+        self._load_profiles()
+        self._update_live()
+
+    @Slot(str, result="QVariantMap")
+    def launch(self, pid):
+        p = profiles.get_profile(pid)
+        if not p:
+            return {"ok": False, "errors": ["Save the profile first."]}
+        if any(r.get("profile_id") == pid for r in self.runner.active()):
+            return {"ok": False, "errors": ["This game is already running."]}
+        pl = launcher.plan(p, self._settings)
+        if pl.errors:
+            return {"ok": False, "errors": pl.errors}
+        try:
+            rec = self.runner.start(pl, p)
+        except OSError as e:
+            return {"ok": False, "errors": [f"Could not start: {e}"]}
+        self.toast.emit(f"Started {p.name}" + (" (hidden)" if rec["hidden"] else "") + ".", "info")
+        return {"ok": True, "errors": [], "runId": rec["id"]}
+
+    @Slot(result=bool)
+    def stopRun(self):
+        if any(r.get("state") == "running" for r in self._runs):
+            self._load_runs()                              # keeps durations current
+        if not self._cur or self._cur.get("state") != "running":
+            return False
+        return self.runner.stop(self._cur)
+
+    @Slot(str)
+    def showRun(self, run_id):
+        for r in launcher.list_runs():
+            if r["id"] == run_id:
+                self._attach(r)
+                self._update_live()
+                return
+
+    @Slot(str, result=str)
+    def runLog(self, run_id):
+        d = paths.runs_dir() / run_id
+        if not run_id or "/" in run_id or not d.is_dir():
+            return ""
+        parts = []
+        for name in ("argv.txt", "env.txt", "log.txt"):
+            f = d / name
+            try:
+                with open(f, "rb") as fh:
+                    fh.seek(0, 2)
+                    fh.seek(max(0, fh.tell() - 48000))
+                    txt = fh.read().decode(errors="replace")
+            except OSError:
+                continue
+            parts.append(f"── {name}\n{ANSI.sub('', txt).rstrip()}")
+        return "\n\n".join(parts)
+
+    @Slot(str)
+    def openFolder(self, path):
+        p = Path(path)
+        if p.is_dir() and (paths.state_dir() in p.parents or paths.config_dir() in p.parents
+                           or p in (paths.runs_dir(), paths.profiles_dir())):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
+    # ---------- live ----------
+    def _on_gpu_sample(self, rows):
+        self._gpus = rows
+        self.gpusChanged.emit()
+
+    def _poll_frames(self, force=False):
+        if not self._tail:
+            if force:
+                self._update_live()
+            return
+        running = self._cur and self._cur.get("state") == "running"
+        if running or force:
+            n = self._tail.poll()
+            if n or force:
+                self._update_live()
+
+    def _slow_tick(self):
+        if self._cur and self._cur.get("state") == "running" and self._cur["id"] not in \
+                {r["id"] for r in self.runner.active()} and not launcher.alive(self._cur):
+            launcher.settle_dead(self._cur)
+            self._on_run_changed(self._cur)
+            return
+        if any(r.get("state") == "running" for r in self._runs):
+            self._load_runs()                              # keeps durations current
+        if not self._cur or self._cur.get("state") != "running":
+            before = {r["id"] for r in self._runs}
+            recs = launcher.list_runs(limit=5)
+            if any(r["id"] not in before for r in recs):   # a run started elsewhere (CLI)
+                self._load_runs(adopt=True)
+                self._load_profiles()
+        self._update_live()
+
+    def _update_live(self):
+        r = self._cur
+        st = self._tail.stats() if self._tail else {"has_frames": False, "frames": 0, "fps": 0.0, "avg_ms": 0.0,
+                                                   "low1_fps": 0.0, "max_ms": 0.0, "graph": [], "share": []}
+        if r:
+            started = r.get("started") or 0
+            end = r.get("ended") or (time.time() if r.get("state") == "running" else started)
+            st["run"] = {"id": r["id"], "name": r.get("profile_name", ""), "state": r.get("state"),
+                         "kind": r.get("kind"), "enabled": bool(r.get("enabled")), "split": r.get("split", ""),
+                         "hidden": bool(r.get("hidden")), "exit_code": r.get("exit_code"),
+                         "elapsed": _fmt_dur(end - started), "dir": r.get("dir", ""),
+                         "has_csv": bool(r.get("frames_csv"))}
+        else:
+            st["run"] = {}
+        self._live = st
+        self.liveChanged.emit()
+
+    def shutdown(self):
+        self.sampler.stop()

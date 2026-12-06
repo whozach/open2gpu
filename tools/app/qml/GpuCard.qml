@@ -1,0 +1,56 @@
+import QtQuick
+
+// One GPU: load, VRAM, PCIe link and traffic, temperature and power.
+Card {
+    id: c
+    property var gpu: ({})
+    property real share: -1
+    implicitHeight: col.height + 2 * Theme.s16
+
+    function v(k) { return c.gpu && c.gpu[k] !== undefined ? c.gpu[k] : -1 }
+
+    Column {
+        id: col
+        x: Theme.s16; y: Theme.s16
+        width: c.width - 2 * Theme.s16
+        spacing: Theme.s12
+        Item {
+            width: parent.width; height: 20
+            Row {
+                spacing: Theme.s8
+                anchors.verticalCenter: parent.verticalCenter
+                Rectangle { width: 8; height: 8; radius: 4; color: Theme.gpuColor(c.v("index")); anchors.verticalCenter: parent.verticalCenter }
+                Txt { text: "GPU" + c.v("index"); font.weight: Font.DemiBold }
+                Txt { text: c.gpu.name || ""; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+            }
+            Txt { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: c.gpu.pci || ""; color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono }
+        }
+        Row {
+            spacing: Theme.s8
+            Txt { text: c.v("util_pct") >= 0 ? c.v("util_pct") : "—"; font.pixelSize: Theme.fs32; font.weight: Font.DemiBold; font.family: Theme.font }
+            Txt { text: "% load"; color: Theme.sub; anchors.baseline: parent.children[0].baseline }
+        }
+        Meter { width: parent.width; value: Math.max(0, c.v("util_pct")); tint: Theme.gpuColor(c.v("index")) }
+        Grid {
+            width: parent.width
+            columns: 2
+            rowSpacing: Theme.s8
+            columnSpacing: Theme.s16
+            Repeater {
+                model: [
+                    { k: "VRAM", v: Theme.fmtMib(c.v("mem_used_mib")) + " / " + Theme.fmtMib(c.v("vram_total_mib")) },
+                    { k: "PCIe link", v: c.v("pcie_gen") > 0 ? "Gen" + c.v("pcie_gen") + " x" + c.v("pcie_width") + (c.v("max_gen") > 0 ? "  (max Gen" + c.v("max_gen") + " x" + c.v("max_width") + ")" : "") : "—" },
+                    { k: "PCIe in / out", v: Theme.fmtRate(c.v("pcie_rx_kbs")) + " / " + Theme.fmtRate(c.v("pcie_tx_kbs")) },
+                    { k: "Temp, power", v: (c.v("temp_c") >= 0 ? c.v("temp_c") + " °C" : "—") + ", " + (c.v("power_w") >= 0 ? Math.round(c.v("power_w")) + " W" : "—") }
+                ]
+                delegate: Column {
+                    required property var modelData
+                    width: (col.width - Theme.s16) / 2
+                    spacing: 2
+                    Txt { text: modelData.k; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                    Txt { text: modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12; width: parent.width; elide: Text.ElideRight }
+                }
+            }
+        }
+    }
+}

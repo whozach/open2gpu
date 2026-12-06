@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Open2GPU
+GenericName=Two-GPU game launcher
+Comment=Turn two-GPU rendering on or off per game and watch both GPUs live
+Exec=@EXEC@
+Icon=open2gpu
+Terminal=false
+Categories=Game;
+Keywords=GPU;multi-GPU;AFR;DXVK;Wine;Proton;
+StartupWMClass=open2gpu
+StartupNotify=true

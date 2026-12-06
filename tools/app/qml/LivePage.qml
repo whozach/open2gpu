@@ -1,0 +1,170 @@
+import QtQuick
+
+// Live view: the current (or last) run, both GPUs, FPS and frame times.
+Item {
+    id: lp
+    property int replay: 0
+    signal stopRequested()
+    readonly property var lv: app.live
+    readonly property var rn: lv.run || ({})
+    readonly property bool hasRun: rn.id !== undefined
+    readonly property bool running: rn.state === "running"
+
+    function shareOf(i) {
+        const s = (lv.share || []).find(x => x.gpu === i)
+        return s ? s.pct : 0
+    }
+
+    Flickable {
+        anchors.fill: parent
+        contentHeight: body.height + 2 * Theme.s24
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: body
+            x: Theme.s32; y: Theme.s24
+            width: parent.width - 2 * Theme.s32
+            spacing: Theme.s24
+
+            // header
+            FadeIn {
+                order: 0; replay: lp.replay
+                width: body.width; height: 56
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.s4
+                    Txt { text: lp.hasRun ? lp.rn.name : "Live"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
+                    Txt {
+                        color: Theme.muted; font.pixelSize: Theme.fs12
+                        text: !lp.hasRun ? "No game has run yet. GPU data below is live."
+                              : (lp.running ? "Running " + lp.rn.elapsed : "Last run · " + lp.rn.elapsed + (lp.rn.state === "stopped" ? " · stopped" : " · exit " + lp.rn.exit_code))
+                                + (lp.hasRun ? (lp.rn.enabled ? " · Open2GPU on, split " + lp.rn.split : " · Open2GPU off") + (lp.rn.hidden ? " · hidden" : "") : "")
+                    }
+                }
+                Row {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.s12
+                    Chip {
+                        visible: lp.hasRun
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: lp.running ? "Running" : (lp.rn.state === "stopped" ? "Stopped" : (lp.rn.exit_code === 0 ? "Finished" : "Failed"))
+                        tint: lp.running ? Theme.green : (lp.rn.exit_code === 0 || lp.rn.state === "stopped" ? Theme.muted : Theme.red)
+                    }
+                    Btn { visible: lp.running; text: "Stop"; kind: "danger"; onClicked: lp.stopRequested() }
+                }
+            }
+
+            // GPUs
+            FadeIn {
+                order: 1; replay: lp.replay
+                width: body.width; height: gpuRow.height
+                Txt { visible: app.gpuError !== ""; text: app.gpuError; color: Theme.amber }
+                Row {
+                    id: gpuRow
+                    width: parent.width
+                    spacing: Theme.s16
+                    Repeater {
+                        model: app.gpus
+                        delegate: GpuCard {
+                            required property var modelData
+                            width: (gpuRow.width - Theme.s16 * (app.gpus.length - 1)) / Math.max(1, app.gpus.length)
+                            gpu: modelData
+                        }
+                    }
+                }
+            }
+
+            // frames
+            FadeIn {
+                order: 2; replay: lp.replay
+                width: body.width; height: fCard.height
+                Card {
+                    id: fCard
+                    width: parent.width
+                    height: fCol.height + 2 * Theme.s16
+                    Column {
+                        id: fCol
+                        x: Theme.s16; y: Theme.s16
+                        width: parent.width - 2 * Theme.s16
+                        spacing: Theme.s16
+                        Item {
+                            width: parent.width; height: 20
+                            SectionTitle { text: "Frames"; anchors.verticalCenter: parent.verticalCenter }
+                            Txt {
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                text: lp.lv.has_frames ? lp.lv.frames + " frames logged" : ""
+                                color: Theme.muted; font.pixelSize: Theme.fs12
+                            }
+                        }
+                        Txt {
+                            visible: !lp.lv.has_frames
+                            width: parent.width; wrapMode: Text.Wrap
+                            color: Theme.muted
+                            text: !lp.hasRun ? "FPS and frame times appear here while a game runs with Open2GPU on."
+                                  : (lp.rn.has_csv ? "Waiting for the first frames…" : "This run had Open2GPU off, so it logged no frames. GPU data above is still live.")
+                        }
+                        Row {
+                            visible: lp.lv.has_frames
+                            spacing: Theme.s32
+                            Repeater {
+                                model: [
+                                    { k: "FPS", v: (lp.lv.fps || 0).toFixed(0), big: true },
+                                    { k: "Frame time", v: (lp.lv.avg_ms || 0).toFixed(2) + " ms" },
+                                    { k: "1 % low", v: (lp.lv.low1_fps || 0).toFixed(0) + " fps" },
+                                    { k: "Worst", v: (lp.lv.max_ms || 0).toFixed(1) + " ms" }
+                                ]
+                                delegate: Column {
+                                    required property var modelData
+                                    spacing: 2
+                                    Txt { text: modelData.k; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                                    Txt { text: modelData.v; font.pixelSize: modelData.big ? Theme.fs32 : Theme.fs20; font.weight: Font.DemiBold; height: 40; verticalAlignment: Text.AlignBottom }
+                                }
+                            }
+                        }
+                        FrameGraph {
+                            visible: lp.lv.has_frames
+                            width: parent.width; height: 140
+                            values: lp.lv.graph || []
+                        }
+                        // share of frames per GPU
+                        Column {
+                            visible: lp.lv.has_frames
+                            width: parent.width
+                            spacing: Theme.s8
+                            Item {
+                                width: parent.width; height: 8
+                                Rectangle { width: Math.max(0, parent.width * lp.shareOf(0) / 100 - (lp.shareOf(1) > 0 ? 2 : 0)); height: 8; radius: 4; color: Theme.gpu0
+                                    Behavior on width { NumberAnimation { duration: Theme.slow; easing.type: Theme.easing } } }
+                                Rectangle { x: parent.width * lp.shareOf(0) / 100 + (lp.shareOf(0) > 0 ? 2 : 0); width: Math.max(0, parent.width - x); height: 8; radius: 4; color: Theme.gpu1; visible: lp.shareOf(1) > 0
+                                    Behavior on x { NumberAnimation { duration: Theme.slow; easing.type: Theme.easing } } }
+                            }
+                            Row {
+                                spacing: Theme.s24
+                                Repeater {
+                                    model: [0, 1]
+                                    delegate: Row {
+                                        required property int modelData
+                                        spacing: Theme.s8
+                                        Rectangle { width: 8; height: 8; radius: 4; color: Theme.gpuColor(modelData); anchors.verticalCenter: parent.verticalCenter }
+                                        Txt { text: "GPU" + modelData + " rendered " + lp.shareOf(modelData).toFixed(0) + " % of the last 5 s"; color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            FadeIn {
+                order: 3; replay: lp.replay
+                width: body.width; height: note.height
+                Txt {
+                    id: note
+                    width: parent.width; wrapMode: Text.Wrap
+                    color: Theme.muted; font.pixelSize: Theme.fs12
+                    text: "GPU data: NVML, every 0.5 s during a run. Frames: the run's frame log, written by the DXVK build. An in-game overlay is planned, see docs/overlay-design.md."
+                }
+            }
+        }
+    }
+}

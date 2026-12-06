@@ -1,0 +1,61 @@
+import QtQuick
+
+// Segmented control: options [{value, label}], the highlight slides to the chosen one.
+Rectangle {
+    id: s
+    property var options: []
+    property string value: ""
+    signal picked(string value)
+    implicitHeight: Theme.control
+    implicitWidth: row.implicitWidth + 8
+    radius: Theme.radiusSmall
+    color: Theme.bg
+    border.width: 1
+    border.color: Theme.lineStrong
+
+    property int laid: 0                 // bumped when a segment gets its size
+    property int idx: {
+        for (let i = 0; i < options.length; i++) if (options[i].value === value) return i
+        return -1
+    }
+    Rectangle {
+        visible: s.idx >= 0
+        y: 4; height: s.height - 8
+        x: { s.laid; const it = s.idx >= 0 ? rep.itemAt(s.idx) : null; return it ? row.x + it.x : 4 }
+        width: { s.laid; const it = s.idx >= 0 ? rep.itemAt(s.idx) : null; return it ? it.width : 0 }
+        radius: 4
+        color: Theme.hover
+        Behavior on x { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+        Behavior on width { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+    }
+    Row {
+        id: row
+        x: 4; height: parent.height
+        Repeater {
+            id: rep
+            model: s.options
+            delegate: Item {
+                required property var modelData
+                required property int index
+                width: t.implicitWidth + 2 * Theme.s12
+                height: row.height
+                onWidthChanged: s.laid++
+                onXChanged: s.laid++
+                Component.onCompleted: s.laid++
+                Txt {
+                    id: t
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    color: index === s.idx ? Theme.text : Theme.sub
+                    font.weight: index === s.idx ? Font.Medium : Font.Normal
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { s.value = modelData.value; s.picked(modelData.value) }
+                }
+            }
+        }
+    }
+}

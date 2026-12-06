@@ -1,0 +1,176 @@
+import QtQuick
+
+// Profile list on the left, editor on the right.
+Item {
+    id: page
+    property int replay: 0
+    property bool active: true
+    property string selected: ""
+    property var draftNew: null          // an unsaved new profile
+    signal launched()
+
+    function select(id) { draftNew = null; selected = id; editor.loadId(id) }
+    function addNew(kind) { draftNew = app.newProfile(kind); selected = ""; editor.loadMap(draftNew) }
+
+    Connections {
+        target: app
+        function onSelectRequested(id) { page.select(id) }
+    }
+    Component.onCompleted: {
+        if (startSelect) select(startSelect)
+        else if (app.profiles.length > 0) select(app.profiles[0].id)
+    }
+
+    // ---------- list ----------
+    Item {
+        id: listPane
+        width: 320
+        height: parent.height
+        z: addMenu.open ? 6 : 0
+        MouseArea { anchors.fill: parent; z: 9; visible: addMenu.open; onClicked: addMenu.open = false }
+
+        Item {
+            id: head
+            x: Theme.s24; y: Theme.s24
+            width: listPane.width - 2 * Theme.s24
+            height: Theme.control
+            Txt { text: "Games"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            Btn {
+                id: addBtn
+                text: "Add"
+                anchors.right: parent.right
+                onClicked: addMenu.open = !addMenu.open
+            }
+        }
+
+        Flickable {
+            id: list
+            x: 0; y: head.y + head.height + Theme.s16
+            width: listPane.width
+            height: listPane.height - y
+            contentHeight: col.height + Theme.s24
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: col
+                width: list.width
+                Repeater {
+                    model: app.profiles
+                    delegate: FadeIn {
+                        id: row
+                        required property var modelData
+                        required property int index
+                        order: index; replay: page.replay
+                        width: col.width
+                        height: 64
+                        readonly property bool sel: page.selected === modelData.id
+                        Rectangle {
+                            x: Theme.s8; width: parent.width - 2 * Theme.s8; height: parent.height - Theme.s4
+                            radius: Theme.radiusSmall
+                            color: row.sel ? Theme.raised : (rma.containsMouse ? Theme.surface : "transparent")
+                            Behavior on color { ColorAnimation { duration: Theme.fast } }
+                            Rectangle { visible: row.sel; x: 0; y: 18; width: 3; height: parent.height - 36; radius: 1.5; color: Theme.accent }
+                        }
+                        MouseArea { id: rma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: page.select(row.modelData.id) }
+                        Column {
+                            x: Theme.s24; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
+                            width: parent.width - x - 36 - Theme.s24 - Theme.s12
+                            spacing: Theme.s4
+                            Txt { text: row.modelData.name; width: parent.width; elide: Text.ElideRight; font.weight: Font.Medium }
+                            Txt {
+                                width: parent.width; elide: Text.ElideRight
+                                font.pixelSize: Theme.fs12; color: Theme.muted
+                                text: Theme.kindLabel(row.modelData.kind)
+                                      + (row.modelData.enabled ? " · split " + row.modelData.split : " · off")
+                                      + (row.modelData.last_run ? " · " + row.modelData.last_run : "")
+                            }
+                        }
+                        Toggle {
+                            anchors.right: parent.right; anchors.rightMargin: Theme.s24
+                            anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
+                            checked: row.modelData.enabled
+                            onToggled: on => { app.setEnabled(row.modelData.id, on); if (page.selected === row.modelData.id) editor.setEnabledFromList(on) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // empty state
+        FadeIn {
+            visible: app.profiles.length === 0 && page.draftNew === null
+            replay: page.replay
+            x: Theme.s24; y: head.y + head.height + Theme.s24
+            width: listPane.width - 2 * Theme.s24
+            height: emptyCol.height
+            Column {
+                id: emptyCol
+                width: parent.width
+                spacing: Theme.s8
+                Txt { text: "No games yet"; font.weight: Font.Medium }
+                Txt {
+                    width: parent.width; wrapMode: Text.Wrap
+                    color: Theme.muted; font.pixelSize: Theme.fs12
+                    text: "Add a Windows game that runs through Wine or Proton, a Linux command, or the built-in smoke test, which runs hidden."
+                }
+            }
+        }
+
+        // add menu
+        Rectangle {
+            id: addMenu
+            property bool open: false
+            z: 10
+            x: head.x + head.width - width
+            y: head.y + head.height + Theme.s4
+            width: 220
+            height: menuCol.height + 2 * Theme.s4
+            radius: Theme.radius
+            color: Theme.raised
+            border.width: 1; border.color: Theme.lineStrong
+            opacity: open ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
+            transform: Translate { y: addMenu.open ? 0 : -4; Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } } }
+            Column {
+                id: menuCol
+                y: Theme.s4; width: parent.width
+                Repeater {
+                    model: [{ k: "wine", t: "Windows game", d: "Wine or Proton" }, { k: "native", t: "Linux command", d: "DXVK-native app" }, { k: "test", t: "Smoke test", d: "d3d11smoke, hidden" }]
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: menuCol.width; height: 44
+                        color: mma.containsMouse ? Theme.hover : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
+                        Column {
+                            x: Theme.s12; anchors.verticalCenter: parent.verticalCenter
+                            Txt { text: modelData.t }
+                            Txt { text: modelData.d; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                        }
+                        MouseArea { id: mma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { addMenu.open = false; page.addNew(modelData.k) } }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { x: listPane.width; width: 1; height: parent.height; color: Theme.line }
+
+    ProfileEditor {
+        id: editor
+        x: listPane.width + 1
+        width: parent.width - x
+        height: parent.height
+        replay: page.replay
+        onSaved: id => { page.draftNew = null; page.selected = id; editor.loadId(id) }
+        onDeleted: { page.draftNew = null; page.selected = ""; if (app.profiles.length) page.select(app.profiles[0].id); else editor.clear() }
+        onLaunched: page.launched()
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        visible: addMenu.open
+        z: 5
+        onClicked: addMenu.open = false
+    }
+}
