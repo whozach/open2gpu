@@ -199,8 +199,8 @@ def cmd_run(a, quiet=False):
     if a.frames == "mangohud":
         env["MANGOHUD"] = "1"
         # keep logging on: in MangoHud 0.8.x no_display also turns logging off (found by the baseline harness)
-        env["MANGOHUD_CONFIG"] = (f"output_folder={appdir},autostart_log={int(a.skip_seconds)},log_interval=0,"
-                                  f"log_duration={int(a.duration or 60)}")
+        env["MANGOHUD_CONFIG"] = (f"output_folder={appdir},autostart_log={max(1, int(a.skip_seconds))},log_interval=0,"
+                                  f"log_duration={int(a.duration or 60)}" + (f",{a.mangohud_config}" if a.mangohud_config else ""))
     if a.min_free_mib:
         for k, d in gpu_info.items():
             if d["free_mib"] < a.min_free_mib:
@@ -306,6 +306,15 @@ def cmd_compare(a):
     return results
 
 
+def cmd_table(a):
+    sums = [load_summary(p) for p in a.runs]
+    txt = report.results_table(sums, a.base, a.noise_pct)
+    print(txt)
+    if a.out:
+        with open(a.out, "w") as f:
+            f.write(txt + "\n")
+
+
 def cmd_gpus(a):
     nvml = nv.Nvml()
     print(f"driver {nvml.driver_version()}")
@@ -325,6 +334,7 @@ def add_run_opts(ap):
     ap.add_argument("--gpu", default="all", help="all (no pin) | GPU index | PCI address; pins Vulkan via Mesa device-select")
     ap.add_argument("--frames", default="auto", choices=["auto", "o2g", "gpuload", "mangohud", "plain", "none"],
                     help="frame-time source format (auto detects from the header)")
+    ap.add_argument("--mangohud-config", help="extra MangoHud settings appended to MANGOHUD_CONFIG, e.g. pci_dev=0000:07:00.0")
     ap.add_argument("--frames-file", help="frame file the command writes (default {APPDIR}/frames.csv = {FRAMES})")
     ap.add_argument("--skip-seconds", type=float, default=0.0, help="drop frames and GPU samples of the first N s (warm-up)")
     ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")
@@ -352,6 +362,11 @@ def main(argv=None):
     c.add_argument("other", nargs="+")
     c.add_argument("--noise-pct", type=float, default=3.0, help="changes below this are 'within noise' (default 3)")
     c.add_argument("--json", action="store_true")
+    tb = sub.add_parser("table", help="one markdown table for several runs with speedups")
+    tb.add_argument("runs", nargs="+", help="summary.json files or run folders")
+    tb.add_argument("--base", type=int, default=0, help="index of the reference run (default 0)")
+    tb.add_argument("--noise-pct", type=float, default=3.0)
+    tb.add_argument("--out", help="also write the table to this file")
     t = sub.add_parser("selftest", help="unit tests + end-to-end runs with a synthetic load")
     t.add_argument("--afrtest", help="path to a built afrtest binary for a real GPU run (default: look in build/)")
     t.add_argument("--gpu", default="1", help="GPU for the afrtest run (default 1)")
@@ -363,6 +378,8 @@ def main(argv=None):
         cmd_summarize(a)
     elif a.cmd == "compare":
         cmd_compare(a)
+    elif a.cmd == "table":
+        cmd_table(a)
     elif a.cmd == "gpus":
         cmd_gpus(a)
     elif a.cmd == "selftest":

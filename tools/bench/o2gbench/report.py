@@ -68,3 +68,42 @@ def compare_text(base, other, cmp):
     for w in cmp["warnings"]:
         out.append(f"warning: {w}")
     return "\n".join(out)
+
+
+def results_table(summaries, base=0, noise_pct=3.0):
+    """One markdown table for several runs (e.g. GPU0, GPU1, AFR) with speedup against `base`
+    and against the best single-GPU run."""
+    singles = [s for s in summaries if (s.get("config") or {}).get("mode") == "single" and s.get("avg_fps")]
+    best = max(singles, key=lambda s: s["avg_fps"]) if singles else None
+    b = summaries[base]
+    gpu_ids = sorted({g for s in summaries for g in (s.get("gpus") or {})}, key=int)
+    head = (["run", "mode", "GPUs", "avg FPS", "1% low", "0.1% low", "p99 ms", "interval CV", "runts"]
+            + [f"GPU{g} util" for g in gpu_ids] + [f"GPU{g} idle before" for g in gpu_ids]
+            + [f"vs {b.get('label')}"] + ([f"vs best 1-GPU ({best.get('label')})"] if best else []))
+    rows = []
+    for s in summaries:
+        cfg = s.get("config") or {}
+        g = s.get("gpus") or {}
+
+        def sp(ref):
+            if not (ref and ref.get("avg_fps") and s.get("avg_fps")):
+                return "-"
+            x = s["avg_fps"] / ref["avg_fps"]
+            return f"{x:.2f}x" + (" (noise)" if abs(x - 1) * 100 < noise_pct and s is not ref else "")
+        rows.append([s.get("label"), cfg.get("mode"), ",".join(str(x) for x in cfg.get("gpus") or []),
+                     _f(s.get("avg_fps")), _f(s.get("fps_1pct_low")), _f(s.get("fps_0p1pct_low")),
+                     _f(s.get("p99_ms"), 2), _f(s.get("interval_cv"), 3), s.get("runts", "-")]
+                    + [_f((g.get(k) or {}).get("util_avg"), 0, "%") for k in gpu_ids]
+                    + [_f((g.get(k) or {}).get("idle_util_avg"), 0, "%") for k in gpu_ids]
+                    + [sp(b)] + ([sp(best)] if best else []))
+    md = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    md += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    notes = [f"Speedup = avg FPS / avg FPS of the reference; under {noise_pct:g}% is marked noise."]
+    drivers = {s.get("driver") for s in summaries}
+    if len(drivers) > 1:
+        notes.append(f"warning: driver differs between runs: {sorted(d or '-' for d in drivers)}")
+    for k in ("resolution", "scene"):
+        vals = {(s.get("config") or {}).get(k) for s in summaries}
+        if len(vals) > 1:
+            notes.append(f"warning: {k} differs between runs: {sorted(str(v) for v in vals)}")
+    return "\n".join(md + [""] + notes)

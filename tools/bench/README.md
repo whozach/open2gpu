@@ -65,6 +65,16 @@ Each run writes `bench-runs/<time>-<label>/` (or `--out DIR`):
 | `gpuload` | the baseline harness's `frame,t_ms,frame_ms` | no | so harness runs can be summarised and compared here |
 | `plain` | one ms value per line | no | |
 
+**MangoHud check on this PC** (vkcube in headless gamescope, through `o2g-bench run --frames mangohud`):
+the reader got 536 of 600 frames (logging starts after 1 s; `autostart_log` is kept at >= 1 s), 60.0 FPS,
+p99 16.73 ms. GPU order: MangoHud `gpu_list=0` reported 6.69 GB VRAM, 65% load, 117 W and NVML GPU0 read
+6.84 GB, 65%, 117 W; `gpu_list=1` reported 0.49 GB and NVML GPU1 read 505 MiB, so the two orders match.
+Without `gpu_list`, MangoHud reported GPU1 even when vkcube ran on GPU0, and `pci_dev=<GPU0 address>` did
+not change that. MangoHud's frame times are per app and unaffected, but its GPU columns are only right
+with an explicit `gpu_list`; the runner's per-GPU numbers come from NVML anyway. Pass extra MangoHud
+settings with `--mangohud-config`, e.g. `--mangohud-config gpu_list=0`. gamescope may crash on exit
+(exit code -11); the frames and samples are complete.
+
 **For games: MangoHud**, because it is installed here, needs no change to the game, logs every frame, and runs
 headless inside gamescope. DXVK itself has no frame-time file: in DXVK 3.2 the frame times exist only as the
 on-screen `DXVK_HUD`, and `DXVK_LOG_LEVEL`/`DXVK_LOG_PATH` log messages, not frames (checked in the source).
@@ -93,6 +103,21 @@ Frame fields are computed from the intervals between consecutive frames, after `
 
 The command line is stored with the home folder replaced by `~`. `env.gpu_processes` lists process names of
 other GPU users: check it before publishing a result file.
+
+## 1 GPU vs 2 GPUs with afrtest: `run-afr-compare.sh`
+```bash
+tools/bench/run-afr-compare.sh                      # from the repo root, after building afrtest
+tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
+```
+1. Refuses to start while another GPU test is running (`--force` overrides).
+2. Calibrates afrtest once on GPU1 (`--target-ms`, default 12) and passes that fixed `--steps`
+   to every run, so all runs do the same work per frame.
+3. Runs GPU1 alone, GPU0 alone and both GPUs (`--afr-args`, default `--gpus gpu0,gpu1`, plus e.g. `--split 4:5`) through
+   `o2g-bench run`. The two-GPU run is skipped with a message while afrtest has no two-GPU mode.
+4. Writes `results.md`: one table with avg FPS, lows, p99, interval CV, runts, load and
+   pre-run load per GPU, and the speedup against the first run and the best single-GPU run.
+
+`o2g-bench table RUN [RUN...]` makes that table for any set of run folders.
 
 ## Compare
 `./o2g-bench compare BASE OTHER [OTHER...]` (summary files or run folders; the first is the baseline) prints
