@@ -34,12 +34,10 @@ flowchart LR
 | `FrameRouter` | `core/afr/router.h` | `deviceFor(frame) = frame % deviceCount`. One device = plain single-GPU path through the same code. |
 | `FramePacer` | `core/afr/pacer.h` | Decides when each finished frame is shown (section 5). |
 | `FrameLog` | `core/metrics/frame_log.h` | Frame CSV + summary JSON in the shared format (`specs/METRICS.md`), same stat definitions as the baseline harness. |
-| Link | `core/link/` (P0 code) | Pinned host region imported into both GPUs, monitor. F4 plugs this in. |
+| `FrameTransport` | `core/afr/transport.h` | Interface for moving a finished frame to the display GPU: `send(frame, src, srcReady, value, dst, dstLayout) -> Done{sem, value}`. Implemented by core/link's `FrameLink` (through a small adapter) and by `CpuCopyTransport` (`core/afr/cpu_transport.h`, CPU memcpy stand-in). |
+| Link | `core/link/` | `FrameLink`: ring of pinned host slots imported into both GPUs, copy engines, sync_fd; also paired allocations, keep-alive, monitor. |
 
-`core/link` currently has its own small device bootstrap (`o2g::Gpu`). The two
-do not collide (`o2g::core` namespace, `O2G_CHECK` macro). For F4 the link
-helpers will take a `core::Device` (they only need `VkDevice`, `VkPhysicalDevice`,
-memory types and the host-pointer function), so there is one bootstrap.
+`core/link` builds on `core::Device`, so there is one device bootstrap.
 
 ## 3. Per-device resource mirror
 
@@ -125,12 +123,16 @@ delays. The CPU only blocks when a GPU's ring is full.
 
 ## 6. Unequal GPUs
 
-GPU0 also drives the owner's desktop (~70% busy before any test, per the baseline
-harness), so it is slower than GPU1. With strict N%2 routing, total speed is
-2 x the slower GPU. The pacer handles unequal rates, but the router does not
-yet. Later option: a weighted pattern (e.g. GPU1 takes 3 of 5 frames) chosen
-from the measured `T_g`. Every 1-GPU vs 2-GPU result names the baseline GPU and
-the desktop state.
+GPU0 also drives the desktop (~65-70% busy before any test, per the baseline
+harness), so it is slower than GPU1 (68.0 vs 83.4 fps at 12 ms per frame).
+With strict N%2 routing, total speed is 2 x the slower GPU and GPU1's frames
+queue up. `FrameRouter` therefore takes weights (`--split 2:3` = GPU0 renders
+2 of every 5 frames, spread evenly); the pacer's target `1 / sum(1/T_g)`
+already handles unequal rates. Measured (P1 F5): 2:3 gives the evenest
+spacing on this PC, because GPU1 sets the pace and GPU0 keeps slack for the
+desktop. 4:5 gives the most fps but uneven spacing. Choosing the split
+automatically from the measured `T_g` is a later step. Every 1-GPU vs 2-GPU
+result names the baseline GPU and the desktop state.
 
 ## 7. Temporal effects (later, P2+)
 
@@ -172,8 +174,9 @@ it, we do not hide it.
 ## 10. P1 steps
 
 - F1 core skeleton, F2 single-GPU scene + calibration + frame CSV, F3 this note.
-- F4: two `Device`s, router, host ring from `core/link`, copy queues, sync_fd,
-  pacer on; `present_ns` = pacer show time.
-- F5: results vs one GPU (fps, 1% low, interval_cv, runts, per-GPU load, copy
-  cost, link gen per copy). Success: clearly above 1.5x one GPU, 1% lows not
-  worse, no runts.
+- F4: `afrtest --gpus gpu0,gpu1`: two `Device`s, weighted router, frames of
+  GPU1 to GPU0 through a `FrameTransport` (FrameLink or the CPU stand-in),
+  pacer on; `present_ns` = paced completion time on GPU0.
+- F5: results vs one GPU in `docs/P1-RESULTS.md`: 1.63-1.66x the clean GPU
+  and 1.87-2.25x the desktop GPU with a 2:3 split at 6-24 ms per frame, better
+  1% lows, 0 runts, every frame hash-identical to single-GPU rendering.
