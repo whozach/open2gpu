@@ -1,0 +1,49 @@
+# Draft Arch package for the Open2GPU desktop app. Not published anywhere: it builds from this
+# checkout (no download), so `makepkg` here makes a local package. See packaging/README.md.
+#
+# Layout: /usr/lib/open2gpu/app (the app) next to /usr/lib/open2gpu/bench (the NVML sampler the
+# app shares with the bench runner), /usr/bin/open2gpu, a menu entry and the icon.
+
+pkgname=open2gpu-app
+pkgver=0.1.0              # keep equal to VERSION in o2gapp/brand.py (makepkg checks it in prepare)
+pkgrel=1
+pkgdesc="Turn two-GPU rendering on or off per game and watch both GPUs live"
+arch=('any')
+url=""                    # set when the project has a public home
+license=('MIT')
+depends=('python>=3.11' 'pyside6')
+optdepends=('gamescope: hidden runs and the built-in smoke test'
+            'wine: Windows games (or a Proton build set in Settings)'
+            'nvidia-utils: live GPU data (NVML)')
+makedepends=('desktop-file-utils')
+source=()
+sha256sums=()
+
+_tools="$startdir/../.."      # tools/ in this checkout
+
+prepare() {
+  local v
+  v=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$_tools/app/o2gapp/brand.py")
+  [[ "$v" == "$pkgver" ]] || { echo "pkgver $pkgver differs from the app VERSION $v" >&2; return 1; }
+}
+
+package() {
+  local lib="$pkgdir/usr/lib/open2gpu"
+  install -d "$lib/app" "$lib/bench"
+
+  cp -r --no-preserve=ownership "$_tools/app/o2gapp" "$_tools/app/qml" "$lib/app/"
+  install -Dm644 "$_tools/app/packaging/open2gpu.svg" "$lib/app/packaging/open2gpu.svg"
+  install -Dm755 "$_tools/app/open2gpu" "$lib/app/open2gpu"
+  cp -r --no-preserve=ownership "$_tools/bench/o2gbench" "$lib/bench/"
+  find "$lib" -name '__pycache__' -prune -exec rm -rf {} +
+  find "$lib" -type f -name '*.py' -exec chmod 644 {} +
+
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/lib/open2gpu/app/open2gpu "$pkgdir/usr/bin/open2gpu"
+
+  sed 's|@EXEC@|open2gpu|' "$_tools/app/packaging/open2gpu.desktop.in" > open2gpu.desktop
+  desktop-file-validate open2gpu.desktop
+  install -Dm644 open2gpu.desktop "$pkgdir/usr/share/applications/open2gpu.desktop"
+  install -Dm644 "$_tools/app/packaging/open2gpu.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/open2gpu.svg"
+  install -Dm644 "$_tools/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
