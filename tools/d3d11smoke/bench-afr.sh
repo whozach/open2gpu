@@ -39,7 +39,7 @@ one() {  # label gpu-pin mode loops [env...]
   # VRAM and PCIe link of both GPUs before launch; the runner's gpu.csv has the
   # load during the run.
   for _ in 1 2 3; do
-    nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free,pcie.link.gen.current,pcie.link.width.current \
+    timeout 10 nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free,pcie.link.gen.current,pcie.link.width.current \
       --format=csv,noheader,nounits | sed "s/^/$(date +%s), /"; sleep 1
   done > "$out/$label.pre.csv"
   env "$@" "$bench" run --label "$label" --gpu "$pin" --mode "$mode" --scene "d3d11smoke-loops$loops" \
