@@ -94,6 +94,21 @@ Frame fields are computed from the intervals between consecutive frames, after `
 The command line is stored with the home folder replaced by `~`. `env.gpu_processes` lists process names of
 other GPU users: check it before publishing a result file.
 
+## 1 GPU vs 2 GPUs with afrtest: `run-afr-compare.sh`
+```bash
+tools/bench/run-afr-compare.sh                      # from the repo root, after building afrtest
+tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
+```
+1. Refuses to start while another GPU test is running (`--force` overrides).
+2. Calibrates afrtest once on GPU1 (`--target-ms`, default 12) and passes that fixed `--steps`
+   to every run, so all runs do the same work per frame.
+3. Runs GPU1 alone, GPU0 alone and both GPUs (`--afr-args`, default `--gpu afr`) through
+   `o2g-bench run`. The two-GPU run is skipped with a message while afrtest has no two-GPU mode.
+4. Writes `results.md`: one table with avg FPS, lows, p99, interval CV, runts, load and
+   pre-run load per GPU, and the speedup against the first run and the best single-GPU run.
+
+`o2g-bench table RUN [RUN...]` makes that table for any set of run folders.
+
 ## Compare
 `./o2g-bench compare BASE OTHER [OTHER...]` (summary files or run folders; the first is the baseline) prints
 each metric with its change and `speedup = OTHER.avg_fps / BASE.avg_fps`. Changes under `--noise-pct`

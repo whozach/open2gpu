@@ -163,6 +163,20 @@ class Compare(unittest.TestCase):
         self.assertEqual(stats.compare(self.base, {"avg_fps": 90.0, "driver": "1"})["verdict"], "slower")
 
 
+class ResultsTable(unittest.TestCase):
+    def test_speedups(self):
+        from o2gbench import report
+        def s(label, mode, gpus, fps):
+            return {"label": label, "avg_fps": fps, "driver": "1", "config": {"mode": mode, "gpus": gpus, "scene": "x"},
+                    "gpus": {"0": {"util_avg": 50.0}, "1": {"util_avg": 99.0}}}
+        t = report.results_table([s("gpu1", "single", [1], 80.0), s("gpu0", "single", [0], 60.0),
+                                  s("afr", "afr", [0, 1], 140.0)])
+        rows = [r for r in t.splitlines() if r.startswith("| ")][1:]
+        self.assertIn("| 1.75x | 1.75x |", rows[2])   # AFR vs base (GPU1) and vs best single (also GPU1)
+        self.assertIn("| 0.75x | 0.75x |", rows[1])
+        self.assertIn("vs best 1-GPU (gpu1)", t)
+
+
 class Helpers(unittest.TestCase):
     def test_pci(self):
         self.assertEqual(nvml.normalize_pci("00000000:07:00.0"), "0000:07:00.0")
