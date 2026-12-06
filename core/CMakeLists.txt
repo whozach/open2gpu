@@ -1,0 +1,40 @@
+# Open2GPU core: Vulkan device helpers, AFR router/pacer, frame metrics.
+# SPDX-License-Identifier: MIT
+#
+# Standalone:   cmake -S core -B build/core -G Ninja && cmake --build build/core && ctest --test-dir build/core
+# From a tool:  add_subdirectory(<path>/core core) then link o2g::core
+cmake_minimum_required(VERSION 3.20)
+project(o2g_core CXX)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Vulkan REQUIRED)
+
+add_library(o2g_core STATIC
+  vk/check.cpp
+  vk/instance.cpp
+  vk/device.cpp
+  vk/resources.cpp
+  afr/pacer.cpp
+  metrics/frame_log.cpp)
+add_library(o2g::core ALIAS o2g_core)
+target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan)
+target_compile_features(o2g_core PUBLIC cxx_std_17)
+target_compile_options(o2g_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+
+# GPU-free unit tests (pacer, router, frame stats).
+option(O2G_CORE_TESTS "Build o2g core unit tests" ON)
+if(O2G_CORE_TESTS)
+  enable_testing()
+  add_executable(o2g_core_tests tests/core_tests.cpp)
+  target_link_libraries(o2g_core_tests PRIVATE o2g_core)
+  target_compile_options(o2g_core_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_core_tests COMMAND o2g_core_tests)
+endif()
