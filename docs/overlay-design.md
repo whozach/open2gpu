@@ -1,0 +1,57 @@
+# Overlay design note (S5)
+
+Goal: while a game runs on Open2GPU, show FPS, frame pacing and the load of **each** GPU, so a player can see
+that both cards work and that AFR is not stuttering. This note picks an approach; no overlay code yet.
+
+## What it must show
+1. FPS and a frame-time graph (pacing problems are the main AFR risk).
+2. Per-GPU utilisation and VRAM for GPU0 and GPU1.
+3. For AFR: which GPU rendered each frame, frame copy time across PCIe, PCIe link state of the second card.
+4. Open2GPU on/off and mode (single, AFR).
+
+Items 1–2 exist in standard tools. Items 3–4 only exist inside our render path (DXVK fork / AFR core).
+
+## Options
+
+| | MangoHud with our config | own Vulkan layer | out-of-game view (second screen / terminal) |
+|---|---|---|---|
+| FPS + frame-time graph | ✓ | ✓ | ✓ |
+| both GPUs' load | ✓ | ✓ | ✓ |
+| AFR data (GPU per frame, copy time) | — | ✓ | ✓ |
+| visible in a fullscreen game | ✓ | ✓ | — |
+| no extra draw work in the game | — | — | ✓ |
+| no new Vulkan layer in the chain | — | — | ✓ |
+| little code | ✓ | — | ✓ |
+
+**A. MangoHud with an Open2GPU config.** MangoHud is installed (0.8.4) and already our frame-time logger. Its
+config can list several GPUs (`gpu_list=0,1`) and show a frame-time graph, so items 1–2 need only a preset file.
+It can also show text (`custom_text`) and the output of a command (`exec`), which could display a line from our
+own stats file, but that is polled text, not per-frame data. It cannot know about AFR internals. It draws in the
+game's own frame on the presenting GPU (GPU0), which costs a little GPU time there.
+
+**B. Our own Vulkan layer.** Full control, and it could draw AFR data per frame. But it is a second layer next to
+MangoHud and gamescope's WSI layer, it duplicates what MangoHud already does well, it adds draw work on GPU0
+every frame, and layers are a common cause of game and anti-cheat trouble. Inside our DXVK fork we already own
+present, so a separate layer is never needed for our own data.
+
+**C. Out-of-game view.** The AFR core and the DXVK fork publish per-frame stats (frame, present_ns, gpu, copy
+time) to a small shared-memory ring or Unix socket in the user's runtime folder; NVML gives per-GPU load. A
+panel on another screen (the planned Open2GPU desktop app, the same layer-shell approach as the team's status
+panel) or `o2g-bench watch` in a terminal draws it. Nothing is added to the game's frame, and it can show
+everything including AFR pacing. It is not visible inside a fullscreen game on a single screen.
+
+## Recommendation
+1. **Now: A.** Ship an Open2GPU MangoHud preset (FPS, frame-time graph, `gpu_list=0,1` with load and VRAM).
+   No code, and it doubles as our frame-time logger, so what testers see is what the runner measures.
+2. **With AFR (P1/P2): C** for the AFR detail. Define a tiny per-frame stats record that the AFR core and the
+   DXVK fork write (the same fields as the METRICS frame CSV plus copy time), show it in the desktop app on the
+   second screen, and let `o2g-bench` read the same feed. This keeps the in-game cost at zero.
+3. **Later, only if players need AFR data in-game on one screen:** draw a minimal text line from inside our
+   DXVK fork at present (we own that code), still not a separate layer. **Do not build B.**
+
+## Open points
+- The MangoHud preset needs a test on this PC with two identical GPUs: whether `gpu_list=0,1` labels them in a
+  stable order (MangoHud's index may not match NVML's), and the overlay's own cost on GPU0.
+- The per-frame stats record format should be agreed with the render-core and DXVK owners before P1 AFR code
+  writes it; suggestion: reuse the METRICS.md frame fields so the runner, the panel and CSV logs share one reader.
+- Not checked: Windows (MangoHud is Linux-only; a Windows overlay would follow option C or the fork-drawn text).

@@ -1,0 +1,370 @@
+"""o2g-bench: run a command, sample both GPUs at 10 Hz, read frame times, write a METRICS.md summary.
+
+  o2g-bench gpus                                    list GPUs (index, name, PCI, free VRAM, link)
+  o2g-bench run [options] -- <command...>           run + sample + summarize
+  o2g-bench summarize RUNDIR [options]              rebuild summary.json from gpu.csv + frames
+  o2g-bench compare BASE.json OTHER.json [...]      print speedup of OTHER vs BASE (e.g. 1 GPU vs AFR)
+  o2g-bench selftest [--afrtest PATH]               unit tests + end-to-end runs with a synthetic load
+Placeholders in the command: {RUNDIR} {APPDIR} {FRAMES} {GPUIDX} {PCI}. See tools/bench/README.md.
+"""
+import argparse
+import csv
+import datetime
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from . import frames as fr
+from . import nvml as nv
+from . import report, stats
+
+SCHEMA = "o2g-bench-summary/1"
+
+
+def redact(text):
+    """Replace the home directory with ~ so summaries can be shared without personal paths."""
+    home = os.path.expanduser("~")
+    return text.replace(home, "~") if home and home != "/" else text
+
+
+def gpu_processes(nvml):
+    """Compute processes holding VRAM (names only, no paths), via nvidia-smi if present."""
+    if not shutil.which("nvidia-smi"):
+        return []
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=gpu_bus_id,process_name,used_memory",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return []
+    pci_to_idx = {nvml.pci(i): i for i in range(nvml.count())}
+    procs = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            mib = float(parts[2])
+        except ValueError:
+            mib = None
+        procs.append({"gpu": pci_to_idx.get(nv.normalize_pci(parts[0]), -1),
+                      "name": os.path.basename(parts[1].split(" ")[0]), "used_mib": mib})
+    return procs
+
+
+def resolve_gpu(spec, nvml):
+    """'all'/'both' -> None (no pin); index or PCI address -> (index, pci)."""
+    if spec in (None, "", "all", "both"):
+        return None
+    pcis = [nvml.pci(i) for i in range(nvml.count())]
+    if spec.isdigit():
+        i = int(spec)
+        if i >= len(pcis):
+            raise SystemExit(f"--gpu {spec}: only {len(pcis)} GPUs")
+        return i, pcis[i]
+    want = nv.normalize_pci(spec if spec.count(":") == 2 else "0000:" + spec)
+    if want in pcis:
+        return pcis.index(want), want
+    raise SystemExit(f"--gpu {spec}: no GPU with that PCI address ({', '.join(pcis)})")
+
+
+def pin_env(idx, pci):
+    # Verified by the baseline harness on two identical cards: Mesa's device-select layer then shows
+    # only this GPU to Vulkan apps, DXVK and gamescope. Name filters cannot tell the two cards apart.
+    return {"DRI_PRIME": nv.dri_prime_value(pci), "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1",
+            "CUDA_VISIBLE_DEVICES": str(idx), "O2G_GPU": str(idx)}
+
+
+def fill(arg, ph):
+    return re.sub(r"\{(RUNDIR|APPDIR|FRAMES|GPUIDX|PCI)\}", lambda m: ph[m.group(1)], arg)
+
+
+def _stop_group(p, grace):
+    """SIGINT, then SIGTERM, then SIGKILL to the command's process group."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            p.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def find_mangohud_log(rundir):
+    logs = [p for p in glob.glob(os.path.join(rundir, "**", "*.csv"), recursive=True)
+            if not p.endswith("_summary.csv") and os.path.basename(p) not in ("gpu.csv", "frames.csv")]
+    return max(logs, key=os.path.getmtime) if logs else None
+
+
+def build_summary(label, rundir, gpu_rows, frames, meta, args):
+    """Combine frame stats and GPU stats into the METRICS.md summary dict."""
+    s = {"schema": SCHEMA, "label": label}
+    t_start, t_end = meta["t_start_ns"], meta["t_end_ns"]
+    skip = args.skip_seconds
+    notes = list(meta.get("notes") or [])
+    gwin = (t_start + int(skip * 1e9), t_end)
+    if frames is not None and len(frames) > 1:
+        if frames.absolute and not (t_start - 5e9 <= frames.present_ns[0] <= t_end + 5e9):
+            notes.append("frame timestamps are not CLOCK_MONOTONIC of this run; GPU window = command runtime")
+            frames.absolute = False
+        f = frames.skip_seconds(skip) if (skip > 0 and not frames.absolute) else frames
+        if frames.absolute:
+            f = frames.window(t_start + int(skip * 1e9), None)
+            if len(f) > 1:
+                gwin = (f.present_ns[0], f.present_ns[-1])
+        st = stats.frame_stats(f.intervals_ms(), f.gpu)
+        if "error" in st:
+            s["frames_error"] = st["error"]
+            s["frames"] = st["frames"]
+        else:
+            s.update(st)
+        meta["frames_kept"] = len(f)
+    else:
+        s["frames_error"] = "no frames" if frames is not None else "frame source none"
+    g = stats.gpu_stats(gpu_rows, *gwin)
+    idle = stats.gpu_stats(gpu_rows, meta["t_idle_ns"], t_start) if meta.get("t_idle_ns") else {}
+    for k, d in g.items():
+        info = meta["gpu_info"].get(k, {})
+        d["name"] = info.get("name")
+        d["idle_util_avg"] = (idle.get(k) or {}).get("util_avg")
+        d["idle_mem_used_mib"] = (idle.get(k) or {}).get("mem_used_avg_mib")
+        d["vram_free_before_mib"] = info.get("free_mib")
+        d["pcie_link_max"] = info.get("link_max")
+    s["gpus"] = g
+    pinned = meta.get("pinned")
+    fpg = [int(x) for x in (s.get("frames_per_gpu") or {}) if int(x) >= 0]
+    mode = args.mode or ("afr" if len(fpg) > 1 else "single")
+    used = [pinned] if pinned is not None else (sorted(fpg) or list(range(len(meta["gpu_info"]))))
+    s["config"] = {"mode": mode, "gpus": used, "resolution": args.resolution, "scene": args.scene,
+                   "pin": "mesa-device-select" if pinned is not None else "none"}
+    s["driver"] = meta.get("driver")
+    s["run"] = {k: meta.get(k) for k in ("command", "exit_code", "timed_out", "wall_s", "frame_source",
+                                          "frames_kept", "sampler_hz_target", "sampler_cpu_pct",
+                                          "sampler_overruns", "pcie_source", "created_utc")}
+    s["run"]["skip_s"] = skip
+    s["env"] = {"gpu_processes": meta.get("gpu_processes") or []}
+    for p in s["env"]["gpu_processes"]:
+        if "llama" in (p.get("name") or "").lower():
+            notes.append(f"{p['name']} holds {p['used_mib']:.0f} MiB on GPU{p['gpu']} (its load, if any, is in the samples)")
+    for k, d in g.items():
+        if (d.get("idle_util_avg") or 0) >= 20:
+            notes.append(f"GPU{k} was {d['idle_util_avg']:.0f}% busy before the command started (desktop or other apps)")
+    s["notes"] = notes
+    return s
+
+
+def write_outputs(rundir, s):
+    with open(os.path.join(rundir, "summary.json"), "w") as f:
+        json.dump(s, f, indent=1, default=lambda o: None)
+        f.write("\n")
+    txt = report.summary_text(s)
+    with open(os.path.join(rundir, "summary.txt"), "w") as f:
+        f.write(txt + "\n")
+    return txt
+
+
+def cmd_run(a, quiet=False):
+    if not a.command:
+        raise SystemExit("usage: o2g-bench run [options] -- <command...>")
+    cmd = a.command[1:] if a.command[0] == "--" else a.command
+    label = a.label or re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(cmd[0]))[:40]
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    rundir = os.path.abspath(a.out or os.path.join("bench-runs", f"{stamp}-{label}"))
+    appdir = os.path.join(rundir, "app")
+    os.makedirs(appdir, exist_ok=True)
+    nvml = nv.Nvml()
+    gpu_info = {}
+    for i in range(nvml.count()):
+        m = nvml.mem(i) or {}
+        gm, wm = nvml.link_max(i)
+        gpu_info[str(i)] = {"name": nvml.name(i), "free_mib": round(m.get("free_mib", 0)), "link_max": f"Gen{gm} x{wm}"}
+    pin = resolve_gpu(a.gpu, nvml)
+    frames_path = os.path.abspath(a.frames_file) if a.frames_file else os.path.join(appdir, "frames.csv")
+    ph = {"RUNDIR": rundir, "APPDIR": appdir, "FRAMES": frames_path,
+          "GPUIDX": str(pin[0]) if pin else "", "PCI": pin[1] if pin else ""}
+    cmd = [fill(c, ph) for c in cmd]
+    env = dict(os.environ)
+    env["O2G_FRAMES_CSV"] = frames_path  # programs that support it write METRICS frames here
+    if pin:
+        env.update(pin_env(*pin))
+    notes = []
+    if a.frames == "mangohud":
+        env["MANGOHUD"] = "1"
+        # keep logging on: in MangoHud 0.8.x no_display also turns logging off (found by the baseline harness)
+        env["MANGOHUD_CONFIG"] = (f"output_folder={appdir},autostart_log={int(a.skip_seconds)},log_interval=0,"
+                                  f"log_duration={int(a.duration or 60)}")
+    if a.min_free_mib:
+        for k, d in gpu_info.items():
+            if d["free_mib"] < a.min_free_mib:
+                notes.append(f"GPU{k} had only {d['free_mib']} MiB free VRAM before the run (< {a.min_free_mib})")
+    procs = gpu_processes(nvml)
+    sampler = nv.Sampler(nvml, hz=a.hz)
+    sampler.start()
+    t_idle = time.monotonic_ns()
+    time.sleep(max(0.0, a.idle_seconds))
+    log = open(os.path.join(rundir, "stdout.log"), "wb")
+    t_start = time.monotonic_ns()
+    c0 = time.process_time()
+    try:
+        p = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError as e:
+        sampler.stop()
+        raise SystemExit(f"cannot start {cmd[0]}: {e}")
+    timed_out = False
+    try:
+        limit = a.duration if a.duration else a.timeout
+        try:
+            p.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            timed_out = not a.duration
+            _stop_group(p, 3)
+    except KeyboardInterrupt:
+        _stop_group(p, 3)
+        notes.append("interrupted by Ctrl-C")
+    t_end = time.monotonic_ns()
+    sampler.stop()
+    log.close()
+    wall = (t_end - t_start) / 1e9
+    rows = sampler.sorted_rows()
+    nv.write_gpu_csv(os.path.join(rundir, "gpu.csv"), rows)
+    cpu_pct = 100.0 * sum(sampler.cpu_s) / max(1e-9, (t_end - t_idle) / 1e9)
+    frames, source = None, a.frames
+    if a.frames != "none":
+        path = find_mangohud_log(appdir) if a.frames == "mangohud" else frames_path
+        if path and os.path.exists(path):
+            fmt = "auto" if a.frames in ("auto", "mangohud") else a.frames
+            frames = fr.read_frames(path, fmt, gpu=pin[0] if pin else -1)
+            source = frames.source
+            frames.write_metrics_csv(os.path.join(rundir, "frames.csv"))
+        else:
+            notes.append(f"no frame file found ({redact(path or appdir)})")
+    meta = {"t_idle_ns": t_idle, "t_start_ns": t_start, "t_end_ns": t_end, "gpu_info": gpu_info,
+            "pinned": pin[0] if pin else None, "driver": nvml.driver_version(), "notes": notes,
+            "command": redact(" ".join(cmd)), "exit_code": p.returncode, "timed_out": timed_out,
+            "wall_s": round(wall, 3), "frame_source": source, "sampler_hz_target": a.hz,
+            "sampler_cpu_pct": round(cpu_pct, 2), "sampler_overruns": sum(sampler.overruns),
+            "pcie_source": {str(i): v for i, v in enumerate(nvml.pcie_source)},
+            "gpu_processes": procs, "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    with open(os.path.join(rundir, "run-meta.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+    s = build_summary(label, rundir, rows, frames, meta, a)
+    txt = write_outputs(rundir, s)
+    if not quiet:
+        print(txt)
+        print(f"\nwrote {redact(rundir)}/{{summary.json,summary.txt,gpu.csv,frames.csv,stdout.log}}")
+        if p.returncode not in (0, None) or timed_out:
+            print(f"command exit code {p.returncode}{' (timed out)' if timed_out else ''}; last output lines:")
+            with open(os.path.join(rundir, "stdout.log"), "rb") as f:
+                print(redact(b"".join(f.readlines()[-10:]).decode(errors="replace")))
+    return rundir, s
+
+
+def cmd_summarize(a):
+    rundir = a.rundir
+    with open(os.path.join(rundir, "run-meta.json")) as f:
+        meta = json.load(f)
+    with open(os.path.join(rundir, "gpu.csv"), newline="") as f:
+        rows = list(csv.DictReader(f))
+    fpath = a.frames_file or os.path.join(rundir, "frames.csv")
+    frames = fr.read_frames(fpath, a.frames if a.frames != "auto" else "auto",
+                            gpu=meta.get("pinned") if meta.get("pinned") is not None else -1) if os.path.exists(fpath) else None
+    if frames is not None and meta.get("frame_source") not in (None, "o2g") and not a.frames_file:
+        frames.absolute = False  # frames.csv was rebuilt from per-frame ms: relative timestamps
+        frames.source = meta.get("frame_source")
+    s = build_summary(a.label or os.path.basename(os.path.normpath(rundir)), rundir, rows, frames, meta, a)
+    print(write_outputs(rundir, s))
+
+
+def load_summary(path):
+    if os.path.isdir(path):
+        path = os.path.join(path, "summary.json")
+    with open(path) as f:
+        return json.load(f)
+
+
+def cmd_compare(a):
+    base = load_summary(a.base)
+    results = []
+    for o in a.other:
+        other = load_summary(o)
+        c = stats.compare(base, other, a.noise_pct)
+        results.append(c)
+        if not a.json:
+            print(report.compare_text(base, other, c))
+            print()
+    if a.json:
+        print(json.dumps(results if len(results) > 1 else results[0], indent=1))
+    return results
+
+
+def cmd_gpus(a):
+    nvml = nv.Nvml()
+    print(f"driver {nvml.driver_version()}")
+    for i in range(nvml.count()):
+        m = nvml.mem(i) or {}
+        r = nvml.sample(i)
+        gm, wm = nvml.link_max(i)
+        print(f"GPU{i}  {nvml.name(i)}  pci {nvml.pci(i)}  free {m.get('free_mib', 0):.0f}/{m.get('total_mib', 0):.0f} MiB"
+              f"  util {r['util_pct']}%  link Gen{r['pcie_gen']} x{r['pcie_width']} (max Gen{gm} x{wm})")
+    for p in gpu_processes(nvml):
+        print(f"  process on GPU{p['gpu']}: {p['name']} {p['used_mib']} MiB")
+
+
+def add_run_opts(ap):
+    ap.add_argument("--label", help="name of this run (default: command name)")
+    ap.add_argument("--out", help="run folder (default ./bench-runs/<time>-<label>)")
+    ap.add_argument("--gpu", default="all", help="all (no pin) | GPU index | PCI address; pins Vulkan via Mesa device-select")
+    ap.add_argument("--frames", default="auto", choices=["auto", "o2g", "gpuload", "mangohud", "plain", "none"],
+                    help="frame-time source format (auto detects from the header)")
+    ap.add_argument("--frames-file", help="frame file the command writes (default {APPDIR}/frames.csv = {FRAMES})")
+    ap.add_argument("--skip-seconds", type=float, default=0.0, help="drop frames and GPU samples of the first N s (warm-up)")
+    ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")
+    ap.add_argument("--timeout", type=float, default=300, help="kill the command after N s (default 300)")
+    ap.add_argument("--hz", type=float, default=10.0, help="GPU sample rate (default 10)")
+    ap.add_argument("--idle-seconds", type=float, default=1.0, help="sample this long before launch (background load)")
+    ap.add_argument("--min-free-mib", type=float, default=1024, help="note GPUs with less free VRAM than this")
+    ap.add_argument("--mode", choices=["single", "afr"], help="config.mode (default: afr if frames come from 2+ GPUs)")
+    ap.add_argument("--scene", help="config.scene label")
+    ap.add_argument("--resolution", help="config.resolution, e.g. 2560x1440")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="o2g-bench", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("gpus", help="list GPUs")
+    r = sub.add_parser("run", help="run a command and measure it")
+    add_run_opts(r)
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    sm = sub.add_parser("summarize", help="rebuild summary.json for a run folder")
+    sm.add_argument("rundir")
+    add_run_opts(sm)
+    c = sub.add_parser("compare", help="compare summaries (first = baseline)")
+    c.add_argument("base")
+    c.add_argument("other", nargs="+")
+    c.add_argument("--noise-pct", type=float, default=3.0, help="changes below this are 'within noise' (default 3)")
+    c.add_argument("--json", action="store_true")
+    t = sub.add_parser("selftest", help="unit tests + end-to-end runs with a synthetic load")
+    t.add_argument("--afrtest", help="path to a built afrtest binary for a real GPU run (default: look in build/)")
+    t.add_argument("--gpu", default="1", help="GPU for the afrtest run (default 1)")
+    t.add_argument("--keep", help="keep self-test runs in this folder")
+    a = ap.parse_args(argv)
+    if a.cmd == "run":
+        cmd_run(a)
+    elif a.cmd == "summarize":
+        cmd_summarize(a)
+    elif a.cmd == "compare":
+        cmd_compare(a)
+    elif a.cmd == "gpus":
+        cmd_gpus(a)
+    elif a.cmd == "selftest":
+        from . import selftest
+        sys.exit(selftest.run(a))
