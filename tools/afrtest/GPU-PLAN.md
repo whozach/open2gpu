@@ -18,9 +18,9 @@ on a GPU yet. Commands are relative to the repository root.
 - The test lead has started this slot; the GPU lock is held for the whole series;
   the idle-pair flag exists; the stop file does not exist.
 - Build and CPU tests: `cmake --build build/afrtest`, then
-  `ctest --test-dir build/afrtest` passes (8 tests: core, edge cases, soak,
-  pacer firewall, pacer command line, argument fuzz, report, docs;
-  `docs/testing.md`).
+  `ctest --test-dir build/afrtest` passes (9 tests: core, edge cases, soak,
+  pacer firewall, pacer command line, argument fuzz, report, docs, frame
+  columns; `docs/testing.md`).
   All CPU only; the command-line tests run with no Vulkan driver.
 - Environment for every runner below:
 
@@ -115,6 +115,9 @@ intervals are whole ticks, so the split criteria mostly measure the grid.
 - Memory: resident memory over about 30,000 frames (flat after warm-up).
 - Every run: guard result, GPU0 desktop load before the run, pacer name and
   tick rate (in `app/summary.json`).
+- New column, first time on GPUs: `copy_ns` in `app/frames.csv` (docs/frame-feed.md).
+  Its median over the second GPU's frames should match `transport_ms_p50` in
+  `app/summary.json` of the same run; empty on display-GPU frames.
 
 ## 5. Proposed, not scheduled: which call holds the submit stall
 

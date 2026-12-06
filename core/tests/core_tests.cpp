@@ -335,7 +335,7 @@ static void testDist() {
         size_t lines = 0;
         char buf[128];
         if (f) {
-            CHECK(std::fgets(buf, sizeof buf, f) && std::string(buf) == "frame,present_ns,gpu\n");
+            CHECK(std::fgets(buf, sizeof buf, f) && std::string(buf) == "frame,present_ns,gpu,copy_ns\n");
             while (std::fgets(buf, sizeof buf, f)) ++lines;
             std::fclose(f);
         }
@@ -364,6 +364,52 @@ static void testDist() {
             std::fclose(f);
         }
         CHECK(st.frames == 60 && lines == 61 && std::fabs(st.avgFps - 100.0) < 1e-6);
+    }
+    // copy_ns: appended as the last column of both files (older columns keep their
+    // positions), empty when not measured, the value in ns when measured.
+    {
+        FrameLog log;
+        const std::string dir = "/tmp/o2g-core-test-framelog";
+        log.open(dir + "/frames-copy.csv", dir + "/frames-copy-detail.csv", 0);
+        for (uint64_t f = 0; f < 4; ++f) {
+            FrameRecord r;
+            r.frame = f;
+            r.presentNs = int64_t(f + 1) * 7'000'000;
+            r.gpu = int(f % 2);
+            r.copyNs = r.gpu == 1 ? int64_t(2'500'000 + f) : 0;
+            log.add(r);
+        }
+        log.close();
+        auto readAll = [](const std::string& p) {
+            std::string out;
+            if (FILE* f = std::fopen(p.c_str(), "r")) {
+                char buf[512];
+                while (std::fgets(buf, sizeof buf, f)) out += buf;
+                std::fclose(f);
+            }
+            return out;
+        };
+        const std::string csv = readAll(dir + "/frames-copy.csv");
+        CHECK(csv == "frame,present_ns,gpu,copy_ns\n0,7000000,0,\n1,14000000,1,2500001\n2,21000000,0,\n3,28000000,1,2500003\n");
+        const std::string det = readAll(dir + "/frames-copy-detail.csv");
+        const std::string oldHead =
+            "frame,present_ns,gpu,gpu_begin_ns,gpu_end_ns,gpu_ms,submit_ns,done_ns,hash,"
+            "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns";
+        CHECK(det.rfind(oldHead + ",copy_ns\n", 0) == 0);
+        size_t rows = 0, withCopy = 0;
+        for (size_t pos = det.find('\n') + 1; pos < det.size();) {
+            const size_t end = det.find('\n', pos);
+            const std::string line = det.substr(pos, end - pos);
+            CHECK(std::count(line.begin(), line.end(), ',') == 16);  // 17 columns
+            const std::string last = line.substr(line.rfind(',') + 1);
+            withCopy += !last.empty();
+            CHECK(last.empty() || last == "2500001" || last == "2500003");
+            ++rows;
+            pos = end + 1;
+        }
+        CHECK(rows == 4 && withCopy == 2);
+        std::printf("framelog copy_ns: last column of frames.csv and frames-detail.csv, %zu of %zu rows measured\n",
+                    withCopy, rows);
     }
 }
 

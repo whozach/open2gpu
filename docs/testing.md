@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 8 tests: core, edge, soak, firewall, CLI, fuzz, report, docs
+ctest --test-dir build/afrtest          # 9 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -22,6 +22,7 @@ ctest --test-dir build/afrtest          # 8 tests: core, edge, soak, firewall, C
 | `afrtest_args_fuzz` | `tools/afrtest/test_args_fuzz.py` | ~5 s | 3,652 command lines exit 0 or 2 cleanly |
 | `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
 | `afrtest_docs` | `tools/afrtest/test_docs.py` | <1 s | the user docs are real: every `O2G_*` name is read by the code, every option and command line parses (`--print-config`, no Vulkan driver), documented values and defaults, the app's `env` dry run, links and anchors, quoted figures are in their cited result file |
+| `afrtest_frame_columns` | `tools/afrtest/test_frame_columns.py` | <1 s | frame CSV format: older columns keep their names and positions, `copy_ns` appended; the overlay model, the app's live tail and run summary, the bench reader and `csv.DictReader` read the new and the old format (docs/frame-feed.md) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.

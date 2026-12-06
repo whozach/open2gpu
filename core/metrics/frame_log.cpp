@@ -140,28 +140,32 @@ void FrameLog::open(const std::string& csvPath, const std::string& detailPath, u
     close();
     first_ = firstFrame;
     csv_ = openOrThrow(csvPath);
-    std::fprintf(csv_, "frame,present_ns,gpu\n");
+    // Columns are only ever added at the end, so readers that go by position keep
+    // working; copy_ns is empty when not measured.
+    std::fprintf(csv_, "frame,present_ns,gpu,copy_ns\n");
     if (!detailPath.empty()) {
         detail_ = openOrThrow(detailPath);
         std::fprintf(detail_,
                      "frame,present_ns,gpu,gpu_begin_ns,gpu_end_ns,gpu_ms,submit_ns,done_ns,hash,"
-                     "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns\n");
+                     "ready_ns,wait_render_ns,wait_copy_ns,sleep_late_ns,cost_ns,share0,submit_phase_ns,copy_ns\n");
     }
 }
 
 void FrameLog::add(const FrameRecord& r) {
     ++added_;
+    char copy[24] = "";  // empty = not measured
+    if (r.copyNs > 0) std::snprintf(copy, sizeof copy, "%lld", (long long)r.copyNs);
     if (detail_)
-        std::fprintf(detail_, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f,%lld\n",
+        std::fprintf(detail_, "%llu,%lld,%d,%lld,%lld,%.4f,%lld,%lld,%016llx,%lld,%lld,%lld,%lld,%lld,%.4f,%lld,%s\n",
                      (unsigned long long)r.frame, (long long)r.presentNs, r.gpu,
                      (long long)r.gpuBeginNs, (long long)r.gpuEndNs, r.gpuMs,
                      (long long)r.submitNs, (long long)r.doneNs, (unsigned long long)r.hash,
                      (long long)r.readyNs, (long long)r.waitRenderNs, (long long)r.waitCopyNs,
                      (long long)r.sleepLateNs, (long long)r.costNs, r.share0,
-                     (long long)r.submitPhaseNs);
+                     (long long)r.submitPhaseNs, copy);
     if (r.frame < first_ || r.frame >= end_) return;
     if (csv_)
-        std::fprintf(csv_, "%llu,%lld,%d\n", (unsigned long long)r.frame, (long long)r.presentNs, r.gpu);
+        std::fprintf(csv_, "%llu,%lld,%d,%s\n", (unsigned long long)r.frame, (long long)r.presentNs, r.gpu, copy);
     if (counted_ == 0)
         firstPresent_ = r.presentNs;
     else

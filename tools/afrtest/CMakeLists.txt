@@ -42,5 +42,6 @@ add_test(NAME afrtest_pacer_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_pa
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
 add_test(NAME afrtest_docs COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_docs.py $<TARGET_FILE:afrtest>)
+add_test(NAME afrtest_frame_columns COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_frame_columns.py)
 set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

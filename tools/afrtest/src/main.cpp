@@ -891,6 +891,9 @@ int main(int argc, char** argv) {
                 log.setRange(countFrom.load(), countTo.load());
                 logRangeSet = true;
             }
+            // Copy time for the logs (copy_ns column), read after the present so it
+            // cannot delay it; the frame's copy has landed (it was waited for above).
+            if (x.gpu != 0 && transport) rec.copyNs = transport->copyNs(f);
             log.add(rec);
 
             {

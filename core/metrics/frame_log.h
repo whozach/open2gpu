@@ -33,6 +33,11 @@ struct FrameRecord {
     double share0 = 0.0;      // display GPU's share of frames when it was routed
     int64_t submitPhaseNs = 0; // frame loop: time spent submitting other frames just before
                                // waiting for this one (0 with a submit thread)
+    // Copy of this frame from the GPU that rendered it to the display GPU, from
+    // GPU timestamps (source copy-out start -> display copy-in end); 0 = not
+    // measured (display-GPU frames, a transport without timestamps, or not
+    // known yet). Written to the logs only; pacing never reads it.
+    int64_t copyNs = 0;
 };
 
 struct FrameStats {

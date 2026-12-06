@@ -49,6 +49,12 @@ public:
                       VkImage dst, VkImageLayout dstFinalLayout) = 0;
 
     virtual Stats stats() const = 0;
+
+    // Copy time of 'frame' (source copy-out start -> destination copy-in end,
+    // GPU timestamps), once that frame's copy has landed; 0 = not measured or
+    // not known (yet). For the frame logs only: no pacing decision may use it.
+    // Never blocks.
+    virtual int64_t copyNs(uint64_t /*frame*/) { return 0; }
 };
 
 }  // namespace o2g::core
