@@ -1,21 +1,35 @@
 // Open2GPU afrtest: headless synthetic scene for AFR work.
-// P1/F2: renders on ONE chosen GPU, calibrates the cost knob, writes the
-// frame CSV + summary JSON (specs/METRICS.md). Two-GPU AFR comes in F4.
+//   single GPU:  afrtest --gpu gpu1 [--target-ms 12 | --steps N]
+//   two-GPU AFR: afrtest --gpus gpu0,gpu1 --steps N [--split 4:5] [--transport link|cpu]
+// Frames go to GPUs by the router; frames of the second GPU are copied to
+// the first (display) GPU through a FrameTransport; the pacer spaces them;
+// "present" (headless) = the paced time after the frame is complete on the
+// display GPU. Writes the METRICS.md frame CSV + summary JSON.
 // SPDX-License-Identifier: MIT
+#include "afr/cpu_transport.h"
+#include "afr/pacer.h"
+#include "afr/router.h"
+#include "afr/transport.h"
+#include "link_transport.h"
 #include "metrics/frame_log.h"
 #include "scene.h"
 #include "vk/check.h"
 #include "vk/clock.h"
 #include "vk/device.h"
 #include "vk/instance.h"
+#include "vk/resources.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -24,14 +38,21 @@ using afrtest::SyntheticScene;
 
 namespace {
 
+constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr uint32_t kBpp = 4;
+
 struct Args {
     bool list = false;
-    std::string gpu = "gpu0";
+    std::vector<std::string> gpus{"gpu0"};  // first = display GPU
+    std::string split;                      // "" = equal
+    std::string transport = "link";         // link | cpu
+    std::string linkSync = "syncfd";        // syncfd | cpu
+    int pacer = -1;                         // -1 = on for 2+ GPUs, off for one
     uint32_t width = 2560, height = 1440;
-    uint32_t steps = 0;        // 0 = calibrate to targetMs
+    uint32_t steps = 0;                     // 0 = calibrate to targetMs (single GPU only)
     double targetMs = 12.0;
     uint32_t frames = 600, warmup = 60;
-    uint32_t inflight = 2;
+    uint32_t inflight = 3;
     uint32_t hashEvery = 0;
     int64_t dumpFrame = -1;
     std::string out = "afrtest-out";
@@ -43,19 +64,36 @@ void usage() {
     std::printf(
         "afrtest - Open2GPU synthetic scene (headless, no window)\n"
         "  --list                 list GPUs (sorted by PCI address) and exit\n"
-        "  --gpu SPEC             gpu0 | gpu1 | PCI address like 07:00.0 (default gpu0)\n"
+        "  --gpu SPEC             single GPU: gpu0 | gpu1 | PCI address like 07:00.0 (default gpu0)\n"
+        "  --gpus A,B             AFR on two GPUs; A shows the frames (display GPU), e.g. gpu0,gpu1\n"
+        "  --split a:b            frames per GPU in each round, e.g. 4:5 (default 1:1)\n"
+        "  --transport link|cpu   how B's frames reach A: pinned host ring (default) or CPU memcpy\n"
+        "  --link-sync syncfd|cpu hand-off inside the link (default syncfd)\n"
+        "  --pacer on|off         even frame spacing (default on with 2 GPUs, off with 1)\n"
         "  --size WxH             render size (default 2560x1440)\n"
         "  --steps N              cost knob: raymarch steps per pixel\n"
-        "  --target-ms X          calibrate steps to X ms/frame first (default 12, used when no --steps)\n"
+        "  --target-ms X          single GPU: calibrate steps to X ms/frame first (default 12)\n"
         "  --frames N             measured frames (default 600)\n"
         "  --warmup N             unmeasured frames first (default 60)\n"
-        "  --inflight N           frames queued on the GPU (default 2)\n"
-        "  --hash-every N         read back + hash every Nth frame (default 0 = off; adds copy cost)\n"
-        "  --dump-frame N         write frame N as frame-N.ppm into --out\n"
+        "  --inflight N           frames queued per GPU (default 3)\n"
+        "  --hash-every N         read back + hash every Nth shown frame on the display GPU (adds a copy)\n"
+        "  --dump-frame N         write shown frame N as frame-N.ppm into --out\n"
         "  --out DIR              output folder (default ./afrtest-out)\n"
-        "  --vram-cap-mib N       VRAM cap for this run (default 1024)\n"
+        "  --vram-cap-mib N       VRAM cap per GPU (default 1024)\n"
         "  --validation           enable the Khronos validation layer if installed\n"
         "Env O2G_GPU0 / O2G_GPU1 = PCI address remaps the gpu0/gpu1 aliases.\n");
+}
+
+std::vector<std::string> splitList(const std::string& s, char sep) {
+    std::vector<std::string> v;
+    size_t pos = 0;
+    while (true) {
+        const size_t c = s.find(sep, pos);
+        v.push_back(s.substr(pos, c == std::string::npos ? std::string::npos : c - pos));
+        if (c == std::string::npos) break;
+        pos = c + 1;
+    }
+    return v;
 }
 
 bool parseArgs(int argc, char** argv, Args& a) {
@@ -69,8 +107,16 @@ bool parseArgs(int argc, char** argv, Args& a) {
             return argv[++i];
         };
         if (k == "--list") a.list = true;
-        else if (k == "--gpu") a.gpu = val();
-        else if (k == "--size") {
+        else if (k == "--gpu") a.gpus = {val()};
+        else if (k == "--gpus") a.gpus = splitList(val(), ',');
+        else if (k == "--split") a.split = val();
+        else if (k == "--transport") a.transport = val();
+        else if (k == "--link-sync") a.linkSync = val();
+        else if (k == "--pacer") {
+            const std::string v = val();
+            if (v != "on" && v != "off") return false;
+            a.pacer = v == "on";
+        } else if (k == "--size") {
             if (std::sscanf(val(), "%ux%u", &a.width, &a.height) != 2) return false;
         } else if (k == "--steps") a.steps = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--target-ms") a.targetMs = std::strtod(val(), nullptr);
@@ -90,9 +136,15 @@ bool parseArgs(int argc, char** argv, Args& a) {
             return false;
         }
     }
-    if (a.width == 0 || a.height == 0 || a.frames < 10 || a.inflight == 0 || a.inflight > 8)
+    if (a.gpus.empty() || a.gpus.size() > 2) return false;
+    if (a.transport != "link" && a.transport != "cpu") return false;
+    if (a.linkSync != "syncfd" && a.linkSync != "cpu") return false;
+    if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
+    if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
+    if (a.gpus.size() > 1 && a.steps == 0) {
+        std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
         return false;
-    if (a.width > 8192 || a.height > 8192) return false;
+    }
     return true;
 }
 
@@ -118,32 +170,129 @@ void writePpm(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t
     std::fclose(f);
 }
 
-double median(std::vector<double> v) {
+double pct(std::vector<double> v, double p) {
     if (v.empty()) return 0.0;
     std::sort(v.begin(), v.end());
-    const size_t n = v.size();
-    return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+    const double k = double(v.size() - 1) * p / 100.0;
+    const size_t lo = size_t(std::floor(k)), hi = size_t(std::ceil(k));
+    return v[lo] + (v[hi] - v[lo]) * (k - double(lo));
 }
 
-// Runs frames [first, first+count) with 'inflight' queued; calls onDone per frame in order.
-template <class OnDone>
-void runFrames(SyntheticScene& scene, uint64_t first, uint64_t count, uint32_t steps,
-               const std::function<bool(uint64_t)>& wantCopy, OnDone onDone) {
-    const uint64_t q = scene.inflight();
-    std::vector<int64_t> submitNs(q, 0);
-    for (uint64_t i = 0; i < count + q; ++i) {
-        if (i >= q) {
-            const uint64_t f = first + i - q;
-            auto r = scene.wait(f);
-            onDone(r, submitNs[f % q], monotonicNs());
-        }
-        if (i < count) {
-            const uint64_t f = first + i;
-            submitNs[f % q] = monotonicNs();
-            scene.submit(f, steps, wantCopy(f));
-        }
+void sleepUntil(int64_t ns) {
+    timespec ts{time_t(ns / 1000000000LL), long(ns % 1000000000LL)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
     }
 }
+
+// Copies a shown image (TRANSFER_SRC_OPTIMAL on the display GPU) to the
+// host and hashes it. Waits on 'sem >= value' first (the frame's done point).
+class Readback {
+public:
+    Readback(Device& d, uint32_t w, uint32_t h) : d_(d), w_(w), h_(h) {
+        const auto vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        try {
+            buf_ = createBuffer(d_, VkDeviceSize(w) * h * kBpp, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        } catch (const std::runtime_error&) {
+            buf_ = createBuffer(d_, VkDeviceSize(w) * h * kBpp, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vis,
+                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
+        cb_ = allocateCommandBuffer(d_, d_.graphics());
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        O2G_CHECK(vkCreateFence(d_.handle(), &fci, nullptr, &fence_));
+    }
+    ~Readback() {
+        vkDeviceWaitIdle(d_.handle());
+        vkDestroyFence(d_.handle(), fence_, nullptr);
+        vkFreeCommandBuffers(d_.handle(), d_.graphics().pool, 1, &cb_);
+        destroy(d_, buf_);
+    }
+    const uint8_t* read(VkImage img, VkSemaphore sem, uint64_t value) {
+        O2G_CHECK(vkResetCommandBuffer(cb_, 0));
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        O2G_CHECK(vkBeginCommandBuffer(cb_, &bi));
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageExtent = {w_, h_, 1};
+        vkCmdCopyImageToBuffer(cb_, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf_.buffer, 1, &region);
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cb_, &dep);
+        O2G_CHECK(vkEndCommandBuffer(cb_));
+        VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cbi.commandBuffer = cb_;
+        VkSemaphoreSubmitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        w.semaphore = sem;
+        w.value = value;
+        w.stageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.waitSemaphoreInfoCount = 1;
+        si.pWaitSemaphoreInfos = &w;
+        si.commandBufferInfoCount = 1;
+        si.pCommandBufferInfos = &cbi;
+        O2G_CHECK(vkResetFences(d_.handle(), 1, &fence_));
+        O2G_CHECK(vkQueueSubmit2(d_.graphics().queue, 1, &si, fence_));
+        const VkResult r = vkWaitForFences(d_.handle(), 1, &fence_, VK_TRUE, 5'000'000'000ull);
+        if (r == VK_TIMEOUT) throw std::runtime_error("readback timed out");
+        O2G_CHECK(r);
+        return static_cast<const uint8_t*>(buf_.mapped);
+    }
+
+private:
+    Device& d_;
+    uint32_t w_, h_;
+    Buffer buf_;
+    VkCommandBuffer cb_ = VK_NULL_HANDLE;
+    VkFence fence_ = VK_NULL_HANDLE;
+};
+
+// F2 calibration on one GPU: median gap between GPU end timestamps.
+uint32_t calibrate(SyntheticScene& scene, Device& dev, double targetMs) {
+    uint32_t steps = 64;
+    uint64_t f = 1'000'000;  // frame numbers far from the measured run
+    for (int it = 0; it < 10; ++it) {
+        std::vector<double> ends;
+        const uint64_t q = scene.inflight();
+        for (uint64_t i = 0; i < 40 + q; ++i) {
+            if (i >= q) ends.push_back(double(scene.wait(f + i - q).tsEnd) * dev.timestampPeriodNs());
+            if (i < 40) scene.submit(f + i, steps);
+        }
+        f += 40;
+        std::vector<double> iv;
+        for (size_t i = 10; i < ends.size(); ++i) iv.push_back((ends[i] - ends[i - 1]) / 1e6);
+        const double ms = pct(iv, 50);
+        std::printf("calibrate: steps %u -> %.3f ms/frame\n", steps, ms);
+        if (std::fabs(ms - targetMs) / targetMs < 0.02) break;
+        if (ms <= 0.0) throw std::runtime_error("calibration measured 0 ms");
+        const double scale = std::clamp(targetMs / ms, 0.25, 8.0);
+        steps = std::max<uint32_t>(1, uint32_t(std::lround(steps * scale)));
+        if (steps > 200000) throw std::runtime_error("calibration: steps out of range");
+    }
+    std::printf("calibrate: using steps %u\n", steps);
+    return steps;
+}
+
+struct Gpu {
+    const GpuInfo* info = nullptr;
+    std::unique_ptr<Device> dev;
+    std::unique_ptr<SyntheticScene> scene;
+    uint32_t inUse = 0;  // frames submitted, not yet shown
+};
+
+struct InFlight {
+    uint64_t frame;
+    uint32_t gpu;  // router index (0 = display GPU)
+    int dst;       // display-GPU image index for frames from another GPU, else -1
+    FrameTransport::Done done;
+    int64_t submitNs;
+};
 
 }  // namespace
 
@@ -162,129 +311,217 @@ int main(int argc, char** argv) {
                             g.driverName.c_str(), g.driverInfo.c_str());
             return 0;
         }
+        const bool afr = a.gpus.size() > 1;
+        const bool pacerOn = a.pacer < 0 ? afr : a.pacer == 1;
+        const FrameRouter router = a.split.empty() ? FrameRouter(uint32_t(a.gpus.size()))
+                                                   : FrameRouter(FrameRouter::parseSplit(a.split));
+        if (router.deviceCount() != a.gpus.size())
+            throw std::runtime_error("--split needs one weight per GPU");
 
-        const GpuInfo& gpu = inst.select(a.gpu);
+        // ---- devices (one per GPU, picked by PCI address) and scenes
+        std::vector<Gpu> gpus(a.gpus.size());
         Device::Options dopts;
         dopts.vramCapBytes = a.vramCapMiB << 20;
-        Device dev(inst, gpu, dopts);
-        uint64_t budget = 0, usage = 0;
-        dev.deviceLocalBudget(budget, usage);
-        std::printf("device: %s, driver %s %s, VRAM budget %llu MiB, clock %s\n", dev.label().c_str(),
-                    gpu.driverName.c_str(), gpu.driverInfo.c_str(),
-                    (unsigned long long)(budget >> 20),
-                    dev.hasCalibratedClock() ? "gpu-timestamp->monotonic" : "cpu-completion");
-
-        const bool readback = a.hashEvery > 0 || a.dumpFrame >= 0;
-        SyntheticScene scene(dev, {a.width, a.height, a.inflight, readback});
-        std::printf("scene: %ux%u RGBA8, %u in flight, VRAM used by test %.1f MiB\n", a.width,
-                    a.height, a.inflight, double(scene.vramBytes()) / (1 << 20));
-
-        const double tickNs = dev.timestampPeriodNs();
-        uint64_t nextFrame = 0;
-
-        // ---- calibration: find steps so one frame takes ~targetMs
-        uint32_t steps = a.steps;
-        if (steps == 0) {
-            steps = 64;
-            auto noCopy = [](uint64_t) { return false; };
-            for (int it = 0; it < 10; ++it) {
-                std::vector<double> ends;
-                runFrames(scene, nextFrame, 40, steps, noCopy,
-                          [&](const SyntheticScene::Result& r, int64_t, int64_t) {
-                              ends.push_back(double(r.tsEnd) * tickNs);
-                          });
-                nextFrame += 40;
-                std::vector<double> iv;
-                for (size_t i = 10; i < ends.size(); ++i) iv.push_back((ends[i] - ends[i - 1]) / 1e6);
-                const double ms = median(iv);
-                std::printf("calibrate: steps %u -> %.3f ms/frame\n", steps, ms);
-                if (std::fabs(ms - a.targetMs) / a.targetMs < 0.02) break;
-                if (ms <= 0.0) throw std::runtime_error("calibration measured 0 ms");
-                const double scale = std::clamp(a.targetMs / ms, 0.25, 8.0);
-                steps = std::max<uint32_t>(1, uint32_t(std::lround(steps * scale)));
-                if (steps > 200000) throw std::runtime_error("calibration: steps out of range");
-            }
-            std::printf("calibrate: using steps %u\n", steps);
+        if (afr && a.transport == "link") dopts.requiredExtensions = o2g::link::requiredDeviceExtensions();
+        for (size_t i = 0; i < gpus.size(); ++i) {
+            gpus[i].info = &inst.select(a.gpus[i]);
+            for (size_t j = 0; j < i; ++j)
+                if (gpus[j].info == gpus[i].info) throw std::runtime_error("the same GPU is listed twice");
+            gpus[i].dev = std::make_unique<Device>(inst, *gpus[i].info, dopts);
+            uint64_t budget = 0, usage = 0;
+            gpus[i].dev->deviceLocalBudget(budget, usage);
+            std::printf("device %zu: %s, driver %s %s, VRAM budget %llu MiB, clock %s\n", i,
+                        gpus[i].dev->label().c_str(), gpus[i].info->driverName.c_str(),
+                        gpus[i].info->driverInfo.c_str(), (unsigned long long)(budget >> 20),
+                        gpus[i].dev->hasCalibratedClock() ? "calibrated" : "cpu-only");
+            gpus[i].scene = std::make_unique<SyntheticScene>(
+                *gpus[i].dev, SyntheticScene::Config{a.width, a.height, a.inflight});
         }
+        Device& disp = *gpus[0].dev;
 
-        // ---- measured run
-        FrameLog log;
-        const uint64_t first = nextFrame;
-        const uint64_t total = uint64_t(a.warmup) + a.frames;
-        auto wantCopy = [&](uint64_t f) {
-            const uint64_t rel = f - first;
-            if (a.dumpFrame >= 0 && rel == uint64_t(a.dumpFrame)) return true;
-            return a.hashEvery > 0 && rel % a.hashEvery == 0;
-        };
+        uint32_t steps = a.steps;
+        if (steps == 0) steps = calibrate(*gpus[0].scene, disp, a.targetMs);
+
+        // ---- AFR plumbing: images on the display GPU + transport
+        std::unique_ptr<FrameTransport> transport;
+        std::vector<Image> dstImages;
+        std::vector<bool> dstBusy;
+        if (afr) {
+            const VkExtent2D ext{a.width, a.height};
+            if (a.transport == "link")
+                transport = std::make_unique<afrtest::LinkTransport>(
+                    *gpus[1].dev, disp, ext, kFormat, kBpp, 3,
+                    a.linkSync == "cpu" ? o2g::link::SyncMode::CpuWait : o2g::link::SyncMode::SyncFd);
+            else
+                transport = std::make_unique<CpuCopyTransport>(*gpus[1].dev, disp, ext, kBpp, 3);
+            for (uint32_t i = 0; i < a.inflight; ++i)
+                dstImages.push_back(createImage2D(disp, ext, kFormat,
+                                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                                  /*shareWithTransfer=*/true));
+            dstBusy.assign(dstImages.size(), false);
+        }
+        for (size_t i = 0; i < gpus.size(); ++i)
+            std::printf("gpu%d: VRAM used by test %.1f MiB\n", gpus[i].info->ordinal,
+                        double(gpus[i].dev->deviceLocalAllocated()) / (1 << 20));
+        std::printf("mode %s, split %s, transport %s, pacer %s, steps %u, %ux%u, %u in flight per GPU\n",
+                    afr ? "afr" : "single", router.splitString().c_str(),
+                    transport ? transport->name() : "none", pacerOn ? "on" : "off", steps, a.width,
+                    a.height, a.inflight);
+
+        FramePacer::Options popts;
+        popts.gpuCount = uint32_t(gpus.size());
+        popts.enabled = pacerOn;
+        FramePacer pacer(popts);
+        std::unique_ptr<Readback> readback;
+        if (a.hashEvery > 0 || a.dumpFrame >= 0) readback = std::make_unique<Readback>(disp, a.width, a.height);
         std::filesystem::create_directories(a.out);
-        std::vector<double> wakeMs;
-        uint64_t hashed = 0;
+
+        // ---- frame loop: submit ahead in frame order, show in frame order
+        const uint64_t total = uint64_t(a.warmup) + a.frames;
+        FrameLog log;
+        std::deque<InFlight> q;
+        std::vector<double> copyMs, holdMs;
+        std::vector<std::vector<double>> renderMs(gpus.size());
+        std::vector<uint64_t> perGpu(gpus.size(), 0);
+        uint64_t nextSubmit = 0, hashed = 0;
         const int64_t runStart = monotonicNs();
-        runFrames(scene, first, total, steps, wantCopy,
-                  [&](const SyntheticScene::Result& r, int64_t submitNs, int64_t doneNs) {
-                      const uint64_t rel = r.frame - first;
-                      if (rel % 60 == 0 && dev.hasCalibratedClock()) dev.calibrateClock();
-                      FrameRecord rec;
-                      rec.frame = rel;
-                      rec.gpu = gpu.ordinal;
-                      rec.submitNs = submitNs;
-                      rec.doneNs = doneNs;
-                      rec.gpuMs = double(r.tsEnd - r.tsBegin) * tickNs / 1e6;
-                      if (dev.hasCalibratedClock()) {
-                          rec.gpuBeginNs = dev.ticksToMonotonicNs(r.tsBegin);
-                          rec.gpuEndNs = dev.ticksToMonotonicNs(r.tsEnd);
-                          rec.presentNs = rec.gpuEndNs;
-                          wakeMs.push_back(double(doneNs - rec.gpuEndNs) / 1e6);
-                      } else {
-                          rec.presentNs = doneNs;
-                      }
-                      if (r.hasPixels) {
-                          rec.hash = fnv1a(r.pixels, size_t(a.width) * a.height * 4);
-                          ++hashed;
-                          if (a.dumpFrame >= 0 && rel == uint64_t(a.dumpFrame))
-                              writePpm(a.out + "/frame-" + std::to_string(rel) + ".ppm", r.pixels,
-                                       a.width, a.height);
-                      }
-                      log.add(rec);
-                  });
+        for (uint64_t f = 0; f < total; ++f) {
+            while (nextSubmit < total) {
+                const uint32_t g = router.deviceFor(nextSubmit);
+                if (gpus[g].inUse >= a.inflight) break;
+                int dst = -1;
+                if (g != 0) {
+                    for (size_t i = 0; i < dstBusy.size(); ++i)
+                        if (!dstBusy[i]) {
+                            dst = int(i);
+                            break;
+                        }
+                    if (dst < 0) break;
+                }
+                InFlight x{nextSubmit, g, dst, {}, monotonicNs()};
+                gpus[g].scene->submit(nextSubmit, steps);
+                if (g == 0) {
+                    x.done = {gpus[0].scene->timeline(), nextSubmit + 1};
+                } else {
+                    x.done = transport->send(nextSubmit, gpus[g].scene->image(nextSubmit),
+                                             gpus[g].scene->timeline(), nextSubmit + 1,
+                                             dstImages[size_t(dst)].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    dstBusy[size_t(dst)] = true;
+                }
+                ++gpus[g].inUse;
+                q.push_back(x);
+                ++nextSubmit;
+            }
+            if (q.empty() || q.front().frame != f) throw std::logic_error("frame queue out of order");
+            const InFlight x = q.front();
+            q.pop_front();
+            Gpu& gr = gpus[x.gpu];
+
+            const SyntheticScene::Result r = gr.scene->wait(f);  // rendered (on its GPU)
+            if (x.gpu != 0 && waitTimeline(disp, x.done.sem, x.done.value, 5'000'000'000ull) == VK_TIMEOUT)
+                throw std::runtime_error("frame " + std::to_string(f) + ": copy to display GPU timed out");
+            const int64_t readyNs = monotonicNs();  // complete on the display GPU
+
+            if (f % 60 == 0)
+                for (auto& g : gpus)
+                    if (g.dev->hasCalibratedClock()) g.dev->calibrateClock();
+            FrameRecord rec;
+            rec.frame = f;
+            rec.gpu = gr.info->ordinal;
+            rec.submitNs = x.submitNs;
+            rec.doneNs = readyNs;
+            rec.gpuMs = double(r.tsEnd - r.tsBegin) * gr.dev->timestampPeriodNs() / 1e6;
+            if (gr.dev->hasCalibratedClock()) {
+                rec.gpuBeginNs = gr.dev->ticksToMonotonicNs(r.tsBegin);
+                rec.gpuEndNs = gr.dev->ticksToMonotonicNs(r.tsEnd);
+            }
+
+            int64_t show = pacer.schedule(x.gpu, readyNs);
+            if (show > readyNs) sleepUntil(show);
+            rec.presentNs = pacerOn ? std::max(show, monotonicNs()) : readyNs;
+
+            const uint64_t rel = f >= a.warmup ? f - a.warmup : ~0ull;
+            const bool doHash = readback && ((a.hashEvery && f % a.hashEvery == 0) ||
+                                             (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame)));
+            if (doHash) {
+                const VkImage img = x.gpu == 0 ? gr.scene->image(f) : dstImages[size_t(x.dst)].image;
+                const uint8_t* px = readback->read(img, x.done.sem, x.done.value);
+                rec.hash = fnv1a(px, size_t(a.width) * a.height * kBpp);
+                ++hashed;
+                if (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame))
+                    writePpm(a.out + "/frame-" + std::to_string(f) + ".ppm", px, a.width, a.height);
+            }
+            if (rel != ~0ull) {
+                ++perGpu[x.gpu];
+                renderMs[x.gpu].push_back(rec.gpuMs);
+                holdMs.push_back(double(rec.presentNs - readyNs) / 1e6);
+                if (x.gpu != 0 && rec.gpuEndNs) copyMs.push_back(double(readyNs - rec.gpuEndNs) / 1e6);
+            }
+            log.add(rec);
+
+            --gr.inUse;  // shown: its target (and display image) may be reused
+            if (x.dst >= 0) dstBusy[size_t(x.dst)] = false;
+        }
         const double wallS = double(monotonicNs() - runStart) / 1e9;
 
+        // ---- outputs
         const FrameStats s = log.stats(a.warmup);
-        std::vector<double> gpuMs;
-        for (const auto& r : log.records())
-            if (r.frame >= a.warmup) gpuMs.push_back(r.gpuMs);
-        const double gpuMsMed = median(gpuMs);
-
         log.writeCsv(a.out + "/frames.csv", a.warmup);
         log.writeDetailCsv(a.out + "/frames-detail.csv");
         char res[32];
         std::snprintf(res, sizeof res, "%ux%u", a.width, a.height);
-        const std::string gpuName = "gpu" + std::to_string(gpu.ordinal);
+        std::string gpuList, gpusJson = "[";
+        for (size_t i = 0; i < gpus.size(); ++i) {
+            const std::string n = "gpu" + std::to_string(gpus[i].info->ordinal);
+            gpuList += (i ? "," : "") + n;
+            char buf[256];
+            std::snprintf(buf, sizeof buf,
+                          "%s{\"index\": %d, \"name\": \"%s\", \"frames\": %llu, \"render_ms_median\": %.4f, "
+                          "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null}",
+                          i ? ", " : "", gpus[i].info->ordinal, jsonEscape(gpus[i].info->name).c_str(),
+                          (unsigned long long)perGpu[i], pct(renderMs[i], 50));
+            gpusJson += buf;
+        }
+        gpusJson += "]";
         std::map<std::string, std::string> cfg{
-            {"resolution", res},          {"scene", "raymarch-v1"},
-            {"mode", "single"},           {"gpu_list", gpuName},
+            {"resolution", res}, {"scene", "raymarch-v1"}, {"mode", afr ? "afr" : "single"},
+            {"gpu_list", gpuList}, {"split", router.splitString()},
+            {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
-            {"hash_every", std::to_string(a.hashEvery)},
-            {"clock", dev.hasCalibratedClock() ? "gpu-timestamp" : "cpu-completion"}};
-        const std::string gpusJson = "[{\"index\": " + std::to_string(gpu.ordinal) + ", \"name\": \"" +
-                                     jsonEscape(gpu.name) + "\", \"util_avg\": null, " +
-                                     "\"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null}]";
-        char extra[256];
+            {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};
+        FrameTransport::Stats ts;
+        if (transport) ts = transport->stats();
+        char extra[512];
         std::snprintf(extra, sizeof extra,
-                      "\"gpu_ms_median\": %.4f, \"vram_mib\": %.1f, \"wake_ms_median\": %.4f, \"wall_s\": %.3f",
-                      gpuMsMed, double(scene.vramBytes()) / (1 << 20), median(wakeMs), wallS);
+                      "\"copy_ms_p50\": %.4f, \"copy_ms_p95\": %.4f, \"transport_copies\": %llu, "
+                      "\"transport_ms_p50\": %.4f, \"transport_ms_p95\": %.4f, \"transport_slow\": %llu, "
+                      "\"hold_ms_p50\": %.4f, \"hold_ms_p95\": %.4f, \"hold_ms_max\": %.4f, "
+                      "\"wall_s\": %.3f",
+                      pct(copyMs, 50), pct(copyMs, 95), (unsigned long long)ts.copies, ts.p50Ms, ts.p95Ms,
+                      (unsigned long long)ts.slowCopies, pct(holdMs, 50), pct(holdMs, 95), pct(holdMs, 100),
+                      wallS);
         log.writeSummaryJson(a.out + "/summary.json", s, cfg,
-                             gpu.driverName + " " + gpu.driverInfo, gpusJson, extra);
+                             gpus[0].info->driverName + " " + gpus[0].info->driverInfo, gpusJson, extra);
 
-        std::printf("result: %s steps %u  %zu frames  avg %.2f fps (%.3f ms)  p50 %.3f  p95 %.3f  p99 %.3f ms\n",
-                    gpuName.c_str(), steps, s.frames, s.avgFps, 1000.0 / s.avgFps, s.p50Ms, s.p95Ms,
-                    s.p99Ms);
+        std::printf("result: %s %s split %s  steps %u  %zu frames  avg %.2f fps (%.3f ms)  p50 %.3f  p95 %.3f  p99 %.3f ms\n",
+                    afr ? "afr" : "single", gpuList.c_str(), router.splitString().c_str(), steps, s.frames,
+                    s.avgFps, 1000.0 / s.avgFps, s.p50Ms, s.p95Ms, s.p99Ms);
         std::printf("        1%% low %.2f fps  0.1%% low %.2f fps  interval_cv %.4f  stutter %.4f  runts %zu\n",
                     s.fps1pctLow, s.fps0p1pctLow, s.intervalCv, s.stutterRatio, s.runts);
-        std::printf("        gpu_ms median %.3f  cpu wake after gpu end median %.3f ms  hashed %llu  wall %.2f s\n",
-                    gpuMsMed, median(wakeMs), (unsigned long long)hashed, wallS);
+        for (size_t i = 0; i < gpus.size(); ++i)
+            std::printf("        gpu%d: %llu frames, render %.3f ms median\n", gpus[i].info->ordinal,
+                        (unsigned long long)perGpu[i], pct(renderMs[i], 50));
+        if (afr)
+            std::printf("        copy to display GPU (render end -> ready) p50 %.3f p95 %.3f ms; %s copies %llu p50 %.3f p95 %.3f slow %llu\n",
+                        pct(copyMs, 50), pct(copyMs, 95), transport->name(), (unsigned long long)ts.copies,
+                        ts.p50Ms, ts.p95Ms, (unsigned long long)ts.slowCopies);
+        std::printf("        pacer hold p50 %.3f p95 %.3f max %.3f ms  hashed %llu  wall %.2f s\n", pct(holdMs, 50),
+                    pct(holdMs, 95), pct(holdMs, 100), (unsigned long long)hashed, wallS);
         std::printf("        wrote %s/{frames.csv,frames-detail.csv,summary.json}\n", a.out.c_str());
+
+        transport.reset();  // drains copies before the images go away
+        for (auto& img : dstImages) destroy(disp, img);
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "afrtest: error: %s\n", e.what());

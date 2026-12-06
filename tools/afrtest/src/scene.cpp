@@ -100,21 +100,10 @@ SyntheticScene::SyntheticScene(Device& dev, const Config& cfg) : dev_(dev), cfg_
     timeline_ = createTimelineSemaphore(dev_, 0);
 
     slots_.resize(cfg_.inflight);
-    const VkDeviceSize bytes = VkDeviceSize(cfg_.width) * cfg_.height * 4;
     for (Slot& s : slots_) {
         s.target = createImage2D(dev_, {cfg_.width, cfg_.height}, kFormat,
-                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        if (cfg_.readback) {
-            const auto vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            try {  // cached system memory reads fastest on the CPU
-                s.readback = createBuffer(dev_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                          vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            } catch (const std::runtime_error&) {
-                s.readback = createBuffer(dev_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vis,
-                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            }
-        }
+                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                 /*shareWithTransfer=*/true);
         s.cmd = allocateCommandBuffer(dev_, dev_.graphics());
     }
 }
@@ -124,7 +113,6 @@ SyntheticScene::~SyntheticScene() {
     vkDeviceWaitIdle(d);
     for (Slot& s : slots_) {
         destroy(dev_, s.target);
-        destroy(dev_, s.readback);
         if (s.cmd) vkFreeCommandBuffers(d, dev_.graphics().pool, 1, &s.cmd);
     }
     if (timeline_) vkDestroySemaphore(d, timeline_, nullptr);
@@ -135,12 +123,18 @@ SyntheticScene::~SyntheticScene() {
 
 uint64_t SyntheticScene::vramBytes() const { return dev_.deviceLocalAllocated(); }
 
-void SyntheticScene::submit(uint64_t frame, uint32_t steps, bool copyOut) {
-    const uint32_t si = uint32_t(frame % cfg_.inflight);
+const SyntheticScene::Slot& SyntheticScene::slotOf(uint64_t frame) const {
+    for (const Slot& s : slots_)
+        if (s.frame == frame) return s;
+    throw std::logic_error("frame " + std::to_string(frame) + " is not in the ring");
+}
+
+VkImage SyntheticScene::image(uint64_t frame) const { return slotOf(frame).target.image; }
+
+void SyntheticScene::submit(uint64_t frame, uint32_t steps) {
+    const uint32_t si = uint32_t(submitted_++ % cfg_.inflight);
     Slot& s = slots_[si];
-    if (copyOut && !cfg_.readback) throw std::logic_error("copyOut needs Config::readback");
     s.frame = frame;
-    s.copied = copyOut;
 
     VkCommandBuffer cb = s.cmd;
     O2G_CHECK(vkResetCommandBuffer(cb, 0));
@@ -180,30 +174,11 @@ void SyntheticScene::submit(uint64_t frame, uint32_t steps, bool copyOut) {
 
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 2 * si + 1);
 
-    if (copyOut) {
-        imageBarrier(cb, s.target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                     VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageExtent = {cfg_.width, cfg_.height, 1};
-        vkCmdCopyImageToBuffer(cb, s.target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               s.readback.buffer, 1, &region);
-        VkBufferMemoryBarrier2 hb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-        hb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        hb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-        hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-        hb.srcQueueFamilyIndex = hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        hb.buffer = s.readback.buffer;
-        hb.size = VK_WHOLE_SIZE;
-        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep.bufferMemoryBarrierCount = 1;
-        dep.pBufferMemoryBarriers = &hb;
-        vkCmdPipelineBarrier2(cb, &dep);
-    }
+    // Leave the frame ready for a copy (to GPU0, or a readback).
+    imageBarrier(cb, s.target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT);
     O2G_CHECK(vkEndCommandBuffer(cb));
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
@@ -221,9 +196,7 @@ void SyntheticScene::submit(uint64_t frame, uint32_t steps, bool copyOut) {
 }
 
 SyntheticScene::Result SyntheticScene::wait(uint64_t frame, uint64_t timeoutNs) {
-    const uint32_t si = uint32_t(frame % cfg_.inflight);
-    Slot& s = slots_[si];
-    if (s.frame != frame) throw std::logic_error("wait() for a frame that is not in its slot");
+    const uint32_t si = uint32_t(&slotOf(frame) - slots_.data());
     if (waitTimeline(dev_, timeline_, frame + 1, timeoutNs) == VK_TIMEOUT)
         throw std::runtime_error(dev_.label() + ": frame " + std::to_string(frame) + " timed out");
     uint64_t ts[2]{};
@@ -233,10 +206,6 @@ SyntheticScene::Result SyntheticScene::wait(uint64_t frame, uint64_t timeoutNs) 
     r.frame = frame;
     r.tsBegin = ts[0];
     r.tsEnd = ts[1];
-    if (s.copied) {
-        r.hasPixels = true;
-        r.pixels = static_cast<const uint8_t*>(s.readback.mapped);
-    }
     return r;
 }
 

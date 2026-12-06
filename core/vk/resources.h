@@ -31,8 +31,11 @@ struct Image {
     VkFormat format = VK_FORMAT_UNDEFINED;
 };
 
-// Device-local, optimal tiling, exclusive sharing, one mip, one layer.
-Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
+// Device-local, optimal tiling, one mip, one layer. shareWithTransfer: the
+// graphics and the copy-engine queue family may both use it without
+// ownership transfers (CONCURRENT sharing when the families differ).
+Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                    bool shareWithTransfer = false);
 void destroy(Device& d, Image& img);
 
 VkShaderModule createShaderModule(Device& d, const uint32_t* code, size_t bytes);

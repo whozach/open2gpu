@@ -15,14 +15,11 @@ public:
     struct Config {
         uint32_t width = 2560, height = 1440;
         uint32_t inflight = 2;   // frames queued on this GPU at once (ring of targets)
-        bool readback = false;   // allocate host buffers so frames can be hashed/dumped
     };
 
     struct Result {
         uint64_t frame = 0;
         uint64_t tsBegin = 0, tsEnd = 0;  // GPU timestamp ticks
-        bool hasPixels = false;
-        const uint8_t* pixels = nullptr;  // RGBA8, width*height*4, valid until the slot is reused
     };
 
     SyntheticScene(o2g::core::Device& dev, const Config& cfg);
@@ -30,23 +27,27 @@ public:
     SyntheticScene(const SyntheticScene&) = delete;
     SyntheticScene& operator=(const SyntheticScene&) = delete;
 
-    // Records and submits 'frame'. The slot it uses must be free: call
-    // wait() for frame - inflight first (the frame loop does this).
-    void submit(uint64_t frame, uint32_t steps, bool copyOut);
+    // Records and submits 'frame' into the next slot of the ring (slots are
+    // used in turn). The caller keeps at most inflight() frames in use on this
+    // GPU and only reuses a slot once nothing reads its image any more.
+    // When done, the target is in TRANSFER_SRC_OPTIMAL and timeline() >= frame+1.
+    void submit(uint64_t frame, uint32_t steps);
     // Blocks until 'frame' is done (throws after timeoutNs).
     Result wait(uint64_t frame, uint64_t timeoutNs = 5'000'000'000ull);
 
+    VkImage image(uint64_t frame) const;  // target 'frame' was rendered into
+    VkSemaphore timeline() const { return timeline_; }
     uint32_t inflight() const { return cfg_.inflight; }
     uint64_t vramBytes() const;
 
 private:
     struct Slot {
         o2g::core::Image target;
-        o2g::core::Buffer readback;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t frame = ~0ull;
-        bool copied = false;
     };
+    const Slot& slotOf(uint64_t frame) const;
+    uint64_t submitted_ = 0;  // frames submitted on this GPU (slot = submitted_ % inflight)
 
     o2g::core::Device& dev_;
     Config cfg_;

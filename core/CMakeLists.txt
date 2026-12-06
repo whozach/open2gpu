@@ -15,6 +15,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Vulkan REQUIRED)
+find_package(Threads REQUIRED)
 
 add_library(o2g_core STATIC
   vk/check.cpp
@@ -22,10 +23,11 @@ add_library(o2g_core STATIC
   vk/device.cpp
   vk/resources.cpp
   afr/pacer.cpp
+  afr/cpu_transport.cpp
   metrics/frame_log.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan)
+target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads)
 target_compile_features(o2g_core PUBLIC cxx_std_17)
 target_compile_options(o2g_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 

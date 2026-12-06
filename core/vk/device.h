@@ -35,6 +35,9 @@ public:
         std::vector<std::string> requiredExtensions;
         std::vector<std::string> optionalExtensions;
         bool bufferDeviceAddress = false;
+        // Same device address for mirrored buffers on two GPUs (core/link
+        // paired chunks). Implies bufferDeviceAddress.
+        bool bufferDeviceAddressCaptureReplay = false;
     };
 
     Device(const Instance& inst, const GpuInfo& gpu, const Options& opts);

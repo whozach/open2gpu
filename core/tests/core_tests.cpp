@@ -4,6 +4,7 @@
 #include "metrics/frame_log.h"
 #include "vk/instance.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -38,6 +39,28 @@ static void testRouter() {
     FrameRouter r2(2), r1(1);
     CHECK(r2.deviceFor(0) == 0 && r2.deviceFor(1) == 1 && r2.deviceFor(10) == 0);
     CHECK(r1.deviceFor(7) == 0);
+    // Uneven split 2:3 -> GPU0 gets 2 of every 5 frames, never 2 in a row.
+    FrameRouter r23(FrameRouter::parseSplit("2:3"));
+    int n0 = 0, maxRun0 = 0, run0 = 0;
+    for (uint64_t f = 0; f < 100; ++f) {
+        const bool g0 = r23.deviceFor(f) == 0;
+        n0 += g0;
+        run0 = g0 ? run0 + 1 : 0;
+        maxRun0 = std::max(maxRun0, run0);
+    }
+    CHECK(n0 == 40 && maxRun0 == 1);
+    CHECK(r23.splitString() == "2:3");
+    FrameRouter r45(FrameRouter::parseSplit("4:5"));
+    int c0 = 0;
+    for (uint64_t f = 0; f < 90; ++f) c0 += r45.deviceFor(f) == 0;
+    CHECK(c0 == 40);
+    bool threw = false;
+    try {
+        FrameRouter::parseSplit("1:x");
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
 }
 
 static void testStats() {

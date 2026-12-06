@@ -36,7 +36,8 @@ void destroy(Device& d, Buffer& b) {
     b = Buffer{};
 }
 
-Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) {
+Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                    bool shareWithTransfer) {
     Image img;
     img.extent = extent;
     img.format = format;
@@ -50,6 +51,12 @@ Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageF
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    const uint32_t fams[2] = {d.graphics().family, d.transfer().family};
+    if (shareWithTransfer && fams[0] != fams[1]) {
+        ci.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        ci.queueFamilyIndexCount = 2;
+        ci.pQueueFamilyIndices = fams;
+    }
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     O2G_CHECK(vkCreateImage(d.handle(), &ci, nullptr, &img.image));
     try {
@@ -57,6 +64,9 @@ Image createImage2D(Device& d, VkExtent2D extent, VkFormat format, VkImageUsageF
         vkGetImageMemoryRequirements(d.handle(), img.image, &req);
         img.memory = d.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         O2G_CHECK(vkBindImageMemory(d.handle(), img.image, img.memory, 0));
+        if (!(usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                       VK_IMAGE_USAGE_STORAGE_BIT)))
+            return img;  // copy-only image: no view needed
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = img.image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;

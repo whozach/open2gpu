@@ -33,5 +33,5 @@ endforeach()
 
 add_executable(afrtest src/main.cpp src/scene.cpp ${SHADER_INCS})
 target_include_directories(afrtest PRIVATE ${SHADER_OUT})
-target_link_libraries(afrtest PRIVATE o2g::core)
+target_link_libraries(afrtest PRIVATE o2g::core o2g::link)
 target_compile_options(afrtest PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

@@ -67,8 +67,11 @@ Device::Device(const Instance& inst, const GpuInfo& gpu, const Options& opts)
     if (!have13.dynamicRendering || !have13.synchronization2 || !have12.timelineSemaphore)
         throw std::runtime_error(gpu.pci.str() +
                                  ": needs dynamicRendering, synchronization2, timelineSemaphore");
-    if (opts.bufferDeviceAddress && !have12.bufferDeviceAddress)
+    const bool wantBda = opts.bufferDeviceAddress || opts.bufferDeviceAddressCaptureReplay;
+    if (wantBda && !have12.bufferDeviceAddress)
         throw std::runtime_error(gpu.pci.str() + ": bufferDeviceAddress not supported");
+    if (opts.bufferDeviceAddressCaptureReplay && !have12.bufferDeviceAddressCaptureReplay)
+        throw std::runtime_error(gpu.pci.str() + ": bufferDeviceAddressCaptureReplay not supported");
 
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE;
@@ -77,7 +80,8 @@ Device::Device(const Instance& inst, const GpuInfo& gpu, const Options& opts)
     f12.pNext = &f13;
     f12.timelineSemaphore = VK_TRUE;
     f12.hostQueryReset = have12.hostQueryReset;
-    f12.bufferDeviceAddress = opts.bufferDeviceAddress ? VK_TRUE : VK_FALSE;
+    f12.bufferDeviceAddress = wantBda ? VK_TRUE : VK_FALSE;
+    f12.bufferDeviceAddressCaptureReplay = opts.bufferDeviceAddressCaptureReplay ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f.pNext = &f12;
 

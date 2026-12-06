@@ -6,11 +6,13 @@ and by the DXVK fork later. Design: `docs/afr-design.md`.
 | Header | What |
 |---|---|
 | `vk/instance.h` | `Instance`, `GpuInfo`, `PciAddress`: GPUs sorted by PCI address; `select("gpu1")` or `select("07:00.0")` |
-| `vk/device.h` | `Device`: one VkDevice per GPU, graphics + copy-engine queue, VRAM cap/budget, GPU clock -> CLOCK_MONOTONIC |
+| `vk/device.h` | `Device`: one VkDevice per GPU, graphics + copy-engine queue, VRAM cap/budget, GPU clock -> CLOCK_MONOTONIC; options for extra extensions, buffer device address (+ capture/replay for paired buffers) |
 | `vk/resources.h` | `Buffer`, `Image`, shader module, barrier, one-off submit, timeline semaphore helpers |
 | `vk/check.h` | `O2G_CHECK(vkCall)` throws `VulkanError` on error codes |
 | `vk/clock.h` | `monotonicNs()` |
-| `afr/router.h` | `FrameRouter`: frame -> device |
+| `afr/router.h` | `FrameRouter`: frame -> device, equal or weighted (`2:3`) |
+| `afr/transport.h` | `FrameTransport`: interface to move a finished frame to the display GPU |
+| `afr/cpu_transport.h` | `CpuCopyTransport`: CPU-memcpy stand-in for `FrameTransport` |
 | `afr/pacer.h` | `FramePacer`: when to show each finished frame |
 | `metrics/frame_log.h` | `FrameLog`, `computeStats`: METRICS.md CSV + summary JSON |
 
