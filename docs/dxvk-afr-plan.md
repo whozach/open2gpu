@@ -2,7 +2,7 @@
 
 Base: DXVK v3.2 (fork branch `o2g/main`, local). Code references: `docs/dxvk-map.md` (section numbers below point there).
 Link facts used here: the link builder's P0 results (`docs/P0-RESULTS.md` on branch `p0`): one host buffer imported into both GPUs works both ways and is coherent; GPU1 copy-out of a 1440p RGBA8 frame takes 2.06 ms (7.15 GB/s, Gen4 x4), GPU0 copy-in 0.5 ms; cross-GPU sync costs 0.02–0.06 ms (CPU timeline wait or sync_fd); same buffer address on both GPUs works with capture/replay; opaque-fd VRAM import silently returns wrong data (never use).
-Status (P2 round 2): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. Step D (AFR routing) done in the tee (W9). See section 7. Steps C, E, F: see section 7.
+Status (P2 round 2): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. Step D (AFR routing) done in the tee (W9); step E done with a D3D11-level transport, the Vulkan link is the next step (W10). See section 7. Step C is optional for the tee; step F not started.
 
 ## 1. The idea in one paragraph
 
@@ -115,6 +115,7 @@ export WINE="<proton>/files/bin/wine" WINEPREFIX=<prefix> \
 ./afr-check.sh broadcast 300 64 1280x720   # W7: GPU0 = GPU1 = expected, 300/300
 ./afr-check.sh afr 300 64 1280x720         # W9: owner's image = expected, 150 frames per GPU
 ./afr-check.sh afr 300 64 1280x720 -- O2G_SPLIT=2:3
+CHECK_COLUMN=gpu0 ./afr-check.sh afr 300 64 1280x720   # W10: what GPU0 presents = expected, every frame
 ```
 Each run prints the smoke result (`PASS`, exit 0), the fork's `O2G:` log lines and `check-hashes: PASS column=... frames=300 ... mismatches=0`. Files land in `$OUT_DIR/<mode>/` (`verify.csv`, `expected.csv`, `frames.csv`, DXVK logs). gamescope may print a segfault while shutting down; the `d3d11smoke exit=0` line is the result.
 
@@ -184,3 +185,39 @@ Results (d3d11smoke, swap chain, Proton 11 Wine + fork `0e5de21b`, headless game
 | afr 1:1, 120 frames, 2048 loops (0.67 ms GPU) | PASS 120/120; 60/60; per-frame timestamps read from the owner (0.672 ms avg, same as one GPU) |
 
 Limits of step D as built: query `Begin` and `End` must fall in the same frame (true for timestamps; an occlusion query spanning a present would read a half query); staging bookkeeping is per resource, not per subresource; `ID3D11Fence`, deferred contexts and the other round-1 unmirrored calls are still not routed.
+
+### Step E, first version: GPU1 frames reach GPU0 through D3D11 staging (W10)
+
+In `afr` mode (unless `O2G_CROSS=0`), the present hook of a frame owned by GPU1 does, before GPU0's present:
+1. GPU1: `CopySubresourceRegion` of the back buffer's twin into a STAGING texture (host memory) on the shadow device;
+2. CPU: `Map(READ)` of that staging texture, which flushes GPU1 and waits for it;
+3. GPU0: `UpdateSubresource` of the app's back buffer from the mapped bytes (DXVK copies them into its own upload memory and records the upload before the present blit), then `Unmap`.
+
+GPU0 then presents as usual, so the swap chain, the blitter and the presenter stay on GPU0 only. It uses no Vulkan below DXVK and works the same in the Windows DLL under Wine and in the native build.
+
+Why not the link (`core/link` FrameLink) yet: the version that takes existing Vulkan handles (an `ExternalDevice` instead of `core::Device`) is still being written by the link builder. And the Windows DLL runs under Wine, so two parts of FrameLink need a Windows form there: host memory from `VirtualAlloc` instead of `mmap` (whether winevulkan imports it into two devices is not tested yet), and a semaphore hand-off without `sync_fd` (the CPU-wait mode, or `VK_KHR_external_semaphore_win32`).
+
+What DXVK's two devices need for FrameLink (DXVK 3.2, `src/dxvk/dxvk_device_info.cpp`):
+
+| Need | DXVK 3.2 today | Change in the fork |
+|---|---|---|
+| `VK_EXT_external_memory_host` (host ring imported into both GPUs) | not enabled | enable on both devices when `O2G_AFR` is set (add to the extension list, optional) |
+| `VK_KHR_external_semaphore_fd` (GPU-side hand-off, native build) | not enabled (DXVK enables the Win32 form for Wine) | enable for the native build; the Windows DLL uses the CPU-wait mode or `VK_KHR_external_semaphore_win32` (already enabled when present) |
+| features `timelineSemaphore`, `synchronization2` | required by DXVK, always on | none |
+| `hostQueryReset`; `VK_KHR_calibrated_timestamps` (link timings) | on; enabled when present | none |
+| a copy queue for the link | DXVK has a dedicated transfer queue but submits its own uploads to it | pass `DxvkDevice::lockSubmission`/`unlockSubmission` as the link's `lockTransferQueue`/`unlockTransferQueue` |
+| `VkImage` of the back buffer twin (GPU1) and of GPU0's back buffer, usable from the copy family | DXVK images are EXCLUSIVE to the graphics family | create the back buffer twin (and GPU0's copy target) with concurrent sharing, or add a queue-family hand-off |
+
+Results (d3d11smoke swap chain, Wine, headless gamescope, fork `o2g/afr` with step E; the per-frame verify readback is on):
+
+| Run | Result |
+|---|---|
+| afr 1:1, 300 frames, 64 loops, 1280x720, `CHECK_COLUMN=gpu0` | PASS: 300/300 frames, **GPU0's presented back buffer = expected**, including the 150 frames GPU1 rendered; app's last-frame check PASS |
+| afr 2:3, 300 frames | PASS 300/300 on GPU0; 179 frames copied from GPU1 |
+| afr 1:1, 120 frames, 2048 loops, 2560x1440 | PASS 120/120 on GPU0 |
+
+Timing (not clean): during these runs two other team tests kept **both GPUs at 100 % busy**, so GPU1's time was shared. The CPU wait for GPU1's frame (flush + render + copy-out) was 9.6 ms on average at 1280x720 and 41.6 ms at 2560x1440. `UpdateSubresource` on GPU0 took 0.39–0.46 ms (1280x720) and 1.35 ms (2560x1440) of CPU time. Clean numbers: W11.
+
+What this version costs by design, wherever it runs:
+- The app thread waits in `Present` until GPU1 has finished its frame (CPU wait instead of a GPU-side wait). GPU0's frames do not wait, so the GPUs still overlap (GPU0 renders its frame while GPU1 finishes the one before), but the app cannot queue more than one GPU1 frame ahead.
+- The frame crosses twice through host memory with a CPU copy in between (GPU1 → staging, CPU → DXVK upload memory, upload → GPU0). FrameLink does one host ring and GPU copies only.
