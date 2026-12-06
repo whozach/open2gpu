@@ -58,7 +58,7 @@ AFR runs action calls (draws, dispatches, clears, `GenerateMips`, resolves, copi
 | 29 | Event queries run on both GPUs | An app waiting on an event now waits for both GPUs: correct, a little slower | Measure on a game; could wait on the owner only. |
 | 30 | Present path (step E first version) | The app thread waits in `Present` for GPU1's frame (CPU wait), and the frame crosses host memory twice with a CPU copy | Replace with the link (FrameLink on DXVK's own devices): GPU-side wait, one host ring; needs `VK_EXT_external_memory_host`, `VK_KHR_external_semaphore_fd` (native) and back-buffer images shared with the copy queue family; plan section 7. |
 | 31 | `ID3D11Fence`, deferred contexts, NVAPI extension calls (items 1, 9, 18) | Still not routed: in AFR they would run on GPU0 only, also in GPU1's frames | Same plans as above; deferred contexts first (multithreaded engines). |
-| 32 | CPU cost | Every state call still runs twice on the app thread; Map/Unmap copies; step E's CPU wait | Measured in W11 (plan section 7). Later: forwarding thread, or step B's CS-chunk replay. |
+| 32 | CPU cost | Every state call still runs twice on the app thread; Map/Unmap copies; step E's CPU wait | W11 (plan section 7): not visible for d3d11smoke's ~12 calls per frame; step E's staging copy costs 4–17 ms wait + 7–10 ms copy per GPU1 frame at 2560x1440 and makes AFR slower than one GPU. Later: forwarding thread, or step B's CS-chunk replay, measured on a game. |
 
 ### Step F, version 1: detect, do not fix (recommended design for the tee)
 
@@ -73,3 +73,9 @@ Version 2 then picks per resource: copy before the read (through the link, on GP
 ## How to see which items a game hits
 
 Run it with `O2G_AFR=broadcast O2G_VERIFY_CSV=<file>`: the DXVK log lists every counted feature once, the exit line gives `unmirrored calls N`, and the CSV shows the first frame where the GPUs disagree. Then `O2G_AFR=afr` with the same file: a game has no expected hashes, so compare GPU0's presented hash of each frame with the broadcast run's hash of the same frame (deterministic benchmarks only, e.g. a fixed camera path). Only on games without anti-cheat, headless, per the team rules.
+
+## What to do next (recommendation, round 2)
+
+1. **Step E with the link** (plan section 7): it is the only thing between the 0.89x measured now and the 1.84x the split reaches without the copy. Needs the fork to enable `VK_EXT_external_memory_host` (both GPUs), give the link a queue of its own (copy family queue 1), a second GPU0 graphics queue for presenting, and the back buffer images shared with the copy family. Under Wine it runs in the link's CPU-wait mode; first check that winevulkan exposes `VK_EXT_external_memory_host` to the Windows DLL.
+2. **Step F version 1** (detection only, section D above), then run Unigine Heaven D3D11 (no anti-cheat, headless) in broadcast and AFR to get the first real list of resources that cross between GPUs per frame.
+3. Small fixes found in this round: predication in AFR (item 5), deferred contexts (item 1) as soon as a test title uses them.

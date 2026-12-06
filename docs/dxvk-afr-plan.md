@@ -222,3 +222,28 @@ Timing (not clean): during these runs two other team tests kept **both GPUs at 1
 What this version costs by design, wherever it runs:
 - The app thread waits in `Present` until GPU1 has finished its frame (CPU wait instead of a GPU-side wait). GPU0's frames do not wait, so the GPUs still overlap (GPU0 renders its frame while GPU1 finishes the one before), but the app cannot queue more than one GPU1 frame ahead.
 - The frame crosses twice through host memory with a CPU copy in between (GPU1 → staging, CPU → DXVK upload memory, upload → GPU0). FrameLink does one host ring and GPU copies only.
+
+### Numbers: 1 GPU vs AFR (W11)
+
+**Not clean: both GPUs were shared with a running game (Overwatch on Proton, on GPU1, 1.36 GB, about 18 % load before the runs), and GPU0 drives the desktop (11–36 % load before each run).** The headline rows will be repeated on an idle pair. Headless gamescope presents immediately (no vsync), so these frame intervals show when frames were submitted, not what a display would show.
+
+How: `tools/d3d11smoke/bench-afr.sh` (all runs through `tools/bench`, frame CSV from the fork, NVML at 10 Hz, first 2 s skipped). d3d11smoke swap chain, 2560x1440, `--loops 9340` (11.9–12.1 ms GPU per frame on one GPU, from its own timestamps), 1500 frames per run, no per-frame verify. Fork `o2g/afr` with the D3D11 staging transport.
+
+| Run | avg FPS | 1% low | p50 ms | interval CV | runts | GPU0 / GPU1 util | vs GPU0 alone |
+|---|---|---|---|---|---|---|---|
+| GPU0 alone (fork, O2G off) | 67.0 | 14.9 | 13.31 | 0.78 | 378 | 97 % / 10 % | 1.00x |
+| GPU1 alone (pinned) | 74.0 | 11.7 | 10.91 | 1.00 | 479 | 33 % / 89 % | 1.10x |
+| **AFR, GPU1 frames copied to GPU0** (`O2G_AFR=afr`) | **59.5** | 12.5 | 18.53 | 0.95 | 698 | 66 % / 45 % | **0.89x** |
+| AFR, no copy (`O2G_CROSS=0`; GPU0 shows older frames: upper bound) | 123.2 | 23.5 | 4.73 | 1.03 | 525 | 94 % / 75 % | 1.84x |
+| CPU cost, empty shader: fork, O2G off | 590.1 | 67.6 | 0.86 | 1.25 | 63 | 28 % / 9 % | |
+| CPU cost: AFR, no copy | 719.4 | 95.1 | 0.84 | 1.09 | 86 | 20 % / 4 % | |
+| CPU cost: AFR with copy | 122.6 | 29.6 | 7.73 | 0.88 | 615 | 21 % / 16 % | |
+
+AFR runs: 750 frames per GPU, 0 same-GPU repeats. The fork's own counters (CPU time on the app thread per GPU1 frame): AFR at 12 ms, wait for GPU1 16.5 ms average (max 50.7), `UpdateSubresource` 10.0 ms average (max 85.3); empty shader, wait 4.3 ms, copy 7.2 ms.
+
+What the numbers say:
+- **The split works; the transport is the bottleneck.** Without the copy, two GPUs give 1.84x GPU0's rate on the same 12 ms frame. With the D3D11 staging copy, AFR is 11 % slower than one GPU: per GPU1 frame the app thread waits for GPU1 to finish (no overlap left for that frame) and then spends about 10 ms copying 14.7 MB through DXVK's upload path. Even with an empty shader the copy path alone caps the rate at about 120 fps.
+- **The tee's CPU cost is not visible at this call count** (about 12 calls per frame): AFR without the copy ran at 719 fps against 590 fps off (each GPU presents/renders half). Round 1 measured about 27 µs per frame for broadcast. Games with thousands of calls per frame still need measuring (unmirrored list, item 32).
+- **Pacing is not judged here:** even one GPU shows an interval CV of 0.78–1.0 and hundreds of runts with the game sharing the GPUs and immediate presents.
+
+Next for step E (recommended): replace the staging transport with the link on DXVK's own devices (the link builder's `ExternalDevice`): GPU1's copy engine writes the frame into the host ring, GPU0's copy engine reads it, and the present waits on the GPU (native build) or on a link thread (Windows build, CPU-wait mode), not on the app thread. Target: close to the no-copy row minus GPU0's copy-in (about 0.5 ms). Then step F detection (`docs/dxvk-unmirrored.md`).
