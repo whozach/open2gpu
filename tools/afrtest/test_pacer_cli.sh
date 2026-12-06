@@ -4,6 +4,8 @@
 # Usage: tools/afrtest/test_pacer_cli.sh [AFRTEST]   SPDX-License-Identifier: MIT
 set -u
 B=${1:-$(cd "$(dirname "$0")/../.." && pwd)/build/afrtest/afrtest}
+# No Vulkan driver for these runs: a path that reached device code would fail, not touch a GPU.
+export VK_DRIVER_FILES=/nonexistent/o2g-none.json VK_ICD_FILENAMES=/nonexistent/o2g-none.json VK_LOADER_LAYERS_DISABLE='~all~'
 pass=0 fail=0
 expect() {  # want_rc want_output_prefix description, then: env... -- args...
   local rc_w=$1 out_w=$2 what=$3; shift 3

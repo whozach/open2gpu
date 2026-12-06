@@ -36,7 +36,9 @@ bool pacerFromEnv(PacerMode& out) {
 }
 
 bool parsePacerHz(const std::string& s, double& hz) {
+    // Plain decimal only ("60", "143.856", "1e2"): no sign, spaces, hex or inf/nan.
     if (s.empty() || !(std::isdigit(static_cast<unsigned char>(s[0])) || s[0] == '.')) return false;
+    if (s.find_first_not_of("0123456789.eE") != std::string::npos) return false;
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
     if (!end || *end != '\0' || !(v >= 1.0 && v <= 1000.0)) return false;
@@ -63,7 +65,9 @@ bool pacerDivFromEnv(uint32_t& div) {
 }
 
 int64_t tickPeriodNs(double refreshHz, uint32_t divisor) {
-    if (!(refreshHz > 0.0) || divisor == 0) throw std::invalid_argument("tickPeriodNs: bad refresh rate or divisor");
+    // Same ranges as the settings: refresh 1..1000 Hz (also rejects NaN and inf), divisor 1..8.
+    if (!(refreshHz >= 1.0 && refreshHz <= 1000.0) || divisor < 1 || divisor > 8)
+        throw std::invalid_argument("tickPeriodNs: refresh rate must be 1..1000 Hz and divisor 1..8");
     return int64_t(1e9 * double(divisor) / refreshHz);
 }
 

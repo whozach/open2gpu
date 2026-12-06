@@ -390,7 +390,7 @@ static void testPacerChoice() {
     CHECK(parsePacer("tick", m) && m == PacerMode::Tick);
     CHECK(parsePacer("ema", m) && m == PacerMode::Ema);
     CHECK(parsePacer("off", m) && m == PacerMode::Off);
-    for (const char* bad : {"", "on", "Tick", "EMA", "alt-tick", "tick ", "1"}) CHECK(!parsePacer(bad, m));
+    for (const char* bad : {"", "on", "Tick", "EMA", "tick2", "tick ", "1"}) CHECK(!parsePacer(bad, m));
     unsetenv("O2G_PACER");
     CHECK(pacerFromEnv(m) && m == PacerMode::Tick);
     setenv("O2G_PACER", "", 1);

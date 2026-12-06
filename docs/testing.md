@@ -1,0 +1,111 @@
+# Testing: render core and afrtest
+
+What is tested, by which test, and what is not. Everything in sections 1-3
+runs on the CPU only: no GPU and no Vulkan driver are used. The afrtest
+command-line tests run with the Vulkan loader pointed at no driver, so a path
+that reached device code would fail instead of touching a GPU.
+
+## Run everything (CPU)
+
+```sh
+cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
+ctest --test-dir build/afrtest          # 7 tests: core, edge, soak, firewall, CLI, fuzz, report
+```
+
+| ctest name | Program | Time | What it checks |
+|---|---|---|---|
+| `o2g_core_tests` | `core/tests/core_tests.cpp` | ~2 s | behaviour of every core module (section 1) |
+| `o2g_edge_tests` | `core/tests/edge_tests.cpp` | <0.1 s | bad, extreme and odd inputs (section 2), ~150,000 checks |
+| `o2g_soak` | `core/tests/soak.cpp` | ~0.2 s | 10 simulated minutes, 4 runs (section 3) |
+| `o2g_pacer_firewall` | `core/tests/pacer_firewall.sh` | <0.1 s | source check: pacing code reads no per-GPU time |
+| `afrtest_pacer_cli` | `tools/afrtest/test_pacer_cli.sh` | <0.5 s | 33 pacer settings cases (flags and environment) |
+| `afrtest_args_fuzz` | `tools/afrtest/test_args_fuzz.py` | ~5 s | 3,652 command lines exit 0 or 2 cleanly |
+| `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
+
+By hand: `build/afrtest/core/o2g_soak --minutes 600` (10 simulated hours,
+~11 s), `build/afrtest/core/o2g_tick_study` (pacing study tables,
+`docs/tick-pacing.md`).
+
+## 1. Behaviour (`o2g_core_tests`)
+
+| Module | Test | Covered |
+|---|---|---|
+| `vk/instance.h` (PCI address) | `testPci` | parse, print and order of PCI addresses; bad forms rejected |
+| `afr/router.h` | `testRouter` | fixed split patterns (1:1, 2:3, 4:5), evenly spread; a bad split string rejected |
+| `metrics/frame_log.h` | `testStats`, `testFrameLogMemory` | percentiles, lows, cv, runts against hand values; 3,000,000 frames streamed with flat memory (+0 KiB) |
+| `metrics/dist.h` | `testDist` | exact mode equals sorting; histogram mode within one bin |
+| `afr/pacer.h` (`ema`) | `testPacer` | even spacing from unequal GPUs, never before ready, bounded hold, in order, no throughput loss |
+| `afr/split.h` | `testSplit` | automatic split follows a load change and back; no flips in steady load; snapped shares keep a short period |
+| `afr/show_pacer.h` | `testPacerChoice` | default is `tick` and never creates the `ema` pacer; `ema` equals `FramePacer`; `off`; names, environment, `O2G_PACER_HZ` |
+| `afr/tick_pacer.h` | `testPacerChoice` | first-frame grid and clock grid, one frame per tick |
+| divisor, `frame_limits.h`, `latest_ready.h` | `testTickVariants` | `O2G_PACER_DIV` parse and period; unshown limit; latest-ready shows the newest ready frame, drops older ones, out-of-order ready |
+| inputs rule | `testPacerFirewall`, `testTickVariantsFirewall` | release times identical under 3 GPU labelings and 3 per-GPU time sets fed to the split, for tick (both grids), off, divisor 1/2/3, unshown limit, latest-ready |
+
+## 2. Edge cases (`o2g_edge_tests`)
+
+| Area | Cases |
+|---|---|
+| Split options | gpuCount 0; headroom 0 / >1 / NaN / inf; wrong share count; shares 0 / negative / NaN / inf; updateEvery 0; minSamples 0; minShare <0, >=0.5, NaN; maxStep, deadband, snapMargin out of range; window below minSamples |
+| Split inputs | one GPU; bad GPU index; zero and negative costs (ignored); one GPU never reporting; costs 1 ns vs 10^12 ns vs INT64_MAX (shares stay finite and in bounds); 50 random rounds x 3,000 frames of mixed zero / negative / huge / normal costs, 2 or 3 GPUs, random snap and headroom; fixed 2:3 routes exactly 200:300; snapping with 3 GPUs and with period 1 |
+| Dist | empty; NaN and +-inf dropped and counted (exact and histogram mode); +-1e300, zeros, tiny values; all-zero intervals; exact vs histogram on 200,000 values (p1..p99.9 and 1% low within 0.1%) |
+| Frame stats | 0, 1, 2 frames; identical times; times going backwards; int64 extremes; a 1 h gap; FrameLog range, backwards record, close twice, unwritable path |
+| Tick pieces | divisor: 13 bad strings, every divisor x 7 refresh rates; refresh 0 / <1 / >1000 / NaN / inf; tick pacer with negative times, ready before the phase, 1 h jumps, 400 days of uptime; latest-ready with empty ticks, far-future frames, skipped frame numbers, negative grid; unshown limit N = 1 and counter wrap |
+
+Bugs these found (fixed in the same commit): `updateEvery = 0` divided by
+zero; `minShare >= 0.5` was undefined behaviour in a clamp; NaN headroom and
+infinite shares were accepted; a NaN frame time broke the sort in `Dist`; an
+infinite refresh rate gave a 0 ns tick period.
+
+## 3. Long run (`o2g_soak`)
+
+Two simulated GPUs through the real split controller, pacer, unshown limit
+(3) and frame log, with a desktop burst on the display GPU (+40% for 2 s)
+every 30 s. Four runs: tick and ema, above refresh (about 180 fps of GPU work)
+and below (about 120 fps). Rules per run: resident memory grows < 1 MiB after
+minute 1; no frame lost or out of order; (tick) every show time on the grid;
+no drift (second-half means of fps within 0.2% and of latency p50 within
+0.5 ms of the first half; every minute's fps within 0.5%); the split moves at
+most twice per burst (down and back) and every minute's average share is within
+0.01.
+
+600 simulated minutes (by hand): 3.6-5.9 M frames per run, memory +0 to
++808 KiB, 0 lost, 0 off the grid, fps half-means within 0.006%. The integer
+tick period (6,060,606 ns) runs 6 us per 10 min (360 us per 10 h) behind an
+ideal 165 Hz clock; on a real swapchain the display's vblank sets the tick.
+
+## 4. afrtest command line
+
+- `test_pacer_cli.sh`: 33 cases for `--pacer`, `--tick-hz`, `--tick-phase`,
+  `--tick-div`, `--unshown`, `--latest-ready` and the `O2G_PACER*`
+  environment, against the `--print-config` line.
+- `test_args_fuzz.py`: every option alone with valid values (exit 0), invalid
+  values (exit 2) and a missing value (exit 2); every pair of options; 3,000
+  random command lines with garbage and stray words. All exit 0 or 2, no
+  crash. Bugs it found (fixed): a missing value took the next option as the
+  value (`--gpu --print-config`) and went on to device creation; hex
+  `--tick-hz 0x40` was accepted; an empty or malformed `--split` was only
+  checked after device creation; numbers with trailing text were accepted.
+- The real command lines of the GPU runners (`run_pacer_compare.sh` all
+  parts, `run_p1b_snap_accept.sh`, the burn load, the memory check) were
+  checked with a stand-in bench runner that only runs `--print-config`.
+
+## 5. Reports and runners
+
+- `test_report.py`: `p1b_report.py pacer` on synthetic run folders: PASS on
+  good data (exit 0), FAIL on one differing hash (C0), on a tick run off the
+  grid (T1), on tick 5% slower than ema (T4) (exit 1), INCOMPLETE with a
+  missing cost (exit 2); the advisory tick-rate line names refresh / N and says
+  it is never applied.
+- Runner dry runs with a stand-in bench and guard (by hand, see
+  `tools/afrtest/GPU-PLAN.md`): every run guarded, the stop file and guard
+  results end a series.
+
+## 6. Not covered on the CPU
+
+| Part | Why | Covered by |
+|---|---|---|
+| afrtest frame loop on GPUs (submit, copy, wait, hash), `--latest-ready` and `--unshown` at run time | needs GPUs | GPU plan sections 2 and 2b; core logic is in sections 1-2 above |
+| `afr/cpu_transport.h`, `core/link` (`FrameLink`, paired allocation, keep-alive) | needs two Vulkan devices | `o2g_link_test` (two GPUs, not in ctest) |
+| `link/gpu_monitor.h` (`readLink` reads `/sys/bus/pci/devices` directly, NVML by `dlopen`) | path is fixed; no fake sysfs hook | none yet |
+| `vk/device.h`, `vk/resources.h`, `vk/clock.h` | need a Vulkan device | afrtest and link test runs |
+| the bench runner (`tools/bench`) | another builder's tool | its own tests |

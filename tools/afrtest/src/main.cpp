@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <condition_variable>
 #include <cmath>
@@ -140,6 +141,26 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return v;
 }
 
+// Strict number parsing for the command line: the whole text must be a number in [lo, hi].
+bool parseNum(const char* t, double lo, double hi, double& out) {
+    char* end = nullptr;
+    errno = 0;
+    const double v = std::strtod(t, &end);
+    if (end == t || *end || errno == ERANGE || !std::isfinite(v) || v < lo || v > hi) return false;
+    out = v;
+    return true;
+}
+bool parseInt(const char* t, int64_t lo, int64_t hi, int64_t& out) {
+    if (!*t || !(std::isdigit(static_cast<unsigned char>(t[0])) || (t[0] == '-' && std::isdigit(static_cast<unsigned char>(t[1])))))
+        return false;
+    char* end = nullptr;
+    errno = 0;
+    const long long v = std::strtoll(t, &end, 10);
+    if (*end || errno == ERANGE || v < lo || v > hi) return false;
+    out = v;
+    return true;
+}
+
 bool parseArgs(int argc, char** argv, Args& a) {
     for (int i = 1; i < argc; ++i) {
         const std::string k = argv[i];
@@ -148,17 +169,43 @@ bool parseArgs(int argc, char** argv, Args& a) {
                 std::fprintf(stderr, "missing value for %s\n", k.c_str());
                 std::exit(2);
             }
+            // A value that looks like an option means the value was left out
+            // ("--gpu --print-config"): refuse instead of taking the option as the value.
+            if (argv[i + 1][0] == '-' && argv[i + 1][1] == '-') {
+                std::fprintf(stderr, "missing value for %s (got %s)\n", k.c_str(), argv[i + 1]);
+                std::exit(2);
+            }
             return argv[++i];
+        };
+        // Numeric options: whole value must be a number in range, else exit 2 (no GPU touched).
+        auto dbl = [&](double lo, double hi, double& out) -> bool {
+            const char* t = val();
+            if (parseNum(t, lo, hi, out)) return true;
+            std::fprintf(stderr, "invalid %s value '%s' (%g..%g)\n", k.c_str(), t, lo, hi);
+            return false;
+        };
+        auto u32 = [&](int64_t lo, int64_t hi, uint32_t& out) -> bool {
+            const char* t = val();
+            int64_t v = 0;
+            if (!parseInt(t, lo, hi, v)) {
+                std::fprintf(stderr, "invalid %s value '%s' (%lld..%lld)\n", k.c_str(), t, (long long)lo, (long long)hi);
+                return false;
+            }
+            out = uint32_t(v);
+            return true;
         };
         if (k == "--list") a.list = true;
         else if (k == "--gpu") a.gpus = {val()};
         else if (k == "--gpus") a.gpus = splitList(val(), ',');
-        else if (k == "--split") a.split = val();
-        else if (k == "--headroom") a.headroom = std::strtod(val(), nullptr);
-        else if (k == "--ramp-s") a.rampS = std::strtod(val(), nullptr);
-        else if (k == "--snap") a.snap = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--max-fps") a.maxFps = std::strtod(val(), nullptr);
-        else if (k == "--spin-us") a.spinUs = uint32_t(std::strtoul(val(), nullptr, 10));
+        else if (k == "--split") {
+            a.split = val();
+            if (a.split.empty()) return false;
+        }
+        else if (k == "--headroom") { if (!dbl(0.5, 1.0, a.headroom)) return false; }
+        else if (k == "--ramp-s") { if (!dbl(0.0, 10.0, a.rampS)) return false; }
+        else if (k == "--snap") { if (!u32(0, 12, a.snap)) return false; }
+        else if (k == "--max-fps") { if (!dbl(0.0, 10000.0, a.maxFps)) return false; }
+        else if (k == "--spin-us") { if (!u32(0, 5000, a.spinUs)) return false; }
         else if (k == "--submit-thread") a.submitThread = true;
         else if (k == "--transport") a.transport = val();
         else if (k == "--link-sync") a.linkSync = val();
@@ -182,14 +229,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
                 return false;
             }
         } else if (k == "--unshown") {
-            const std::string v = val();
-            char* end = nullptr;
-            const unsigned long n = std::strtoul(v.c_str(), &end, 10);
-            if (v.empty() || *end || n > 16) {
-                std::fprintf(stderr, "invalid --unshown value (0..16)\n");
-                return false;
-            }
-            a.unshown = uint32_t(n);
+            if (!u32(0, 16, a.unshown)) return false;
         } else if (k == "--latest-ready") a.latestReady = true;
         else if (k == "--tick-phase") {
             const std::string v = val();
@@ -197,16 +237,40 @@ bool parseArgs(int argc, char** argv, Args& a) {
             a.tickPhaseFirst = v == "first";
         }
         else if (k == "--size") {
-            if (std::sscanf(val(), "%ux%u", &a.width, &a.height) != 2) return false;
-        } else if (k == "--steps") a.steps = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--target-ms") a.targetMs = std::strtod(val(), nullptr);
-        else if (k == "--frames") a.frames = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--warmup") a.warmup = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--inflight") a.inflight = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--hash-every") a.hashEvery = uint32_t(std::strtoul(val(), nullptr, 10));
-        else if (k == "--dump-frame") a.dumpFrame = std::strtoll(val(), nullptr, 10);
-        else if (k == "--out") a.out = val();
-        else if (k == "--vram-cap-mib") a.vramCapMiB = std::strtoull(val(), nullptr, 10);
+            const std::string v = val();
+            const size_t x = v.find('x');
+            int64_t w = 0, h = 0;
+            if (x == std::string::npos || !parseInt(v.substr(0, x).c_str(), 1, 8192, w) ||
+                !parseInt(v.substr(x + 1).c_str(), 1, 8192, h)) {
+                std::fprintf(stderr, "invalid --size value '%s' (WxH, 1..8192)\n", v.c_str());
+                return false;
+            }
+            a.width = uint32_t(w);
+            a.height = uint32_t(h);
+        } else if (k == "--steps") { if (!u32(0, 100000, a.steps)) return false; }
+        else if (k == "--target-ms") { if (!dbl(0.1, 1000.0, a.targetMs)) return false; }
+        else if (k == "--frames") { if (!u32(10, 100'000'000, a.frames)) return false; }
+        else if (k == "--warmup") { if (!u32(0, 10'000'000, a.warmup)) return false; }
+        else if (k == "--inflight") { if (!u32(2, 8, a.inflight)) return false; }
+        else if (k == "--hash-every") { if (!u32(0, 100'000'000, a.hashEvery)) return false; }
+        else if (k == "--dump-frame") {
+            const char* t = val();
+            if (!parseInt(t, -1, 1'000'000'000, a.dumpFrame)) {
+                std::fprintf(stderr, "invalid --dump-frame value '%s' (-1..1000000000)\n", t);
+                return false;
+            }
+        } else if (k == "--out") {
+            a.out = val();
+            if (a.out.empty()) return false;
+        } else if (k == "--vram-cap-mib") {
+            const char* t = val();
+            int64_t v = 0;
+            if (!parseInt(t, 64, 1'048'576, v)) {
+                std::fprintf(stderr, "invalid --vram-cap-mib value '%s' (64..1048576)\n", t);
+                return false;
+            }
+            a.vramCapMiB = uint64_t(v);
+        }
         else if (k == "--validation") a.validation = true;
         else if (k == "-h" || k == "--help") {
             usage();
@@ -217,6 +281,32 @@ bool parseArgs(int argc, char** argv, Args& a) {
         }
     }
     if (a.gpus.empty() || a.gpus.size() > 2) return false;
+    for (size_t i = 0; i < a.gpus.size(); ++i) {
+        if (a.gpus[i].empty()) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (a.gpus[j] == a.gpus[i]) {
+                std::fprintf(stderr, "--gpus names %s twice\n", a.gpus[i].c_str());
+                return false;
+            }
+    }
+    // Split: checked here so a bad value never reaches device creation.
+    if (a.split == "auto") {
+        if (a.gpus.size() < 2) {
+            std::fprintf(stderr, "--split auto needs two GPUs (--gpus)\n");
+            return false;
+        }
+    } else if (!a.split.empty()) {
+        try {
+            const FrameRouter r(FrameRouter::parseSplit(a.split));
+            if (r.deviceCount() != a.gpus.size()) {
+                std::fprintf(stderr, "--split needs one weight per GPU\n");
+                return false;
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "invalid --split value '%s': %s\n", a.split.c_str(), e.what());
+            return false;
+        }
+    }
     if (a.transport != "link" && a.transport != "cpu") return false;
     if (a.linkSync != "syncfd" && a.linkSync != "cpu") return false;
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;

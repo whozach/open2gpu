@@ -35,3 +35,11 @@ add_executable(afrtest src/main.cpp src/scene.cpp ${SHADER_INCS})
 target_include_directories(afrtest PRIVATE ${SHADER_OUT})
 target_link_libraries(afrtest PRIVATE o2g::core o2g::link)
 target_compile_options(afrtest PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+
+# CPU-only command-line tests (afrtest exits after parsing; no Vulkan instance).
+enable_testing()
+add_test(NAME afrtest_pacer_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_pacer_cli.sh $<TARGET_FILE:afrtest>)
+add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
+add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
+set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz PROPERTIES
+  ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

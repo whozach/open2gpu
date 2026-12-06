@@ -7,9 +7,14 @@
 #      PACER (tick | ema | off; unset = afrtest's default: tick with 2 GPUs, off with 1). Passed to
 #        afrtest as O2G_PACER, so a script's own --pacer for one run still wins. Every run's
 #        pacer is printed and stored (app/summary.json config.pacer).
-#      GPU_SAMPLING (none | 5 | 2 | 1, default 5): NVML sampling of the second GPU by the bench runner,
+#      GPU_SAMPLING (none | 5 | 2 | 1, default none): NVML sampling of the second GPU by the bench runner,
 #        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000.
-#        Needs a bench runner with those flags (tools/bench from the app branch, b5c87d0 or later).
+#        Set it to the rate the after-reboot sequence's step 3 passed. Needs a bench runner with those
+#        flags (tools/bench from the app branch, b5c87d0 or later).
+#      GUARD_NVML (passed to the guard): default 0 (no NVML query by the guard) unless GPU_SAMPLING is
+#        2 or 1. The guard's post looks at +0, +2 and +10 s, faster than a 5 s rate. With GUARD_NVML=1
+#        the runner also waits GPU_SAMPLING s between the guard's look and the bench (both ways), so the
+#        guard's queries and the sampler's together stay at or below the set rate.
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 B=$ROOT/build/afrtest/afrtest
@@ -18,12 +23,20 @@ export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
 # GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited).
-GPU_SAMPLING=${GPU_SAMPLING:-5}
+GPU_SAMPLING=${GPU_SAMPLING:-none}
 case $GPU_SAMPLING in
   none) SAMPLING_ARGS=(--no-nvml) ;;
   5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))") ;;
   *) echo "GPU_SAMPLING must be none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
 esac
+# Guard NVML queries follow the sampling rate (see GUARD_NVML above).
+if [ -z "${GUARD_NVML:-}" ]; then
+  case $GPU_SAMPLING in 2|1) GUARD_NVML=1 ;; *) GUARD_NVML=0 ;; esac
+fi
+export GUARD_NVML
+NVML_GAP=0
+[ "$GUARD_NVML" = 0 ] || [ "$GPU_SAMPLING" = none ] || NVML_GAP=$GPU_SAMPLING
+echo "gpu sampling: ${GPU_SAMPLING}; guard NVML queries: $([ "$GUARD_NVML" = 0 ] && echo off || echo "on, ${NVML_GAP} s apart from the sampler")"
 BENCH_HELP=$("$BENCH" run --help 2>&1 || true)
 case $BENCH_HELP in
   *--no-nvml*--gpu1-interval-ms*|*--gpu1-interval-ms*--no-nvml*) ;;
@@ -81,11 +94,13 @@ run() {  # label, mode, afrtest args...   (needs OUT; BG_CMD = command started n
   [ -n "${SKIP_GAP:-}" ] || idle_gap
   prerun
   guard_pre "$OUT/$label"
+  [ "$NVML_GAP" = 0 ] || sleep "$NVML_GAP"  # keep the guard's query and the sampler's apart
   if [ -n "${BG_CMD:-}" ]; then ( eval "$BG_CMD" ) & bg=$!; fi
   "$BENCH" run "${SAMPLING_ARGS[@]}" "${BENCH_GUARD_ARGS[@]}" --label "$label" --out "$OUT/$label" --mode "$mode" --scene raymarch-v1 \
       --resolution 2560x1440 --idle-seconds 3 --timeout 120 -- "$B" "$@" --ramp-s "$RAMP_S" --out '{APPDIR}' \
       > "$OUT/$label.log" 2>&1 || brc=$?
   if [ -n "$bg" ]; then wait "$bg" || echo "background load exit $? ($label)"; fi
+  [ "$NVML_GAP" = 0 ] || sleep "$NVML_GAP"
   guard_post "$OUT/$label"
   [ "$brc" -eq 0 ] || { echo "FAILED: $label (see $OUT/$label.log)"; return 1; }
   grep -E '^result|1% low|split ' "$OUT/$label/stdout.log" 2>/dev/null | head -3 || true

@@ -55,6 +55,10 @@ struct Dist::Hist {
 Dist::Dist(size_t exactCap) : cap_(exactCap) {}
 
 void Dist::add(double ms) {
+    if (!std::isfinite(ms)) {  // would break sorting and the histogram index
+        ++rejected_;
+        return;
+    }
     if (n_ == 0) {
         min_ = max_ = ms;
     } else {
@@ -75,7 +79,9 @@ void Dist::add(double ms) {
 }
 
 void Dist::histAdd(double ms) {
-    const uint64_t ns = uint64_t(std::llround(std::fabs(ms) * 1e6));
+    // Values past the last bin (~137 s) share it; clamp before rounding so huge values stay defined.
+    const double absNs = std::min(std::fabs(ms) * 1e6, 4.0e12);
+    const uint64_t ns = uint64_t(std::llround(absNs));
     if (ms < 0.0) {
         if (!neg_) neg_ = std::make_shared<Hist>();
         neg_->add(ns);

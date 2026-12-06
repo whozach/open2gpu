@@ -21,12 +21,19 @@ void normalize(std::vector<double>& v) {
 SplitController::SplitController(const Options& opts) : opts_(opts) {
     const uint32_t n = opts_.gpuCount;
     if (n == 0) throw std::invalid_argument("SplitController needs gpuCount >= 1");
-    if (opts_.headroom <= 0.0 || opts_.headroom > 1.0)
+    if (!(opts_.headroom > 0.0 && opts_.headroom <= 1.0))  // also rejects NaN
         throw std::invalid_argument("SplitController headroom must be in (0, 1]");
+    if (opts_.updateEvery == 0) throw std::invalid_argument("SplitController: updateEvery must be >= 1");
+    if (opts_.minSamples == 0) throw std::invalid_argument("SplitController: minSamples must be >= 1");
+    if (!(opts_.minShare >= 0.0 && opts_.minShare < 0.5))
+        throw std::invalid_argument("SplitController: minShare must be in [0, 0.5)");
+    if (!(opts_.maxStep > 0.0 && opts_.maxStep <= 1.0)) throw std::invalid_argument("SplitController: maxStep must be in (0, 1]");
+    if (!(opts_.deadband >= 0.0 && opts_.deadband < 1.0) || !(opts_.snapMargin >= 0.0 && opts_.snapMargin < 1.0))
+        throw std::invalid_argument("SplitController: deadband and snapMargin must be in [0, 1)");
     if (opts_.initialShares.empty()) opts_.initialShares.assign(n, 1.0);
     if (opts_.initialShares.size() != n) throw std::invalid_argument("SplitController: one share per GPU");
     for (double s : opts_.initialShares)
-        if (!(s > 0.0)) throw std::invalid_argument("SplitController: shares must be > 0");
+        if (!(s > 0.0 && std::isfinite(s))) throw std::invalid_argument("SplitController: shares must be finite and > 0");
     shares_ = opts_.initialShares;
     normalize(shares_);
     if (opts_.snapPeriod > 0 && n == 2) {

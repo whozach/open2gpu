@@ -6,15 +6,21 @@ on a GPU yet. Commands are relative to the repository root.
 
 ## 0. Before the first run (all must hold)
 
-- The team's after-reboot sequence has passed through its step 3: read-only
-  checks, idle watch, single-GPU light load, then NVML sampling added slowly.
-  Its result sets `GPU_SAMPLING` (`none` until that step passes; then the
-  slowest rate that passed: `5`, `2` or `1` s).
+- The team's after-reboot sequence is through its gate (the fan-control service
+  no longer polls the second GPU), steps 0-3 (read-only look, 10 min idle,
+  second-GPU light load without NVML, NVML sampling added at 5 s, then 2 s,
+  then 1 s), and the start of step 4: its correctness runs and the AER
+  start/stop test (queue item 6(c)) have passed. This plan is the timing part
+  of step 4. Step 3's result sets `GPU_SAMPLING`: the fastest rate that
+  passed (`5`, `2` or `1` s), or `none` if sampling has not passed yet.
+  Nothing of ours queries the second GPU through NVML faster than that rate
+  (see the guard row below).
 - The test lead has started this slot; the GPU lock is held for the whole series;
   the idle-pair flag exists; the stop file does not exist.
-- Build: `cmake --build build/afrtest`; `ctest --test-dir build/afrtest/core`
-  (core tests + pacer firewall) passes; `tools/afrtest/test_pacer_cli.sh`
-  passes. These three are CPU only.
+- Build and CPU tests: `cmake --build build/afrtest`, then
+  `ctest --test-dir build/afrtest` passes (7 tests: core, edge cases, soak,
+  pacer firewall, pacer command line, argument fuzz, report; `docs/testing.md`).
+  All CPU only; the command-line tests run with no Vulkan driver.
 - Environment for every runner below:
 
 | Variable | Value |
@@ -22,7 +28,8 @@ on a GPU yet. Commands are relative to the repository root.
 | `O2G_GUARD` | the team's guard script (pre/post around every run; post looks again 2 s and 10 s after the end) |
 | `O2G_STOP_FILE` | the team's stop file (no run starts while it exists) |
 | `O2G_BENCH` | a bench runner with `--no-nvml` / `--gpu1-interval-ms` |
-| `GPU_SAMPLING` | from step 3 above |
+| `GPU_SAMPLING` | from step 3 above (the runners' default is `none`) |
+| `GUARD_NVML` | leave unset: the runners set it to 0 (the guard makes no NVML query; it still checks the bus, the journal and AER) unless `GPU_SAMPLING` is 2 or 1, because the guard's post looks at +0, +2 and +10 s. With `GUARD_NVML=1` the runners keep `GPU_SAMPLING` s between the guard's query and the bench's, both ways |
 | `RAMP_S` | `1.5` (load ramps up and down over 1.5 s; no device creation or big allocation at the edges) |
 | `IDLE_GAP` | `10` (s of idle between runs, at least) |
 
@@ -35,6 +42,9 @@ on a GPU yet. Commands are relative to the repository root.
   Nobody resets, reboots or uses root. Guard result 2 (correctable AER only) is
   logged and the series goes on.
 - Every run folder keeps `guard.*` files; the reports print the guard results.
+- VRAM: afrtest allocates at most `--vram-cap-mib` (1024 MiB by default) per
+  GPU, well under the 4 GB rule; with `GPU_SAMPLING=none` VRAM is not measured
+  by NVML, so that cap is the only VRAM check.
 
 ## 2. Pacer: tick (default) vs ema, two GPUs
 

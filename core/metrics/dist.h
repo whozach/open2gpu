@@ -21,7 +21,8 @@ public:
     static constexpr size_t kDefaultExactCap = 4096;
     explicit Dist(size_t exactCap = kDefaultExactCap);
 
-    void add(double ms);
+    void add(double ms);  // NaN and +-inf are not added; they are counted in rejected()
+    size_t rejected() const { return rejected_; }
 
     size_t count() const { return n_; }
     bool exact() const { return !hist_; }  // still answering from the stored values
@@ -48,7 +49,7 @@ private:
     void toHist();
 
     size_t cap_;
-    size_t n_ = 0;
+    size_t n_ = 0, rejected_ = 0;
     double min_ = 0.0, max_ = 0.0, mean_ = 0.0, m2_ = 0.0;
     std::vector<double> vals_;
     mutable std::vector<double> sorted_;  // cache for exact mode
