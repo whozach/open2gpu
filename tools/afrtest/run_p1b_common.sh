@@ -11,10 +11,11 @@
 #        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000.
 #        Set it to the rate the after-reboot sequence's step 3 passed. Needs a bench runner with those
 #        flags (tools/bench from the app branch, b5c87d0 or later).
-#      GUARD_NVML (passed to the guard): default 0 (no NVML query by the guard) unless GPU_SAMPLING is
-#        2 or 1. The guard's post looks at +0, +2 and +10 s, faster than a 5 s rate. With GUARD_NVML=1
-#        the runner also waits GPU_SAMPLING s between the guard's look and the bench (both ways), so the
-#        guard's queries and the sampler's together stay at or below the set rate.
+#      GUARD_NVML (passed to the guard): default 0 (no NVML query by the guard) with GPU_SAMPLING=none,
+#        else 1. The guard spaces its own queries (GUARD_NVML_GAP, default 5 s, raised here to
+#        GPU_SAMPLING if that is slower). With GUARD_NVML=1 the runner also waits GPU_SAMPLING s between
+#        the guard's query and the bench (both ways), so the guard's queries and the sampler's together
+#        stay at or below the set rate.
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 B=$ROOT/build/afrtest/afrtest
@@ -31,9 +32,12 @@ case $GPU_SAMPLING in
 esac
 # Guard NVML queries follow the sampling rate (see GUARD_NVML above).
 if [ -z "${GUARD_NVML:-}" ]; then
-  case $GPU_SAMPLING in 2|1) GUARD_NVML=1 ;; *) GUARD_NVML=0 ;; esac
+  case $GPU_SAMPLING in none) GUARD_NVML=0 ;; *) GUARD_NVML=1 ;; esac
 fi
 export GUARD_NVML
+# The guard's own spacing between its queries: never faster than the sampling rate.
+if [ "$GPU_SAMPLING" != none ] && [ "${GUARD_NVML_GAP:-5}" -lt "$GPU_SAMPLING" ]; then GUARD_NVML_GAP=$GPU_SAMPLING; fi
+export GUARD_NVML_GAP=${GUARD_NVML_GAP:-5}
 NVML_GAP=0
 [ "$GUARD_NVML" = 0 ] || [ "$GPU_SAMPLING" = none ] || NVML_GAP=$GPU_SAMPLING
 echo "gpu sampling: ${GPU_SAMPLING}; guard NVML queries: $([ "$GUARD_NVML" = 0 ] && echo off || echo "on, ${NVML_GAP} s apart from the sampler")"

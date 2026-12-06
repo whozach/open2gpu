@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 7 tests: core, edge, soak, firewall, CLI, fuzz, report
+ctest --test-dir build/afrtest          # 8 tests: core, edge, soak, firewall, CLI, fuzz, report, docs
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -21,6 +21,10 @@ ctest --test-dir build/afrtest          # 7 tests: core, edge, soak, firewall, C
 | `afrtest_pacer_cli` | `tools/afrtest/test_pacer_cli.sh` | <0.5 s | 33 pacer settings cases (flags and environment) |
 | `afrtest_args_fuzz` | `tools/afrtest/test_args_fuzz.py` | ~5 s | 3,652 command lines exit 0 or 2 cleanly |
 | `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
+| `afrtest_docs` | `tools/afrtest/test_docs.py` | <1 s | the user docs are real: every `O2G_*` name is read by the code, every option and command line parses (`--print-config`, no Vulkan driver), documented values and defaults, the app's `env` dry run, links and anchors, quoted figures are in their cited result file |
+
+With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
+DXVK build's own environment reads.
 
 By hand: `build/afrtest/core/o2g_soak --minutes 600` (10 simulated hours,
 ~11 s), `build/afrtest/core/o2g_tick_study` (pacing study tables,
