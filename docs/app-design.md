@@ -22,8 +22,8 @@ A narrow rail on the left switches between four screens.
 |---|---|---|
 | **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add, edit, delete, switch on/off, Launch, Test hidden |
 | **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). | Stop (only processes the app started) |
-| **Runs** | One row per launch (newest first): profile, start time, duration, exit code, frame count. The selected run's log. | Open the run folder |
-| **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Where files live. | Save |
+| **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live |
+| **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
 
 The profile editor also shows the exact environment variables a launch will set, so nothing is hidden.
 
@@ -135,6 +135,11 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 - Frames: the run's `frames.csv` (`frame,present_ns,gpu,...`, the format of `core/metrics/frame_log.h`) is read from
   where it was last read every 250 ms; FPS and frame times use the last 1 s and 5 s.
 - A run with Open2GPU off writes no frame CSV, so the Live screen shows GPU data only and says so.
+
+Run record (`run.json`) fields read from the run's files once the run has ended, and kept:
+`guard_pre_rc` and `guard_rc` (from `log.txt` tags), `pacer_result` (the build's last "O2G: pacer"
+line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile frame time, `max_ms`,
+`share` per GPU). Records written by older versions get them the first time the run list is read.
 
 ## 7. Later (notes only)
 
