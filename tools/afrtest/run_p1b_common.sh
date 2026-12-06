@@ -2,13 +2,34 @@
 # Env: O2G_GUARD (required: path to the team's GPU guard script),
 #      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
 #      O2G_PRERUN,
-#      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes).
+#      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
+#      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
+#      GPU_SAMPLING (none | 5 | 2 | 1, default 5): NVML sampling of the second GPU by the bench runner,
+#        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000.
+#        Needs a bench runner with those flags (tools/bench from the app branch, b5c87d0 or later).
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 B=$ROOT/build/afrtest/afrtest
-BENCH=$ROOT/tools/bench/o2g-bench
+BENCH=${O2G_BENCH:-$ROOT/tools/bench/o2g-bench}
 export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
+
+# GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited).
+GPU_SAMPLING=${GPU_SAMPLING:-5}
+case $GPU_SAMPLING in
+  none) SAMPLING_ARGS=(--no-nvml) ;;
+  5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))") ;;
+  *) echo "GPU_SAMPLING must be none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
+esac
+BENCH_HELP=$("$BENCH" run --help 2>&1 || true)
+case $BENCH_HELP in
+  *--no-nvml*--gpu1-interval-ms*|*--gpu1-interval-ms*--no-nvml*) ;;
+  *) echo "FAILED: $BENCH has no --no-nvml / --gpu1-interval-ms (GPU_SAMPLING policy); set O2G_BENCH to a bench runner that has them - not starting" >&2; exit 3 ;;
+esac
+# This file runs the guard around each whole run (bench + any background load), so a bench
+# runner with its own guard is told not to run it a second time.
+BENCH_GUARD_ARGS=()
+case $BENCH_HELP in *--no-guard*) BENCH_GUARD_ARGS=(--no-guard) ;; esac
 
 prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 
@@ -17,7 +38,7 @@ prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 # ended, and ramps its load up and down over RAMP_S s (afrtest --ramp-s).
 GUARD=${O2G_GUARD:-}
 RAMP_S=${RAMP_S:-1.5}
-IDLE_GAP=${IDLE_GAP:-10}
+IDLE_GAP=${IDLE_GAP:-${GAP:-10}}  # GAP: same setting, older name
 LAST_END=0
 idle_gap() {
   local w=$(( LAST_END + IDLE_GAP - $(date +%s) ))
@@ -50,7 +71,7 @@ run() {  # label, mode, afrtest args...   (needs OUT; BG_CMD = command started n
   prerun
   guard_pre "$OUT/$label"
   if [ -n "${BG_CMD:-}" ]; then ( eval "$BG_CMD" ) & bg=$!; fi
-  "$BENCH" run --label "$label" --out "$OUT/$label" --mode "$mode" --scene raymarch-v1 \
+  "$BENCH" run "${SAMPLING_ARGS[@]}" "${BENCH_GUARD_ARGS[@]}" --label "$label" --out "$OUT/$label" --mode "$mode" --scene raymarch-v1 \
       --resolution 2560x1440 --idle-seconds 3 --timeout 120 -- "$B" "$@" --ramp-s "$RAMP_S" --out '{APPDIR}' \
       > "$OUT/$label.log" 2>&1 || brc=$?
   if [ -n "$bg" ]; then wait "$bg" || echo "background load exit $? ($label)"; fi

@@ -2,7 +2,8 @@
 # Open2GPU P1/F5: 1 GPU vs 2-GPU AFR on the synthetic scene, through the
 # bench runner (tools/bench). Headless; each run is a few seconds.
 # Usage: tools/afrtest/run_f5.sh [OUTDIR]   (from the repo root, after building afrtest)
-# Env:   O2G_GUARD (required), O2G_PRERUN, RAMP_S, IDLE_GAP (see run_p1b_common.sh)
+# Env:   O2G_GUARD, O2G_STOP_FILE (required), O2G_PRERUN, RAMP_S, IDLE_GAP or GAP (10 s idle
+#        between runs), GPU_SAMPLING (none|5|2|1, default 5), O2G_BENCH (see run_p1b_common.sh)
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 # GPU safety: run() from run_p1b_common.sh (guard around every run, idle gap, ramp).
