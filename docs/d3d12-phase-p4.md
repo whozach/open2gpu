@@ -52,6 +52,12 @@ Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 
 
 **Finding from the model, to decide before P4-C runs on two GPUs:** with strict app-order completion, a queue wait for the frame two back becomes cross-GPU as soon as three frames are in flight, because that frame's signal sits behind the other GPU's older one. In AFR the frames are independent, so a looser rule (a wait on GPU g needs only the signals routed to GPU g) would keep such waits local. That rule is only safe when step F finds no cross-frame dependency. The skeleton counts waits under the strict rule only; its log shows how many are cross-GPU once a D3D12 game runs with `O2G_AFR=afr`.
 
+**Decision (correctness first):**
+- The strict in-order merged fence is the default, and it stays the only rule in use until the looser rule is proven.
+- The looser per-GPU rule may be built only as a setting that is off by default.
+- It may be turned on for a title only after step F (the fork's detection, with D3D12 barrier events) shows no cross-frame dependency for that title.
+- Its gain over the strict rule must be measured on GPUs before anyone recommends it.
+
 ## 5. Risks
 
 - Fences, and addresses stored in GPU memory, decide whether real games can run with AFR at all. Both need a working prototype before a game is tried.
