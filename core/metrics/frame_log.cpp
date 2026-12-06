@@ -159,7 +159,7 @@ void FrameLog::add(const FrameRecord& r) {
                      (long long)r.readyNs, (long long)r.waitRenderNs, (long long)r.waitCopyNs,
                      (long long)r.sleepLateNs, (long long)r.costNs, r.share0,
                      (long long)r.submitPhaseNs);
-    if (r.frame < first_) return;
+    if (r.frame < first_ || r.frame >= end_) return;
     if (csv_)
         std::fprintf(csv_, "%llu,%lld,%d\n", (unsigned long long)r.frame, (long long)r.presentNs, r.gpu);
     if (counted_ == 0)
@@ -168,6 +168,12 @@ void FrameLog::add(const FrameRecord& r) {
         intervals_.add(double(r.presentNs - lastPresent_) / 1e6);
     lastPresent_ = r.presentNs;
     ++counted_;
+}
+
+void FrameLog::setRange(uint64_t firstFrame, uint64_t endFrame) {
+    if (counted_ != 0) throw std::logic_error("FrameLog::setRange after counted frames");
+    first_ = firstFrame;
+    end_ = endFrame;
 }
 
 void FrameLog::close() {

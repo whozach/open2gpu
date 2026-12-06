@@ -66,6 +66,8 @@ public:
     // if detailPath is not empty, the debug CSV with every frame (not the shared format).
     void open(const std::string& csvPath, const std::string& detailPath, uint64_t firstFrame = 0);
     void add(const FrameRecord& r);   // records in display order
+    // Count (CSV + stats) only frames in [first, end); before any counted frame arrived.
+    void setRange(uint64_t firstFrame, uint64_t endFrame);
     void close();                     // flushes and closes the files (also done by the destructor)
 
     // Stats over records whose frame >= firstFrame (skip warmup).
@@ -83,6 +85,7 @@ private:
     FILE* csv_ = nullptr;
     FILE* detail_ = nullptr;
     uint64_t first_ = 0;
+    uint64_t end_ = ~0ull;
     size_t added_ = 0;
     size_t counted_ = 0;                     // records >= first_
     int64_t firstPresent_ = 0, lastPresent_ = 0;

@@ -18,16 +18,6 @@ BURN_SPLITS=${BURN_SPLITS-"2:3 auto"}
 BURN_REPEATS=${BURN_REPEATS:-1}
 
 
-run() {  # label, mode, afrtest args...
-  local label=$1 mode=$2; shift 2
-  prerun
-  "$BENCH" run --label "$label" --out "$OUT/$label" --mode "$mode" --scene raymarch-v1 \
-      --resolution 2560x1440 --idle-seconds 3 --timeout 120 -- "$B" "$@" --out '{APPDIR}' > "$OUT/$label.log" 2>&1 \
-    || { echo "FAILED: $label (see $OUT/$label.log)"; return 1; }
-  grep -E '^result|1% low|split ' "$OUT/$label/stdout.log" 2>/dev/null | head -3 || true
-  echo "ok $label"
-}
-
 # 1) Auto vs fixed splits at three costs.
 for c in $COSTS; do
   IFS=: read -r name steps frames <<<"$c"
@@ -43,14 +33,12 @@ for r in $(seq 1 "$BURN_REPEATS"); do
 for sp in $BURN_SPLITS; do
   label="burn-12ms-afr-$(split_label "$sp")"
   [ "$BURN_REPEATS" -gt 1 ] && label="$label-r$r"
-  prerun
-  # 3 s idle sample by the runner + ~1 s start-up, then ~4 s of AFR before the burn.
-  ( sleep 8; exec "$B" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 \
-        --out "$OUT/$label-burner" > "$OUT/$label-burner.log" 2>&1 ) &
-  burner=$!
+  # The load starts next to the run (inside its guard window): 3 s idle sample by the
+  # runner + ~1 s start-up + the ramp-up, then ~4 s of AFR before the burn.
+  BG_CMD="sleep $(awk -v r="$RAMP_S" 'BEGIN{print r + 8}'); exec \"\$B\" --gpu gpu0 --steps 291 --frames 240 --warmup 0 --max-fps 60 --ramp-s $RAMP_S \
+      --out \"$OUT/$label-burner\" > \"$OUT/$label-burner.log\" 2>&1"
   # shellcheck disable=SC2046
-  O2G_PRERUN= run "$label" afr --gpus gpu0,gpu1 $(split_args "$sp") --steps 584 --frames 1500 --warmup 30
-  wait "$burner" || echo "burner exit $? (see $OUT/$label-burner.log)"
+  BG_CMD=$BG_CMD run "$label" afr --gpus gpu0,gpu1 $(split_args "$sp") --steps 584 --frames 1500 --warmup 30
 done
 done
 

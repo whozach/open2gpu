@@ -334,6 +334,30 @@ static void testDist() {
         }
         CHECK(lines == n);
     }
+    // Counted range (ramp frames before / after it stay out of the CSV and stats).
+    {
+        FrameLog log;
+        const std::string dir = "/tmp/o2g-core-test-framelog";
+        log.open(dir + "/frames-range.csv", "", ~0ull);
+        log.add(FrameRecord{});  // a ramp frame before the range is known
+        log.setRange(20, 80);
+        for (uint64_t f = 1; f < 100; ++f) {
+            FrameRecord r;
+            r.frame = f;
+            r.presentNs = int64_t(f) * 10'000'000;
+            log.add(r);
+        }
+        log.close();
+        const FrameStats st = log.stats();
+        FILE* f = std::fopen((dir + "/frames-range.csv").c_str(), "r");
+        size_t lines = 0;
+        char buf[128];
+        if (f) {
+            while (std::fgets(buf, sizeof buf, f)) ++lines;
+            std::fclose(f);
+        }
+        CHECK(st.frames == 60 && lines == 61 && std::fabs(st.avgFps - 100.0) < 1e-6);
+    }
 }
 
 int main() {

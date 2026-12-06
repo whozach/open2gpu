@@ -21,6 +21,7 @@
 #include "vk/resources.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <condition_variable>
 #include <cmath>
@@ -50,6 +51,7 @@ struct Args {
     std::vector<std::string> gpus{"gpu0"};  // first = display GPU
     std::string split;                      // "" = equal, "auto" = SplitController
     double headroom = 0.85;                 // --split auto: target load of the display GPU
+    double rampS = 0.0;                     // ramp-up / ramp-down length in s (0 = none)
     uint32_t snap = 5;                      // --split auto: display share a/b with b <= snap (0 = continuous)
     double maxFps = 0.0;                    // single GPU: cap the frame rate (burn load), 0 = off
     uint32_t spinUs = 0;                    // pacer sleep: spin the last N us instead of sleeping
@@ -78,6 +80,8 @@ void usage() {
         "  --split a:b|auto       frames per GPU in each round, e.g. 4:5 (default 1:1); auto = measure\n"
         "                         each GPU and keep adjusting (display GPU loaded to --headroom)\n"
         "  --headroom X           --split auto: target load of the display GPU, 0.5-1 (default 0.85)\n"
+        "  --ramp-s S             ramp the frame cost up (10%% -> 100%%) over S s before the warmup and down\n"
+        "                         over S s after the last frame; ramp frames are in no result (default 0)\n"
         "  --snap N               --split auto: only short frame patterns, display share a/b with\n"
         "                         b <= N (1:1, 2:3, 1:2, ...; default 5); 0 = any share (irregular order)\n"
         "  --max-fps N            cap the frame rate (e.g. a background burn load), 0 = off\n"
@@ -128,6 +132,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--gpus") a.gpus = splitList(val(), ',');
         else if (k == "--split") a.split = val();
         else if (k == "--headroom") a.headroom = std::strtod(val(), nullptr);
+        else if (k == "--ramp-s") a.rampS = std::strtod(val(), nullptr);
         else if (k == "--snap") a.snap = uint32_t(std::strtoul(val(), nullptr, 10));
         else if (k == "--max-fps") a.maxFps = std::strtod(val(), nullptr);
         else if (k == "--spin-us") a.spinUs = uint32_t(std::strtoul(val(), nullptr, 10));
@@ -162,7 +167,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     if (a.transport != "link" && a.transport != "cpu") return false;
     if (a.linkSync != "syncfd" && a.linkSync != "cpu") return false;
     if (a.width == 0 || a.height == 0 || a.width > 8192 || a.height > 8192) return false;
-    if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000 || a.snap > 12) return false;
+    if (a.headroom < 0.5 || a.headroom > 1.0 || a.maxFps < 0.0 || a.spinUs > 5000 || a.snap > 12 || a.rampS < 0.0 || a.rampS > 10.0) return false;
     if (a.frames < 10 || a.inflight < 2 || a.inflight > 8) return false;
     if (a.gpus.size() > 1 && a.steps == 0) {
         std::fprintf(stderr, "AFR needs --steps (calibrate on one GPU first)\n");
@@ -329,6 +334,8 @@ struct InFlight {
     FrameTransport::Done done;
     int64_t submitNs;
     double share0;
+    uint32_t steps = 0;    // scene cost used for this frame (lower while ramping)
+    bool measured = true;  // false: ramp-up / ramp-down frame (not in any result)
 };
 
 }  // namespace
@@ -429,9 +436,19 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(a.out);
 
         // ---- frame loop: submit ahead in frame order, show in frame order
-        const uint64_t total = uint64_t(a.warmup) + a.frames;
+        // Phases: ramp-up (--ramp-s, cost 10% -> 100%), then warmup + measured frames at full
+        // cost, then ramp-down (100% -> 10%). Ramp frames are in frames-detail.csv only.
+        // Without --ramp-s the frame numbers and outputs are as before.
+        const int64_t rampNs = int64_t(a.rampS * 1e9);
+        enum class Phase { Up, Main, Down } phase = rampNs > 0 ? Phase::Up : Phase::Main;
+        uint64_t mainStart = rampNs > 0 ? ~0ull : 0;                       // first frame at full cost
+        uint64_t mainEnd = rampNs > 0 ? ~0ull : uint64_t(a.warmup) + a.frames;  // first ramp-down frame
+        uint64_t total = rampNs > 0 ? ~0ull : mainEnd;                     // frames in the run (known at the end)
+        int64_t phaseStart = 0;
+        std::atomic<uint64_t> countFrom{rampNs > 0 ? ~0ull : uint64_t(a.warmup)}, countTo{mainEnd};
         FrameLog log;  // streams the CSVs; memory stays flat for long runs
-        log.open(a.out + "/frames.csv", a.out + "/frames-detail.csv", a.warmup);
+        log.open(a.out + "/frames.csv", a.out + "/frames-detail.csv", rampNs > 0 ? ~0ull : uint64_t(a.warmup));
+        bool logRangeSet = rampNs <= 0;
         std::deque<InFlight> q;
         Dist copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;  // fixed-size per-frame stats
         std::vector<int64_t> prevEnd(gpus.size(), 0);
@@ -450,6 +467,26 @@ int main(int argc, char** argv) {
         // Reserves the next frame (GPU, display image) under 'mu'; false = no room yet.
         auto reserve = [&](InFlight& x) -> bool {
             if (nextSubmit >= total) return false;
+            const int64_t now = monotonicNs();
+            if (phaseStart == 0) phaseStart = now;
+            if (phase == Phase::Up && now - phaseStart >= rampNs) {
+                phase = Phase::Main;
+                mainStart = nextSubmit;
+                mainEnd = mainStart + a.warmup + a.frames;
+                countFrom = mainStart + a.warmup;
+                countTo = mainEnd;
+            }
+            if (phase == Phase::Main && rampNs > 0 && nextSubmit >= mainEnd) {
+                phase = Phase::Down;
+                phaseStart = now;
+            }
+            if (phase == Phase::Down && now - phaseStart >= rampNs) {
+                total = nextSubmit;  // ramp-down done: no more frames
+                return false;
+            }
+            double costFrac = 1.0;
+            if (phase == Phase::Up) costFrac = 0.1 + 0.9 * double(now - phaseStart) / double(rampNs);
+            if (phase == Phase::Down) costFrac = 1.0 - 0.9 * double(now - phaseStart) / double(rampNs);
             const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
             if (gpus[g].inUse >= a.inflight) return false;
             int dst = -1;
@@ -463,6 +500,8 @@ int main(int argc, char** argv) {
                 dstBusy[size_t(dst)] = true;
             }
             x = InFlight{nextSubmit, g, dst, {}, monotonicNs(), split.shares()[0]};
+            x.measured = phase == Phase::Main;
+            x.steps = x.measured ? steps : std::max<uint32_t>(1, uint32_t(double(steps) * std::clamp(costFrac, 0.1, 1.0)));
             ++gpus[g].inUse;
             if (autoSplit) split.commit();
             ++nextSubmit;
@@ -472,10 +511,10 @@ int main(int argc, char** argv) {
         auto submitFrame = [&](InFlight& x) {
             if (x.gpu == 0) {
                 std::lock_guard<std::mutex> lk(gfx0Mu);
-                gpus[0].scene->submit(x.frame, steps);
+                gpus[0].scene->submit(x.frame, x.steps);
                 x.done = {gpus[0].scene->timeline(), x.frame + 1};
             } else {
-                gpus[x.gpu].scene->submit(x.frame, steps);
+                gpus[x.gpu].scene->submit(x.frame, x.steps);
                 x.done = transport->send(x.frame, gpus[x.gpu].scene->image(x.frame), gpus[x.gpu].scene->timeline(),
                                          x.frame + 1, dstImages[size_t(x.dst)].image,
                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -490,7 +529,10 @@ int main(int argc, char** argv) {
                         {
                             std::unique_lock<std::mutex> lk(mu);
                             cv.wait(lk, [&] { return stop || nextSubmit >= total || reserve(x); });
-                            if (stop || x.submitNs == 0) return;  // done (nothing reserved)
+                            if (stop || x.submitNs == 0) {  // done (nothing reserved)
+                                cv.notify_all();  // the frame loop may be waiting for a frame that never comes
+                                return;
+                            }
                         }
                         submitFrame(x);
                         {
@@ -523,7 +565,11 @@ int main(int argc, char** argv) {
             }
         } joiner{submitter, mu, cv, stop};
 
-        for (uint64_t f = 0; f < total; ++f) {
+        for (uint64_t f = 0;; ++f) {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                if (f >= total) break;
+            }
             const int64_t p0 = monotonicNs();
             if (!a.submitThread) {
                 for (;;) {
@@ -537,8 +583,9 @@ int main(int argc, char** argv) {
             InFlight x{};
             {
                 std::unique_lock<std::mutex> lk(mu);
-                cv.wait(lk, [&] { return !q.empty() || stop; });
+                cv.wait(lk, [&] { return !q.empty() || stop || f >= total; });
                 if (!submitError.empty()) throw std::runtime_error("submit thread: " + submitError);
+                if (q.empty() && f >= total) break;  // ramp-down ended while waiting
                 if (q.empty() || q.front().frame != f) throw std::logic_error("frame queue out of order");
                 x = q.front();
                 q.pop_front();
@@ -578,7 +625,7 @@ int main(int argc, char** argv) {
             } else {
                 rec.costNs = int64_t(rec.gpuMs * 1e6);
             }
-            {
+            if (x.measured) {  // ramp frames would bias the automatic split
                 std::lock_guard<std::mutex> lk(mu);
                 split.observe(x.gpu, rec.costNs);
             }
@@ -589,7 +636,7 @@ int main(int argc, char** argv) {
             if (show > monotonicNs()) rec.sleepLateNs = sleepUntil(show, int64_t(a.spinUs) * 1000);
             rec.presentNs = (pacerOn || a.maxFps > 0.0) ? std::max(show, monotonicNs()) : readyNs;
 
-            const uint64_t rel = f >= a.warmup ? f - a.warmup : ~0ull;
+            const bool counted = f >= countFrom.load() && f < countTo.load();
             const bool doHash = readback && ((a.hashEvery && f % a.hashEvery == 0) ||
                                              (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame)));
             if (doHash) {
@@ -600,7 +647,7 @@ int main(int argc, char** argv) {
                 if (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame))
                     writePpm(a.out + "/frame-" + std::to_string(f) + ".ppm", px, a.width, a.height);
             }
-            if (rel != ~0ull) {
+            if (counted) {
                 ++perGpu[x.gpu];
                 renderMs[x.gpu].add(rec.gpuMs);
                 holdMs.add(double(rec.presentNs - readyNs) / 1e6);
@@ -610,6 +657,10 @@ int main(int argc, char** argv) {
                 waitCMs.add(double(rec.waitCopyNs) / 1e6);
                 if (rec.sleepLateNs) lateMs.add(double(rec.sleepLateNs) / 1e6);
                 if (x.gpu != 0 && rec.gpuEndNs) copyMs.add(double(readyNs - rec.gpuEndNs) / 1e6);
+            }
+            if (!logRangeSet && countFrom.load() != ~0ull) {  // known once ramp-up is over
+                log.setRange(countFrom.load(), countTo.load());
+                logRangeSet = true;
             }
             log.add(rec);
 
@@ -645,7 +696,7 @@ int main(int argc, char** argv) {
             {"gpu_list", gpuList}, {"split", splitName}, {"headroom", autoSplit ? std::to_string(a.headroom) : "null"},
             {"snap", autoSplit ? std::to_string(a.snap) : "null"},
             {"max_fps", std::to_string(a.maxFps)}, {"spin_us", std::to_string(a.spinUs)},
-            {"submit_thread", a.submitThread ? "true" : "false"},
+            {"submit_thread", a.submitThread ? "true" : "false"}, {"ramp_s", std::to_string(a.rampS)},
             {"transport", transport ? transport->name() : "none"}, {"pacer", pacerOn ? "on" : "off"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},

@@ -3,17 +3,20 @@
 # once (AFR 2:3, 3 ms frames, ~30,000 frames, about a minute) and samples its
 # resident memory (VmRSS) once per second.
 # Usage: tools/afrtest/run_rss_check.sh OUTDIR NAME=BINARY [NAME=BINARY ...]
-# Env:   O2G_PRERUN   command run before every GPU run; FRAMES (default 30000)
+#        (each binary must support --ramp-s)
+# Env:   O2G_PRERUN, O2G_GUARD (see run_p1b_common.sh), FRAMES (default 30000)
 # SPDX-License-Identifier: MIT
 set -euo pipefail
+source "$(dirname "$0")/run_p1b_common.sh"
 OUT=$(realpath -m "$1"); shift
 mkdir -p "$OUT"
 FRAMES=${FRAMES:-30000}
 for nb in "$@"; do
   name=${nb%%=*} bin=${nb#*=}
-  [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"
-  mkdir -p "$OUT/$name"
-  "$bin" --gpus gpu0,gpu1 --split 2:3 --steps 146 --frames "$FRAMES" --warmup 60 \
+  idle_gap
+  prerun
+  guard_pre "$OUT/$name"
+  "$bin" --gpus gpu0,gpu1 --split 2:3 --steps 146 --frames "$FRAMES" --warmup 60 --ramp-s "$RAMP_S" \
       --out "$OUT/$name" > "$OUT/$name/stdout.log" 2>&1 &
   pid=$!
   t0=$(date +%s.%N)
@@ -23,7 +26,10 @@ for nb in "$@"; do
     [ -n "$rss" ] && awk -v a="$(date +%s.%N)" -v b="$t0" -v r="$rss" 'BEGIN{printf "%.2f,%s\n", a-b, r}' >> "$OUT/$name/rss.csv"
     sleep 1
   done
-  wait "$pid" || { echo "FAILED: $name (see $OUT/$name/stdout.log)"; exit 1; }
+  brc=0
+  wait "$pid" || brc=$?
+  guard_post "$OUT/$name"
+  [ "$brc" -eq 0 ] || { echo "FAILED: $name (see $OUT/$name/stdout.log)"; exit 1; }
   grep -E '^result|1% low' "$OUT/$name/stdout.log" | head -2
 done
 python3 - "$OUT" "$@" <<'EOF'
