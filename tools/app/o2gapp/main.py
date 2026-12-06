@@ -5,6 +5,8 @@
     open2gpu run <profile-id>    start a profile without the window; the window shows it if open
     open2gpu list                list profiles
     open2gpu env <profile-id>    print the variables a launch would set
+    open2gpu dry-run <profile-id> [--json]
+                                 the exact command, run.sh, game.sh and variables; starts nothing
 """
 import argparse
 import json
@@ -70,6 +72,19 @@ def cmd_env(a):
     for k, v in launcher.preview_env(p, profiles.load_settings()).items():
         print(f"{k}={v}")
     return 0
+
+
+def cmd_dry_run(a):
+    p = profiles.get_profile(a.profile)
+    if not p:
+        print(f"no profile '{a.profile}'", file=sys.stderr)
+        return 2
+    d = launcher.dry_run(p, profiles.load_settings())
+    if a.json:
+        print(json.dumps(d, indent=2))
+    else:
+        sys.stdout.write(launcher.dry_run_text(d))
+    return 0 if d["ok"] else 1
 
 
 def run_window(page=None, select=None):
@@ -179,7 +194,12 @@ def main(argv=None):
     sub.add_parser("list", help="list profiles")
     e = sub.add_parser("env", help="print the variables a launch would set")
     e.add_argument("profile")
+    dr = sub.add_parser("dry-run", help="show the exact command, scripts and variables of a launch; starts nothing")
+    dr.add_argument("profile")
+    dr.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "dry-run":
+        return cmd_dry_run(a)
     if a.cmd == "run":
         return cmd_run(a)
     if a.cmd == "list":

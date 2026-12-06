@@ -10,6 +10,8 @@ Column {
     property string placeholder: ""
     property bool mono: false
     property bool invalid: false
+    property string error: ""            // shown under the field in red; also marks the border
+    readonly property real inputY: input.y     // to line up a button with the input, not the error line
     signal edited()
     spacing: Theme.s4
 
@@ -34,13 +36,18 @@ Column {
             radius: Theme.radiusSmall
             color: Theme.bg
             border.width: 1
-            border.color: f.invalid ? Theme.red : (input.activeFocus ? Theme.accent : Theme.lineStrong)
+            border.color: (f.invalid || f.error !== "") ? Theme.red : (input.activeFocus ? Theme.accent : Theme.lineStrong)
             Behavior on border.color { ColorAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         }
     }
     Txt {
-        text: f.hint; visible: f.hint !== ""
+        text: f.hint; visible: f.hint !== "" && f.error === ""
         width: f.width; wrapMode: Text.Wrap
         color: Theme.muted; font.pixelSize: Theme.fs12
+    }
+    Txt {
+        text: f.error; visible: f.error !== ""
+        width: f.width; wrapMode: Text.Wrap
+        color: Theme.red; font.pixelSize: Theme.fs12
     }
 }

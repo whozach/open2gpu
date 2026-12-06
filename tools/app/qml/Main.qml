@@ -103,6 +103,12 @@ Window {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 8; height: 8; radius: 4; color: Theme.green
                     }
+                    Rectangle {           // unsaved profile edits wait on the Games page
+                        visible: modelData.key === "games" && games.dirty && index !== win.page
+                        anchors.right: parent.right; anchors.rightMargin: Theme.s12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 8; height: 8; radius: 4; color: Theme.amber
+                    }
                     MouseArea {
                         id: ma
                         anchors.fill: parent
@@ -151,7 +157,7 @@ Window {
             NumberAnimation { target: stage; property: "opacity"; to: 1; duration: Theme.mid; easing.type: Theme.easing }
         }
 
-        GamesPage { anchors.fill: parent; visible: stage.shown === 0; replay: win.replay; active: stage.shown === 0; onLaunched: win.goKey("live") }
+        GamesPage { id: games; anchors.fill: parent; visible: stage.shown === 0; replay: win.replay; active: stage.shown === 0; onLaunched: win.goKey("live") }
         LivePage { anchors.fill: parent; visible: stage.shown === 1; replay: win.replay; onStopRequested: app.stopRun() }
         RunsPage { anchors.fill: parent; visible: stage.shown === 2; replay: win.replay; onOpenLive: win.goKey("live") }
         SettingsPage { anchors.fill: parent; visible: stage.shown === 3; replay: win.replay }

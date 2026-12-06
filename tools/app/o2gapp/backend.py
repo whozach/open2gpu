@@ -6,9 +6,9 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, launcher, live, paths, profiles
+from . import brand, checks, launcher, live, paths, profiles, safety
 
 PAGES = ("games", "live", "runs", "settings")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -168,6 +168,39 @@ class Backend(QObject):
     @Slot("QVariantMap", result="QVariantList")
     def validateProfile(self, d):
         return profiles.validate(profiles.profile_from_dict(d))
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def fieldProblems(self, d):
+        """First problem per editor field, for inline hints. Path checks included; 'settings' = Settings page."""
+        p = profiles.profile_from_dict(d)
+        out = {}
+        pairs = profiles.problems(p)
+        try:
+            pairs += safety.check_fields(p, self._settings, launcher.wine_for(p, self._settings))
+        except (OSError, ValueError):
+            pass
+        for k, m in pairs:
+            out.setdefault(k, m)
+        return out
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def dryRun(self, d):
+        """What launching the editor's working copy would run. Starts nothing, writes nothing."""
+        r = launcher.dry_run(profiles.profile_from_dict(d), self._settings, display_hz=self.display_hz())
+        r["text"] = launcher.dry_run_text(r)
+        return r
+
+    @Slot(str)
+    def showPage(self, key):
+        if key in PAGES:
+            self.pageRequested.emit(key)
+
+    @Slot(str)
+    def copyText(self, text):
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+            self.toast.emit("Copied to the clipboard.", "info")
 
     # ---------- settings ----------
     @Slot("QVariantMap", result="QVariantMap")

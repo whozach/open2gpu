@@ -713,5 +713,116 @@ class TestFrames(Base):
         self.assertFalse(t.stats()["has_frames"])
 
 
+class TestDryRun(Base):
+    """The Games page dry run: the exact launch, nothing started, nothing written."""
+
+    def files_under(self, d):
+        return sorted(str(x.relative_to(d)) for x in Path(d).rglob("*"))
+
+    def test_shows_scripts_and_writes_nothing(self):
+        from o2gapp import launcher, paths, profiles
+        s = self.fake_build()
+        p = profiles.Profile(id="t", name="T", kind="test")
+        before = self.files_under(self.root)
+        d = launcher.dry_run(p, s)
+        self.assertEqual(self.files_under(self.root), before)
+        self.assertTrue(d["ok"], d["errors"])
+        self.assertEqual(d["argv"], ["sh", f"{launcher.RUN_FOLDER}/run.sh"])
+        self.assertEqual(d["command"], f"sh {launcher.RUN_FOLDER}/run.sh")     # quoted as the real path is
+        self.assertIn("--backend headless", d["run_sh"])
+        self.assertIn("d3d11smoke.exe", d["game_sh"])
+        self.assertNotIn(str(paths.runs_dir()), d["run_sh"] + d["game_sh"] + str(d["env"]))
+        env = {r["k"]: r["v"] for r in d["env"]}
+        self.assertEqual(env["O2G_FRAMES_CSV"], f"{launcher.RUN_FOLDER}/frames.csv")
+        self.assertIn("run.sh", d["files"])
+
+    def test_refused_launch_still_shows_what_it_would_run(self):
+        from o2gapp import launcher, profiles
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        g = self.root / "g.sh"
+        g.write_text("#!/bin/sh\nexit 0\n")
+        g.chmod(0o755)
+        s = self.fake_build()
+        s.gpu_guard = str(g)
+        d = launcher.dry_run(profiles.Profile(id="t", name="T", kind="test"), s)
+        self.assertFalse(d["ok"])
+        self.assertTrue(any("GPU_STOP" in e for e in d["errors"]))
+        self.assertIn(f"{g} pre", d["run_sh"])
+        txt = launcher.dry_run_text(d)
+        self.assertIn("refused now", txt)
+        self.assertIn("## run.sh", txt)
+
+    def test_hidden_run_lists_removed_variables(self):
+        from o2gapp import launcher, profiles
+        os.environ["WAYLAND_DISPLAY"] = os.environ.get("WAYLAND_DISPLAY", "wayland-test")
+        p = profiles.Profile(id="n", name="N", kind="native", command="true", hidden=True, enabled=False)
+        d = launcher.dry_run(p, self.fake_build())
+        self.assertIn("WAYLAND_DISPLAY", d["removed"])
+
+    def test_unbuildable_profile(self):
+        from o2gapp import launcher, profiles
+        p = profiles.Profile(id="n", name="N", kind="native", command="'open", enabled=False)
+        d = launcher.dry_run(p, profiles.Settings())
+        self.assertFalse(d["ok"])
+        self.assertTrue(d["errors"])
+        self.assertEqual(d["command"], "")
+        self.assertNotIn("## run.sh", launcher.dry_run_text(d))
+
+    def test_cli(self):
+        from o2gapp import main, profiles
+        p = profiles.Profile(name="Cli", kind="native", command="true", enabled=False)
+        self.assertEqual(profiles.save_profile(p), [])
+        import contextlib
+        import io
+        import json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main.main(["dry-run", p.id, "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf.getvalue())["ok"])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main.main(["dry-run", "no-such-profile"]), 2)
+
+
+class TestFieldProblems(Base):
+    """Inline editor messages: every problem names the field that shows it."""
+
+    def test_profile_problems_have_fields(self):
+        from o2gapp import profiles
+        p = profiles.Profile(name=" ", kind="wine", exe="", args="'x", split="0:9", pacer_hz=5000)
+        keys = {k for k, _ in profiles.problems(p)}
+        self.assertEqual(keys, {"name", "exe", "args", "split", "pacer_hz"})
+        self.assertEqual(profiles.validate(p), [m for _, m in profiles.problems(p)])
+
+    def test_path_checks_per_field(self):
+        from o2gapp import profiles, safety
+        s = self.fake_build()
+        p = profiles.Profile(name="W", kind="wine", exe=str(self.root / "missing.exe"),
+                             prefix=str(self.root / "steamapps/pfx"), wine=str(self.root / "nowine"))
+        got = dict(safety.check_fields(p, s, p.wine))
+        self.assertIn("missing.exe", got["exe"])
+        self.assertIn("Steam", got["prefix"])
+        self.assertIn("nowine", got["wine"])
+        self.assertEqual(safety.check(p, s, p.wine), [m for _, m in safety.check_fields(p, s, p.wine)])
+
+    def test_settings_problems_and_native_workdir(self):
+        from o2gapp import profiles, safety
+        t = profiles.Profile(name="T", kind="test")
+        self.assertEqual({k for k, _ in safety.check_fields(t, profiles.Settings(gamescope="/bin/true"), "")},
+                         {"settings"})
+        n = profiles.Profile(name="N", kind="native", command="true", workdir=str(self.root / "nope"))
+        self.assertEqual([k for k, _ in safety.check_fields(n, profiles.Settings(), "")], ["workdir"])
+        n.workdir = str(self.root)
+        self.assertEqual(safety.check_fields(n, profiles.Settings(), ""), [])
+
+    def test_empty_exe_reported_once(self):
+        from o2gapp import launcher, profiles
+        p = profiles.Profile(name="W", kind="wine", exe="")
+        errs = launcher.plan(p, self.fake_build()).errors
+        self.assertEqual(sum("exe" in e or "game file" in e for e in errs), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

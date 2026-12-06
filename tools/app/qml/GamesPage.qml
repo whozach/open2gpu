@@ -3,14 +3,20 @@ import QtQuick
 // Profile list on the left, editor on the right.
 Item {
     id: page
+    objectName: "games"
     property int replay: 0
     property bool active: true
     property string selected: ""
     property var draftNew: null          // an unsaved new profile
+    readonly property bool dirty: editor.dirty || editor.isNew
     signal launched()
 
-    function select(id) { draftNew = null; selected = id; editor.loadId(id) }
-    function addNew(kind) { draftNew = app.newProfile(kind); selected = ""; editor.loadMap(draftNew) }
+    // Both ask first when the editor has unsaved changes.
+    function select(id) {
+        if (id === selected && !draftNew) return
+        editor.guardLeave(() => { draftNew = null; selected = id; editor.loadId(id) })
+    }
+    function addNew(kind) { editor.guardLeave(() => { draftNew = app.newProfile(kind); selected = ""; editor.loadMap(draftNew) }) }
 
     Connections {
         target: app
@@ -76,7 +82,15 @@ Item {
                             x: Theme.s24; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             width: parent.width - x - 36 - Theme.s24 - Theme.s12
                             spacing: Theme.s4
-                            Txt { text: row.modelData.name; width: parent.width; elide: Text.ElideRight; font.weight: Font.Medium }
+                            Row {
+                                width: parent.width; spacing: 6
+                                Txt { id: rowName; text: row.modelData.name; width: Math.min(implicitWidth, parent.width - 12); elide: Text.ElideRight; font.weight: Font.Medium }
+                                Rectangle {
+                                    visible: row.sel && editor.dirty
+                                    width: 6; height: 6; radius: 3; color: Theme.amber
+                                    anchors.verticalCenter: rowName.verticalCenter
+                                }
+                            }
                             Txt {
                                 width: parent.width; elide: Text.ElideRight
                                 font.pixelSize: Theme.fs12; color: Theme.muted
@@ -158,12 +172,13 @@ Item {
 
     ProfileEditor {
         id: editor
+        objectName: "editor"
         x: listPane.width + 1
         width: parent.width - x
         height: parent.height
         replay: page.replay
         onSaved: id => { page.draftNew = null; page.selected = id; editor.loadId(id) }
-        onDeleted: { page.draftNew = null; page.selected = ""; if (app.profiles.length) page.select(app.profiles[0].id); else editor.clear() }
+        onDeleted: { page.draftNew = null; page.selected = ""; editor.clear(); if (app.profiles.length) page.select(app.profiles[0].id) }
         onLaunched: page.launched()
     }
 

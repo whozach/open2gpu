@@ -12,6 +12,7 @@ tools/app/open2gpu                 # open the window (a second start brings it t
 tools/app/open2gpu --page live     # open on a page: games | live | runs | settings
 tools/app/open2gpu list            # profiles
 tools/app/open2gpu env <profile>   # the variables a launch would set
+tools/app/open2gpu dry-run <profile> [--json]  # the exact command, scripts and variables; starts nothing
 tools/app/open2gpu run <profile> [--wait]   # launch without the window; an open window shows it
 ```
 
