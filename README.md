@@ -7,7 +7,7 @@ Most games can only use one GPU. Today's "dual GPU" tools only put side jobs
 actual rendering run on **both** cards, without SLI/NVLink bridges and without
 the game supporting multi-GPU itself.
 
-> **Status: early research and prototyping.** Nothing here is usable yet.
+> **Status: early prototyping.** On a synthetic test scene, two GPUs reach 1.65x one GPU with even frame pacing ([docs/P1-RESULTS.md](docs/P1-RESULTS.md)). No game runs on both GPUs yet.
 
 ## How it works (plan)
 
