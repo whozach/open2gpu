@@ -57,7 +57,22 @@ Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 
 - The looser per-GPU rule may be built only as a setting that is off by default.
 - It may be turned on for a title only after step F (the fork's detection, with D3D12 barrier events) shows no cross-frame dependency for that title.
 - Its gain over the strict rule must be measured on GPUs before anyone recommends it.
-- Built (local fork): `O2G_FENCE=strict|own`, default `strict`. The model has both rules. The skeleton counts every queue wait under both and acts on neither. The app-visible fence value keeps app order under both rules, because `own` only changes what a queue wait waits for. Hook test: with three frames in flight, 97 of 97 "frame two back" waits are cross-GPU under `strict` and local under `own`.
+- Built (local fork): `O2G_FENCE=strict|own`, default `strict`. `own` only relaxes waits that `strict` calls cross-GPU, so it never waits longer than `strict`. The skeleton counts every queue wait under both rules and acts on neither. The app-visible fence value keeps app order under both rules, because `own` only changes what a queue wait waits for.
+- Comparison on the same traces (`tests/o2g/o2g_fence_test.c`, AFR 1:1). The app-order check: does a GPU go on before the app-visible value reached the target?
+
+  | Trace | Waits | Same | Looser under `own` | Ahead of app order: strict / own |
+  |---|---|---|---|---|
+  | 2 frames in flight, wait for f-2 | 998 | 998 | 0 | 0 / 0 |
+  | 3 frames in flight, wait for f-2 | 998 | 1 | 997 | 0 / 0 |
+  | 3 frames in flight, wait for f-1 | 999 | 999 | 0 | 0 / 0 |
+  | random completion order, wait for f-2 | 2998 | 2151 | 847 | 0 / 812 |
+  | random completion order, wait for f-3 | 2997 | 2162 | 835 | 0 / 797 |
+  | random order, some values go down | 2998 | 2326 | 672 | 0 / 656 |
+
+  Reading:
+  - `strict` never runs ahead.
+  - When the frames finish in app order, `own` turns cross-GPU waits into GPU-side waits and never runs ahead.
+  - When the GPUs finish out of order, most relaxed waits release before the app-visible value got there. A frame that reads the other GPU's older frame would then read stale data. Hence step F per title first, and measurement before any recommendation.
 
 ## 5. Risks
 
