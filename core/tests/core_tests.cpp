@@ -360,6 +360,61 @@ static void testDist() {
     }
 }
 
+// Resident memory (VmRSS, KiB) of this process.
+static long rssKib() {
+    FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    long kib = -1;
+    while (std::fgets(line, sizeof line, f))
+        if (std::sscanf(line, "VmRSS: %ld kB", &kib) == 1) break;
+    std::fclose(f);
+    return kib;
+}
+
+// Flat memory: a long run streamed through FrameLog (both CSVs, every detail
+// field set) must not grow resident memory with the frame count. Files go to
+// /dev/null so the page cache and tmpfs stay out of the measurement.
+static void testFrameLogMemory() {
+    std::mt19937_64 rng{7};
+    std::lognormal_distribution<double> ln(std::log(6.0), 0.25);
+    FrameLog log;
+    log.open("/dev/null", "/dev/null", 60);
+    const uint64_t warm = 200'000, total = 3'000'000;  // ~2.5 h at 330 fps
+    int64_t now = 1'000'000'000;
+    long rssWarm = 0;
+    for (uint64_t f = 0; f < total; ++f) {
+        const int64_t dt = int64_t(ln(rng) * 1e6) + (f % 997 == 0 ? 40'000'000 : 0);
+        now += dt;
+        FrameRecord r;
+        r.frame = f;
+        r.presentNs = now;
+        r.gpu = int(f % 5 < 2 ? 0 : 1);
+        r.gpuBeginNs = now - dt;
+        r.gpuEndNs = now - 100'000;
+        r.gpuMs = double(dt) / 1e6;
+        r.submitNs = now - 2 * dt;
+        r.doneNs = r.readyNs = now - 50'000;
+        r.waitRenderNs = r.waitCopyNs = r.sleepLateNs = 1'000;
+        r.costNs = dt;
+        r.share0 = 0.4;
+        r.hash = f;
+        log.add(r);
+        if (f + 1 == warm) rssWarm = rssKib();
+    }
+    const long rssEnd = rssKib();
+    log.close();
+    const FrameStats st = log.stats();
+    std::printf("framelog memory: %llu frames, RSS %ld KiB after %llu, %ld KiB at end (+%ld KiB)\n",
+                (unsigned long long)total, rssWarm, (unsigned long long)warm, rssEnd, rssEnd - rssWarm);
+    CHECK(rssWarm > 0 && rssEnd > 0);
+    // A FrameRecord is ~150 bytes: keeping 2.8 M more of them would add ~400 MiB.
+    // Allow 1 MiB for histogram pages first touched by rare long intervals.
+    CHECK(rssEnd - rssWarm < 1024);
+    CHECK(st.frames == total - 60 && log.added() == total);
+    CHECK(st.p50Ms > 5.0 && st.p50Ms < 7.0 && st.maxMs > 40.0);
+}
+
 int main() {
     testPci();
     testRouter();
@@ -367,6 +422,7 @@ int main() {
     testPacer();
     testSplit();
     testDist();
+    testFrameLogMemory();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;
