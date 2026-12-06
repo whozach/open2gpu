@@ -28,7 +28,7 @@ cp <fork>/out/win64/bin/{d3d11,dxgi}.dll $WINEPREFIX/drive_c/windows/system32/
 export WINEDLLOVERRIDES="d3d11,dxgi=n"   # native (ours) instead of Wine's wined3d
 ```
 
-- 64-bit programs only for now. The fork has no win32 build yet, so a 32-bit exe would silently get Wine's wined3d: check with `file` on the exe before the first run.
+- 32-bit programs (for example Heaven 4.0 and Valley 1.0, whose game exes are PE32) need the fork's win32 build (`meson setup build.win32 --cross-file build-win32.txt`, output `out/win32/bin`). Its DLLs go into the prefix's `drive_c/windows/syswow64`, and the 64-bit ones into `system32`. The control prefix gets Proton's `i386-windows` DXVK DLLs the same way. Check the exe with `file` before the first run: a DLL of the wrong width is skipped silently and Wine's wined3d is used instead.
 - **Control (upstream DXVK):** a second prefix with Proton's own DXVK DLLs (`<Proton>/files/lib/wine/dxvk/x86_64-windows/{d3d11,dxgi}.dll`, copied, not linked) and the same override. This compares against the DXVK the owner's games normally use.
 - **Fallback:** with `O2G_AFR` unset the fork behaves like upstream DXVK 3.2. There is no second device or tee, the link extensions and queue are not enabled, and nothing is logged unless an `O2G_*_CSV` variable is set. Removing the override (`WINEDLLOVERRIDES` unset) falls back to Wine's own wined3d.
 
@@ -89,4 +89,4 @@ Snapshots: a real title cannot be screenshotted from outside without capturing a
 ## 7. Not covered here
 
 - Programs that need the Steam client (Steamworks DRM, most Steam games): starting them outside Steam does not work, and starting them through Steam would mean launch options or Proton's own prefix (both ruled out above). This needs its own decision.
-- 32-bit titles (no win32 fork build yet), D3D9/D3D12 titles, Windows-native runs.
+- D3D9/D3D12 titles, Windows-native runs.

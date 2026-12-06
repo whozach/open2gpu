@@ -22,6 +22,17 @@ if [[ "$what" == win64 || "$what" == all ]]; then
   fi
 fi
 
+if [[ "$what" == win32 || "$what" == all ]]; then
+  cxx32="${MINGW_CXX32:-i686-w64-mingw32-g++}"
+  if command -v "$cxx32" >/dev/null; then
+    "$cxx32" -std=c++17 -O2 -Wall -static -o "$out/d3d11smoke32.exe" "$here/d3d11smoke.cpp" \
+      -ld3d11 -ldxgi -luuid
+    echo "built $out/d3d11smoke32.exe"
+  else
+    echo "skip win32: $cxx32 not found" >&2
+  fi
+fi
+
 if [[ "$what" == native || "$what" == all ]]; then
   prefix="${DXVK_NATIVE_PREFIX:-}"
   if [[ -n "$prefix" && -d "$prefix/include/dxvk" ]]; then

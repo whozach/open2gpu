@@ -23,12 +23,17 @@ here="$(cd "$(dirname "$0")" && pwd)"
 : "${WINE:?set WINE}" "${WINEPREFIX:?set WINEPREFIX}" "${DXVK_DLLS:?set DXVK_DLLS}"
 run="${RUN_DIR:-$here/bin/run-wine}"
 mkdir -p "$run"
-cp "$here/bin/d3d11smoke.exe" "$run/"
+# SMOKE_ARCH=win32: the 32-bit exe (bin/d3d11smoke32.exe) with 32-bit DLLs.
+if [[ "${SMOKE_ARCH:-win64}" == win32 ]]; then
+  cp "$here/bin/d3d11smoke32.exe" "$run/d3d11smoke.exe"; vkarch=i386-windows
+else
+  cp "$here/bin/d3d11smoke.exe" "$run/"; vkarch=x86_64-windows
+fi
 cp "$DXVK_DLLS/d3d11.dll" "$DXVK_DLLS/dxgi.dll" "$run/"
 # Wine's d3dcompiler_47 (used to compile the test's HLSL) needs vkd3d-shader.
 # Proton keeps those DLLs outside the prefix (its launcher copies them in);
 # plain `wine` does not, so put them next to the exe.
-vkd3d="$(dirname "$WINE")/../lib/vkd3d/x86_64-windows"
+vkd3d="$(dirname "$WINE")/../lib/vkd3d/$vkarch"
 if [[ -d "$vkd3d" ]]; then cp "$vkd3d"/libvkd3d*.dll "$run/"; fi
 
 export WINEPREFIX
