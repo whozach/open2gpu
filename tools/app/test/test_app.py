@@ -220,6 +220,51 @@ class TestPacer(Base):
             profiles.FORK_ENV = saved
 
 
+class TestSettingsChecks(Base):
+    def test_each_field(self):
+        from o2gapp import checks, profiles
+        sysd = self.root / "sys"
+        (sysd / "0000:07:00.0").mkdir(parents=True)
+        c = checks.check_settings(profiles.Settings(gamescope="/nope/gamescope"), sys_pci=str(sysd))
+        self.assertEqual(c["dxvk_dlls"]["state"], "warn")
+        self.assertEqual(c["wine"]["state"], "warn")
+        self.assertEqual(c["smoke_exe"]["state"], "info")
+        self.assertEqual(c["gamescope"]["state"], "warn")
+        self.assertEqual(c["gpu1_pci"]["state"], "info")
+        self.assertEqual(c["gpu_guard"]["state"], "warn")
+        s = self.fake_build()
+        (self.root / "dxvk" / "dxgi.dll").unlink()
+        s.wine = str(self.root / "wine/bin/wine")          # exists but is not executable
+        s.gpu1_pci = "0000:07:00.0"
+        c = checks.check_settings(s, sys_pci=str(sysd))
+        self.assertEqual(c["dxvk_dlls"], {"state": "error", "text": "Missing here: dxgi.dll"})
+        self.assertEqual(c["wine"]["state"], "error")
+        self.assertEqual(c["smoke_exe"]["state"], "ok")
+        self.assertEqual(c["gpu1_pci"]["state"], "ok")
+        s.gpu1_pci = "07:00.0"
+        self.assertEqual(checks.check_settings(s, sys_pci=str(sysd))["gpu1_pci"]["state"], "error")
+        s.gpu1_pci = "0000:08:00.0"
+        self.assertIn("No PCI device", checks.check_settings(s, sys_pci=str(sysd))["gpu1_pci"]["text"])
+
+    def test_guard_and_stop_file(self):
+        from o2gapp import checks, profiles
+        g = self.root / "testing/tools/guard.sh"
+        g.parent.mkdir(parents=True)
+        g.write_text("#!/bin/sh\n")
+        s = profiles.Settings(gpu_guard=str(g))
+        self.assertEqual(checks.check_settings(s)["gpu_guard"]["state"], "error")   # not executable
+        g.chmod(0o755)
+        self.assertEqual(checks.check_settings(s)["gpu_guard"]["state"], "ok")
+        self.assertEqual(checks.check_settings(profiles.Settings(gpu_guard="none"))["gpu_guard"]["state"], "warn")
+        st = checks.stop_file_state(s)
+        self.assertEqual((st["path"], st["set"]), (str(self.root / "testing/GPU_STOP"), False))
+        (self.root / "testing/GPU_STOP").write_text("x")
+        self.assertTrue(checks.stop_file_state(s)["set"])
+        self.assertEqual(checks.stop_file_state(profiles.Settings())["path"], "")
+        os.environ["O2G_GPU_GUARD"] = str(g)
+        self.assertIn("from $O2G_GPU_GUARD", checks.check_settings(profiles.Settings())["gpu_guard"]["text"])
+
+
 class TestSafety(Base):
     def test_steam_library_refused(self):
         from o2gapp import profiles, safety

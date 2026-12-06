@@ -9,6 +9,9 @@ Item {
     property var errs: []
     property bool savedOnce: false
     readonly property bool dirty: JSON.stringify(s) !== JSON.stringify(app.settings)
+    readonly property var checks: app.checkSettings(s)
+    readonly property var stopState: app.stopFileState(s)
+    function tint(st) { return st === "ok" ? Theme.green : st === "error" ? Theme.red : st === "warn" ? Theme.amber : Theme.muted }
     function set(k, v) { const o = Object.assign({}, s); o[k] = v; s = o; savedOnce = false }
     function localPath(u) { return decodeURIComponent(u.toString().replace(/^file:\/\//, "")) }
     Connections { target: app; function onSettingsChanged() { sp.s = Object.assign({}, app.settings) } }
@@ -60,17 +63,29 @@ Item {
                                 { k: "gpu1_pci", label: "Second GPU (optional)", hint: "PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card.", ph: "auto", dlg: null },
                                 { k: "gpu_guard", label: "GPU guard (optional)", hint: "A health check run before and after every launch (guard pre|post <run folder>). Refusal stops the launch; exit 3 or more means stop all GPU work. Empty: $O2G_GPU_GUARD.", ph: "none", dlg: null }
                             ]
-                            delegate: Row {
+                            delegate: Column {
                                 required property var modelData
+                                readonly property var chk: sp.checks[modelData.k] || ({ state: "info", text: "" })
                                 width: col.width
-                                spacing: Theme.s8
-                                Field {
-                                    width: parent.width - (modelData.dlg ? bb.width + Theme.s8 : 0)
-                                    label: modelData.label; hint: modelData.hint; placeholder: modelData.ph; mono: true
-                                    text: sp.s[modelData.k] || ""
-                                    onEdited: sp.set(modelData.k, text)
+                                spacing: Theme.s4
+                                Row {
+                                    width: parent.width
+                                    spacing: Theme.s8
+                                    Field {
+                                        width: parent.width - (modelData.dlg ? bb.width + Theme.s8 : 0)
+                                        label: modelData.label; hint: modelData.hint; placeholder: modelData.ph; mono: true
+                                        text: sp.s[modelData.k] || ""
+                                        onEdited: sp.set(modelData.k, text)
+                                    }
+                                    Btn { id: bb; visible: modelData.dlg !== null; text: "Browse"; y: 20; onClicked: modelData.dlg.open() }
                                 }
-                                Btn { id: bb; visible: modelData.dlg !== null; text: "Browse"; y: 20; onClicked: modelData.dlg.open() }
+                                Row {
+                                    visible: parent.chk.text !== ""
+                                    spacing: Theme.s8
+                                    Rectangle { width: 6; height: 6; radius: 3; anchors.verticalCenter: parent.verticalCenter; color: sp.tint(parent.parent.chk.state)
+                                        Behavior on color { ColorAnimation { duration: Theme.fast } } }
+                                    Txt { text: parent.parent.chk.text; font.pixelSize: Theme.fs12; color: parent.parent.chk.state === "ok" ? Theme.sub : sp.tint(parent.parent.chk.state) }
+                                }
                             }
                         }
                     }
@@ -96,6 +111,43 @@ Item {
 
             FadeIn {
                 order: 3; replay: sp.replay
+                width: body.width; height: safety.height
+                Card {
+                    id: safety
+                    width: parent.width
+                    height: sc.height + 2 * Theme.s16
+                    Column {
+                        id: sc
+                        x: Theme.s16; y: Theme.s16
+                        width: parent.width - 2 * Theme.s16
+                        spacing: Theme.s8
+                        SectionTitle { text: "GPU safety" }
+                        Repeater {
+                            model: [
+                                { k: "GPU guard", st: (sp.checks.gpu_guard || {}).state, v: (sp.checks.gpu_guard || {}).text },
+                                { k: "Stop file", st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
+                                  v: sp.stopState.text + (sp.stopState.path ? "  " + sp.stopState.path : "") },
+                                { k: "GPUs now", st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" ? "warn" : "error"),
+                                  v: app.gpuState.state === "ok" ? "Both GPUs answer." : (app.gpuState.text || app.gpuError) }
+                            ]
+                            delegate: Row {
+                                required property var modelData
+                                spacing: Theme.s12
+                                width: sc.width
+                                Row {
+                                    width: 120; spacing: Theme.s8
+                                    Rectangle { width: 6; height: 6; radius: 3; anchors.verticalCenter: parent.verticalCenter; color: sp.tint(modelData.st) }
+                                    Txt { text: modelData.k; color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                }
+                                Txt { width: sc.width - 132; text: modelData.v; font.pixelSize: Theme.fs12; wrapMode: Text.Wrap }
+                            }
+                        }
+                    }
+                }
+            }
+
+            FadeIn {
+                order: 4; replay: sp.replay
                 width: body.width; height: files.height
                 Card {
                     id: files
@@ -121,7 +173,7 @@ Item {
             }
 
             FadeIn {
-                order: 4; replay: sp.replay
+                order: 5; replay: sp.replay
                 width: body.width; height: rules.height
                 Card {
                     id: rules

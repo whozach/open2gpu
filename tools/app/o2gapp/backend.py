@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 
-from . import brand, launcher, live, paths, profiles
+from . import brand, checks, launcher, live, paths, profiles
 
 PAGES = ("games", "live", "runs", "settings")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -170,6 +170,14 @@ class Backend(QObject):
         return profiles.validate(profiles.profile_from_dict(d))
 
     # ---------- settings ----------
+    @Slot("QVariantMap", result="QVariantMap")
+    def checkSettings(self, d):
+        return checks.check_settings(profiles._coerce(profiles.Settings, d))
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def stopFileState(self, d):
+        return checks.stop_file_state(profiles._coerce(profiles.Settings, d))
+
     @Slot("QVariantMap", result="QVariantList")
     def saveSettings(self, d):
         s = profiles._coerce(profiles.Settings, d)
