@@ -54,11 +54,48 @@ Item {
                 }
             }
 
+            // GPU state: work stopped (GPU_STOP) or a GPU down
+            Rectangle {
+                id: gpuBanner
+                readonly property string st: app.gpuState.state || "ok"
+                readonly property bool shown: st === "stop" || st === "down"
+                width: body.width
+                height: shown ? bannerRow.height + 2 * Theme.s12 : 0
+                visible: height > 0
+                clip: true
+                radius: Theme.radius
+                color: Theme.raised
+                border.width: 1
+                border.color: st === "down" ? Theme.red : Theme.amber
+                opacity: shown ? 1 : 0
+                Behavior on height { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+                Behavior on opacity { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+                Row {
+                    id: bannerRow
+                    x: Theme.s16; y: Theme.s12
+                    width: parent.width - 2 * Theme.s16
+                    spacing: Theme.s12
+                    Chip {
+                        id: bannerChip
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: gpuBanner.st === "down" ? "GPU down" : "GPU work stopped"
+                        tint: gpuBanner.st === "down" ? Theme.red : Theme.amber
+                    }
+                    Txt {
+                        width: parent.width - bannerChip.width - Theme.s12
+                        anchors.verticalCenter: parent.verticalCenter
+                        wrapMode: Text.WordWrap
+                        text: app.gpuState.text || ""
+                        color: Theme.sub
+                    }
+                }
+            }
+
             // GPUs
             FadeIn {
                 order: 1; replay: lp.replay
-                width: body.width; height: gpuRow.height
-                Txt { visible: app.gpuError !== ""; text: app.gpuError; color: Theme.amber }
+                width: body.width; height: Math.max(gpuRow.height, gpuErr.visible ? gpuErr.height : 0)
+                Txt { id: gpuErr; visible: app.gpuState.state === "nodata"; text: app.gpuError; color: Theme.amber }
                 Row {
                     id: gpuRow
                     width: parent.width

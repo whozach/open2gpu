@@ -14,39 +14,93 @@ except ImportError:                             # app copied without the bench f
     Nvml, NvmlError = None, RuntimeError
 
 
-class GpuSampler:
-    """Background thread: one sample per GPU every `interval` s; calls on_sample(list of dicts)."""
+STALL_S = 5.0          # an NVML call busy longer than this: the GPU is treated as down
+EXPECTED_GPUS = 2
 
-    def __init__(self, on_sample, interval=1.0):
+
+def gpu_health(stop_set, busy_for, error, seen, failed, expected=EXPECTED_GPUS, busy_gpu=None):
+    """State of the GPUs for the Live page: (state, text). state: ok | stop | down | nodata.
+    Pure function so it can be tested without a GPU."""
+    if stop_set:
+        return ("stop", "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run "
+                        "starts until it is removed.")
+    if busy_for is not None and busy_for > STALL_S:
+        who = f"GPU{busy_gpu}" if busy_gpu is not None else "A GPU"
+        return ("down", f"{who} stopped answering ({int(busy_for)} s without a reply). It may be down; "
+                        "readings are on hold and no run should start.")
+    if failed:
+        names = ", ".join(f"GPU{i}" for i in sorted(failed))
+        return ("down", f"{names} does not answer. It may be down; no run should start.")
+    if error:
+        return ("nodata", error)
+    if 0 < seen < expected:
+        return ("down", f"Only {seen} of {expected} GPUs are visible. The other one may be down.")
+    return ("ok", "")
+
+
+class GpuSampler:
+    """Background thread: one sample per GPU every `interval` s; calls on_sample(list of dicts).
+
+    Every NVML call (opening it included) happens on this thread, so a GPU stuck in the driver can
+    never freeze the window; `busy_for()` tells how long the current call has been waiting. While the
+    stop file exists (stop_file() returns its path), no NVML call is made at all."""
+
+    def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None):
         self.on_sample = on_sample
         self.interval = interval
-        self.error = ""
+        self.stop_file = stop_file
+        self.factory = nvml_factory if nvml_factory is not None else Nvml
+        self.error = "" if self.factory is not None else "GPU data needs tools/bench next to the app."
         self.static = []
+        self.failed = set()
+        self.paused = False
+        self._busy_since = None
+        self.busy_gpu = None
         self._stop = threading.Event()
         self._t = None
         self.nv = None
-        if Nvml is None:
-            self.error = "GPU data needs tools/bench next to the app."
-            return
-        try:
-            self.nv = Nvml()
-        except NvmlError as e:
-            self.error = f"No NVIDIA GPU data ({e})."
-            return
-        for i in range(self.nv.count()):
-            m = self.nv.mem(i) or {}
-            gen, width = self.nv.link_max(i)
-            self.static.append({"index": i, "name": self.nv.name(i), "pci": self.nv.pci(i),
-                                "vram_total_mib": round(m.get("total_mib", 0)),
-                                "max_gen": gen or 0, "max_width": width or 0})
+
+    def stop_set(self):
+        f = self.stop_file()
+        return bool(f) and os.path.exists(f)
+
+    def busy_for(self, now=None):
+        b = self._busy_since
+        return None if b is None else (now or time.monotonic()) - b
+
+    def health(self, now=None):
+        return gpu_health(self.stop_set(), self.busy_for(now), self.error, len(self.static), self.failed,
+                          busy_gpu=self.busy_gpu)
 
     def start(self):
-        if self.nv and not self._t:
+        if self.factory is not None and not self._t:
             self._t = threading.Thread(target=self._loop, daemon=True, name="gpu-sampler")
             self._t.start()
 
     def stop(self):
         self._stop.set()
+
+    def _call(self, fn, *a):
+        self._busy_since = time.monotonic()
+        try:
+            return fn(*a)
+        finally:
+            self._busy_since = None
+
+    def _open(self):
+        try:
+            self.nv = self._call(self.factory)
+            static = []
+            for i in range(self._call(self.nv.count)):
+                m = self._call(self.nv.mem, i) or {}
+                gen, width = self._call(self.nv.link_max, i)
+                static.append({"index": i, "name": self._call(self.nv.name, i), "pci": self._call(self.nv.pci, i),
+                               "vram_total_mib": round(m.get("total_mib", 0)),
+                               "max_gen": gen or 0, "max_width": width or 0})
+            self.static, self.error = static, ""
+            self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
+        except Exception as e:
+            self.nv, self.error = None, f"No NVIDIA GPU data ({e})."
 
     def _loop(self):
         try:
@@ -55,13 +109,30 @@ class GpuSampler:
             pass
         while not self._stop.is_set():
             t0 = time.monotonic()
-            rows = []
+            if self.stop_set():
+                if not self.paused:
+                    self.paused = True
+                    self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1, paused=True) for st in self.static])
+                self._stop.wait(self.interval)
+                continue
+            self.paused = False
+            if self.nv is None:
+                self._open()
+                if self.nv is None:
+                    self._stop.wait(5.0)
+                    continue
+            rows, failed = [], set()
             for st in self.static:
                 try:
-                    s = self.nv.sample(st["index"])
-                except Exception:          # one bad read must not stop the sampler
-                    continue
-                rows.append({**st, **{k: (v if v is not None else -1) for k, v in s.items()}})
+                    self.busy_gpu = st["index"]
+                    s = self._call(self.nv.sample, st["index"])
+                    self.busy_gpu = None
+                    rows.append({**st, **{k: (v if v is not None else -1) for k, v in s.items()}})
+                except Exception:          # one bad read must not stop the sampler; the card says so
+                    self.busy_gpu = None
+                    failed.add(st["index"])
+                    rows.append(dict(st, util_pct=-1, mem_used_mib=-1, down=True))
+            self.failed = failed
             self.on_sample(rows)
             self._stop.wait(max(0.05, self.interval - (time.monotonic() - t0)))
 

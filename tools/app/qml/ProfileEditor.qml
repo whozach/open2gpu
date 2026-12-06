@@ -269,21 +269,21 @@ Item {
                             width: parent.width; spacing: Theme.s12
                             Toggle { checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
                             Txt { text: "Auto split"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "opt-in · not read by the current render build yet, runs the fixed ratio"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
                         }
                         Rectangle { width: parent.width; height: 1; color: Theme.line }
                         Row {
                             width: parent.width; spacing: Theme.s12
                             Toggle { checked: ed.has && ed.d.pacing; onToggled: on => ed.set("pacing", on); anchors.verticalCenter: parent.verticalCenter }
                             Txt { text: "Frame pacing"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "not read by the current render build yet"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: "saved, not sent: the render build has no pacing switch yet"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
                         }
                         Item {
                             width: parent.width; height: Theme.control
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
                                 Txt { text: "Frames in flight" }
-                                Txt { text: "DXVK frame latency, 1 to 4"; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                                Txt { text: "DXVK frame latency (dxgi.maxFrameLatency), 1 to 4"; color: Theme.muted; font.pixelSize: Theme.fs12 }
                             }
                             Stepper { anchors.right: parent.right; from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
                         }

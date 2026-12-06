@@ -111,9 +111,27 @@ class TestProfiles(Base):
         self.assertEqual(env["O2G_CROSS"], "staging")
         self.assertEqual(env["O2G_GPU1"], "0000:07:00.0")
         self.assertEqual(env["DXVK_CONFIG"], "dxgi.maxFrameLatency = 3")
-        self.assertEqual(env["O2G_PACING"], "0")
         self.assertEqual(env["O2G_FRAMES_CSV"], "/x.csv")
-        self.assertNotIn("O2G_SPLIT_AUTO", env)
+        env = profiles.render_env(profiles.Profile(split_auto=True, pacing=True), s, "/x.csv")
+        # only names the render build reads: pacing and auto split have no variable there yet
+        self.assertEqual(sorted(k for k in env if k.startswith("O2G_")), sorted(profiles.FORK_ENV))
+        self.assertEqual(env["O2G_SPLIT"], profiles.Profile().split)   # the fixed ratio still runs
+
+    def test_fork_reads_every_variable_we_set(self):
+        """With O2G_FORK_SRC=<DXVK fork checkout>, every O2G_ name the app sets is read by the fork."""
+        import re
+        from o2gapp import profiles
+        src = os.environ.get("O2G_FORK_SRC")
+        if not src:
+            self.skipTest("O2G_FORK_SRC not set")
+        read = set()
+        for f in Path(src, "src").rglob("*.cpp"):
+            read |= set(re.findall(r'getEnvVar\("(O2G_[A-Z0-9_]+)"\)', f.read_text(errors="replace")))
+        self.assertTrue(read, "no getEnvVar calls found: wrong folder?")
+        self.assertEqual(set(profiles.FORK_ENV) - read, set())
+        self.assertIn("O2G_CLOCK_OFFSET_NS", read)          # set by the launcher under Wine
+        for reserved in ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT"):
+            self.assertNotIn(reserved, read, f"{reserved} is read now: wire it in render_env")
 
 
 class TestSafety(Base):
@@ -415,6 +433,89 @@ class TestGuard(Base):
         self.assertTrue(any("idle between" in e for e in pl.errors))
         pl = launcher.plan(profiles.Profile(id="smoke", name="Smoke", kind="test"), s, now=time.time() + 20)
         self.assertFalse(any("idle between" in e for e in pl.errors))
+
+
+class TestGpuState(Base):
+    """GPU states for the Live page, with a fake NVML (no driver call)."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from fakegpu import FakeNvml
+        FakeNvml.mode, FakeNvml.opened = "ok", 0
+        FakeNvml._gate.clear()
+        self.Fake = FakeNvml
+        self.samples = []
+
+    def tearDown(self):
+        self.Fake.release()
+        super().tearDown()
+
+    def sampler(self, stop_file=""):
+        from o2gapp import live
+        s = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: stop_file,
+                            nvml_factory=self.Fake)
+        s.start()
+        self.addCleanup(s.stop)
+        return s
+
+    def wait(self, cond, t=3.0):
+        t0 = time.time()
+        while time.time() - t0 < t and not cond():
+            time.sleep(0.02)
+        return cond()
+
+    def test_health_rules(self):
+        from o2gapp.live import gpu_health
+        self.assertEqual(gpu_health(False, None, "", 2, set())[0], "ok")
+        self.assertEqual(gpu_health(True, 99, "x", 0, {1})[0], "stop")      # stop file wins
+        self.assertEqual(gpu_health(False, 9.0, "", 2, set())[0], "down")   # stalled call
+        self.assertEqual(gpu_health(False, 1.0, "", 2, set())[0], "ok")     # slow, not stalled
+        self.assertIn("GPU1", gpu_health(False, None, "", 2, {1})[1])
+        self.assertEqual(gpu_health(False, None, "", 1, set())[0], "down")  # one of two visible
+        self.assertEqual(gpu_health(False, None, "No NVIDIA GPU data", 0, set())[0], "nodata")
+
+    def test_ok_and_nvml_off_the_ui_thread(self):
+        from o2gapp import live
+        live.GpuSampler(self.samples.append, nvml_factory=self.Fake)
+        self.assertEqual(self.Fake.opened, 0)          # the constructor makes no NVML call
+        s = self.sampler()
+        self.assertTrue(self.wait(lambda: self.samples and len(self.samples[-1]) == 2))
+        self.assertEqual(s.health()[0], "ok")
+
+    def test_stop_file_pauses_all_nvml_calls(self):
+        stopf = self.root / "GPU_STOP"
+        stopf.write_text("x")
+        s = self.sampler(str(stopf))
+        time.sleep(0.3)
+        self.assertEqual(self.Fake.opened, 0)          # NVML never opened while the file exists
+        self.assertEqual(s.health()[0], "stop")
+        stopf.unlink()
+        self.assertTrue(self.wait(lambda: self.samples and len(self.samples[-1]) == 2))
+        self.assertEqual(s.health()[0], "ok")
+
+    def test_failing_gpu_is_down_and_kept_on_screen(self):
+        self.Fake.mode = "down"
+        s = self.sampler()
+        self.assertTrue(self.wait(lambda: s.failed == {1}))
+        self.assertEqual(s.health()[0], "down")
+        self.assertTrue(self.samples[-1][1].get("down"))
+
+    def test_stalled_call_is_down(self):
+        from o2gapp import live
+        self.Fake.mode = "stall"
+        s = self.sampler()
+        self.assertTrue(self.wait(lambda: s.busy_for() is not None))
+        st, text = s.health(now=time.monotonic() + live.STALL_S + 1)
+        self.assertEqual(st, "down")
+        self.assertIn("GPU1", text)
+        self.assertEqual(len(self.samples[0]), 2)        # cards were shown before the stall
+
+    def test_only_one_gpu_visible(self):
+        self.Fake.mode = "one"
+        s = self.sampler()
+        self.assertTrue(self.wait(lambda: len(s.static) == 1))
+        self.assertEqual(s.health()[0], "down")
 
 
 class TestFrames(Base):

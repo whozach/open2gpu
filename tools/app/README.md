@@ -89,9 +89,13 @@ frame log is read incrementally four times a second.
 cd tools/app
 python3 -m unittest test.test_app            # profiles, env mapping, safety rules, runner, frame stats
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=/tmp/x/c XDG_STATE_HOME=/tmp/x/s XDG_DATA_HOME=/tmp/x/d \
-  python3 test/snap.py /tmp/shots           # offscreen screenshots of every page
+  python3 test/snap.py /tmp/shots           # offscreen screenshots of every page (fake GPU data)
 test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private headless compositor
 ```
+
+`snap.py` never reads NVML unless `SNAP_REAL_GPUS=1`: `SNAP_FAKE_GPUS=ok|one|down|stall` picks the
+fake GPU state and `SNAP_GPU_STOP=1` shows the "GPU work stopped" banner. The Live page's GPU states
+are in `docs/app-design.md` section 6.
 
 `hidden-run.sh` starts a private headless sway (own runtime folder and session bus, no Xwayland,
 the real `WAYLAND_DISPLAY`/`DISPLAY` removed first), runs the real launcher there, switches pages

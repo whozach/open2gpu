@@ -21,9 +21,9 @@ A narrow rail on the left switches between four screens.
 | Screen | Shows | Actions |
 |---|---|---|
 | **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add, edit, delete, switch on/off, Launch, Test hidden |
-| **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. | Stop (only processes the app started) |
+| **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, frame count. The selected run's log. | Open the run folder |
-| **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU. Where files live. | Save |
+| **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Where files live. | Save |
 
 The profile editor also shows the exact environment variables a launch will set, so nothing is hidden.
 
@@ -40,9 +40,9 @@ One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (
 | `wine`, `prefix` | settings / app-made prefix | Wine binary and prefix for `wine` |
 | `enabled` | `true` | Open2GPU on or off |
 | `split` | `2:3` | Frames per GPU per round (GPU0:GPU1), fixed ratio |
-| `split_auto` | `false` | Opt-in: let the render build choose the ratio |
-| `pacing` | `true` | Even frame pacing |
-| `frames_in_flight` | `2` | 1 to 4 |
+| `split_auto` | `false` | Opt-in: let the render build choose the ratio. Saved, not sent yet (see 4) |
+| `pacing` | `true` | Even frame pacing. Saved, not sent yet (see 4) |
+| `frames_in_flight` | `2` | 1 to 4: DXVK's frame latency |
 | `cross` | `link` | How GPU1's frames reach GPU0: `link` or `staging` |
 | `hidden` | `false` | Run inside a headless gamescope (nothing shows on any screen) |
 
@@ -66,12 +66,21 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 | `cross` | | `O2G_CROSS=link` (or `staging`) |
 | frame log | | `O2G_FRAMES_CSV=<run>/frames.csv` (+ `O2G_CLOCK_OFFSET_NS` under Wine, as `tools/d3d11smoke/run-wine.sh` does) |
 | second GPU | | `O2G_GPU1=<pci>` if set in Settings |
-| `frames_in_flight` | | `DXVK_CONFIG="dxgi.maxFrameLatency = N"` (upstream DXVK option) and `O2G_FRAMES_IN_FLIGHT=N` |
-| `pacing`, `split_auto` | | `O2G_PACING=0/1`, `O2G_SPLIT_AUTO=1` |
+| `frames_in_flight` | | `DXVK_CONFIG="dxgi.maxFrameLatency = N"` (upstream DXVK option) |
+| `pacing`, `split_auto` | | nothing yet (below) |
 
-   `O2G_PACING`, `O2G_SPLIT_AUTO` and `O2G_FRAMES_IN_FLIGHT` are reserved names: the current render
-   build does not read them yet, and the editor says so next to each control. Until it does, auto split
-   runs with the fixed ratio.
+   The app sets only variables the render build reads. Checked in the DXVK fork's source
+   (`env::getEnvVar` calls, branch `o2g/afr`): `O2G_AFR`, `O2G_SPLIT` (`a:b`, 1..64 each, no `auto`),
+   `O2G_CROSS`, `O2G_GPU1`, `O2G_FRAMES_CSV`, `O2G_FRAMES_CLOCK`, `O2G_CLOCK_OFFSET_NS`, `O2G_WARMUP`,
+   `O2G_DETECT`, `O2G_VERIFY_CSV`, `O2G_SNAPSHOT(_DIR)`, `O2G_PROBE_LINK`. Frame pacing and auto split
+   have no variable there: they exist only as flags of the `afrtest` test program (`--pacer ...`,
+   `--split auto`). Frames in flight needs none of its own; DXVK's `dxgi.maxFrameLatency` is it.
+   So `pacing` and `split_auto` are saved in the profile and not sent; the editor says "saved, not
+   sent"; auto split runs the fixed ratio. When the fork reads a variable for either, it is added to
+   `profiles.FORK_ENV` and `render_env`. `test_fork_reads_every_variable_we_set` (run with
+   `O2G_FORK_SRC=<fork checkout>`) fails if the app sets a name the fork does not read, or if the fork
+   starts reading one of the old reserved names (`O2G_PACING`, `O2G_SPLIT_AUTO`,
+   `O2G_FRAMES_IN_FLIGHT`) so it gets wired.
 4. Start, by kind:
    - `wine`: our `d3d11.dll` and `dxgi.dll` are copied into the prefix's `system32` (only prefixes the app
      made, or that the user picked and that pass the checks), `WINEDLLOVERRIDES=d3d11,dxgi=n` (off: `=b`),
@@ -102,7 +111,19 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 ## 6. Live data
 
 - GPUs: `tools/bench/o2gbench/nvml.py` (the bench runner's NVML sampler), one sample per GPU every
-  500 ms during a run and every 1 s otherwise, on a background thread at low priority.
+  500 ms during a run and every 1 s otherwise, on a background thread at low priority. Every NVML call,
+  opening NVML included, runs on that thread, so a GPU stuck in the driver cannot freeze the window.
+- GPU state, shown as a banner on the Live page and checked before every launch:
+
+| State | When | Live page | Launch |
+|---|---|---|---|
+| ok | both GPUs answer | GPU cards | allowed (other checks still apply) |
+| GPU work stopped | the stop file `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the GPU guard's folder) | amber banner; GPU readings paused, no NVML call at all | refused |
+| GPU down | a GPU's reading fails ("No answer" on its card), one NVML call has waited more than 5 s (the GPU is named), or only 1 of 2 GPUs is visible | red banner | refused |
+| no data | NVML missing or cannot open | amber line | allowed |
+
+  `run.sh` also checks the stop file itself when it starts, and the GPU guard wraps every run
+  (section 4 of the app README).
 - Frames: the run's `frames.csv` (`frame,present_ns,gpu,...`, the format of `core/metrics/frame_log.h`) is read from
   where it was last read every 250 ms; FPS and frame times use the last 1 s and 5 s.
 - A run with Open2GPU off writes no frame CSV, so the Live screen shows GPU data only and says so.

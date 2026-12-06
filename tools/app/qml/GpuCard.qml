@@ -23,7 +23,13 @@ Card {
                 Txt { text: "GPU" + c.v("index"); font.weight: Font.DemiBold }
                 Txt { text: c.gpu.name || ""; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
             }
-            Txt { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: c.gpu.pci || ""; color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono }
+            Row {
+                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.s8
+                Chip { visible: !!c.gpu.down || !!c.gpu.paused; text: c.gpu.down ? "No answer" : "Paused"
+                       tint: c.gpu.down ? Theme.red : Theme.amber; anchors.verticalCenter: parent.verticalCenter }
+                Txt { text: c.gpu.pci || ""; color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono; anchors.verticalCenter: parent.verticalCenter }
+            }
         }
         Row {
             spacing: Theme.s8

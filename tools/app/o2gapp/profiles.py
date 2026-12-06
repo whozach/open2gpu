@@ -209,6 +209,14 @@ def save_settings(s):
 
 # ---------- environment ----------
 
+# Variables the render build (the DXVK fork) reads, checked against its source (env::getEnvVar calls).
+# The app sets only these, plus DXVK's own DXVK_CONFIG. Frame pacing and auto split have no variable
+# in the render build yet (they exist only as afrtest flags), so they are saved in the profile and
+# not sent; test/test_app.py checks this list against the fork source when O2G_FORK_SRC is set.
+FORK_ENV = ("O2G_AFR", "O2G_SPLIT", "O2G_CROSS", "O2G_GPU1", "O2G_FRAMES_CSV")
+NOT_IN_BUILD = {"pacing": "Frame pacing", "split_auto": "Auto split"}
+
+
 def render_env(p, s, frames_csv=None, under_wine=True):
     """The variables our DXVK build reads for this profile (ordered). Off = nothing."""
     if not p.enabled:
@@ -216,11 +224,8 @@ def render_env(p, s, frames_csv=None, under_wine=True):
     env = {"O2G_AFR": "afr", "O2G_SPLIT": p.split, "O2G_CROSS": p.cross}
     if s.gpu1_pci.strip():
         env["O2G_GPU1"] = s.gpu1_pci.strip()
+    # frames in flight = DXVK's own frame latency option (upstream DXVK reads it)
     env["DXVK_CONFIG"] = f"dxgi.maxFrameLatency = {p.frames_in_flight}"
-    env["O2G_FRAMES_IN_FLIGHT"] = str(p.frames_in_flight)
-    env["O2G_PACING"] = "1" if p.pacing else "0"
-    if p.split_auto:
-        env["O2G_SPLIT_AUTO"] = "1"
     if frames_csv:
         env["O2G_FRAMES_CSV"] = str(frames_csv)
     return env

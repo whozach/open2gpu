@@ -5,6 +5,8 @@ launch:<profile> and stop (the backend calls behind the Launch and Stop buttons)
     QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=... python3 test/snap.py <out-dir> [WxH]
 
 Use a throwaway XDG_CONFIG_HOME / XDG_STATE_HOME / XDG_DATA_HOME so real profiles stay untouched.
+GPU data is fake unless SNAP_REAL_GPUS=1 (reading NVML is GPU work): SNAP_FAKE_GPUS=ok|one|down|stall
+(default ok); SNAP_GPU_STOP=1 makes a throwaway GPU_STOP file so the "work stopped" state shows.
 """
 import os
 import sys
@@ -21,7 +23,20 @@ from PySide6.QtCore import QTimer, QUrl                      # noqa: E402
 from PySide6.QtGui import QGuiApplication, QFontDatabase     # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine              # noqa: E402
 
-from o2gapp import paths                                     # noqa: E402
+from o2gapp import live, paths                               # noqa: E402
+
+if os.environ.get("SNAP_REAL_GPUS") != "1":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fakegpu import FakeNvml                              # noqa: E402
+    FakeNvml.mode = os.environ.get("SNAP_FAKE_GPUS", "ok")
+    live.Nvml = FakeNvml
+    if FakeNvml.mode == "stall":
+        live.STALL_S = 1.0
+if os.environ.get("SNAP_GPU_STOP") == "1":
+    import tempfile
+    _stop = Path(tempfile.mkdtemp()) / "GPU_STOP"
+    _stop.write_text("test\n")
+    os.environ["O2G_GPU_STOP_FILE"] = str(_stop)
 from o2gapp.backend import Backend                           # noqa: E402
 
 out = Path(sys.argv[1])
@@ -92,3 +107,7 @@ def tick():
 QTimer.singleShot(1200, tick)
 app.exec()
 backend.shutdown()
+if os.environ.get("SNAP_GPU_STOP") == "1":
+    _stop.unlink()
+    _stop.parent.rmdir()
+os._exit(0)          # a fake stalled sampler thread may still be waiting

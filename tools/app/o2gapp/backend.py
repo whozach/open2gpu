@@ -24,6 +24,7 @@ class Backend(QObject):
     settingsChanged = Signal()
     runsChanged = Signal()
     gpusChanged = Signal()
+    gpuStateChanged = Signal()
     liveChanged = Signal()
     pageRequested = Signal(str)
     selectRequested = Signal(str)
@@ -45,8 +46,8 @@ class Backend(QObject):
         self.runner = launcher.Runner(on_change=self._runChanged.emit)
         self._runChanged.connect(self._on_run_changed)
         self._gpuSample.connect(self._on_gpu_sample)
-        self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0)
-        self._gpus = [dict(s, util_pct=-1, mem_used_mib=-1) for s in self.sampler.static]
+        self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file)
+        self._gpu_state = {"state": "ok", "text": ""}
         self._load_runs(adopt=True)
         self._load_profiles()
         self._frame_timer = QTimer(self, interval=250, timeout=self._poll_frames)
@@ -54,6 +55,7 @@ class Backend(QObject):
         self._slow_timer = QTimer(self, interval=1000, timeout=self._slow_tick)
         self._slow_timer.start()
         self.sampler.start()
+        self._update_gpu_state()
         self._update_live()
 
     # ---------- properties ----------
@@ -64,6 +66,7 @@ class Backend(QObject):
     def _get_live(self): return self._live
     def _get_reduced(self): return self._reduced
     def _get_gpu_error(self): return self.sampler.error
+    def _get_gpu_state(self): return self._gpu_state
 
     profiles = Property("QVariantList", _get_profiles, notify=profilesChanged)
     settings = Property("QVariantMap", _get_settings, notify=settingsChanged)
@@ -71,7 +74,8 @@ class Backend(QObject):
     gpus = Property("QVariantList", _get_gpus, notify=gpusChanged)
     live = Property("QVariantMap", _get_live, notify=liveChanged)
     reducedMotion = Property(bool, _get_reduced, constant=True)
-    gpuError = Property(str, _get_gpu_error, constant=True)
+    gpuError = Property(str, _get_gpu_error, notify=gpuStateChanged)
+    gpuState = Property("QVariantMap", _get_gpu_state, notify=gpuStateChanged)
     appName = Property(str, lambda self: brand.NAME, constant=True)
     version = Property(str, lambda self: brand.VERSION, constant=True)
     folders = Property("QVariantMap", lambda self: {
@@ -228,6 +232,9 @@ class Backend(QObject):
             return {"ok": False, "errors": ["Save the profile first."]}
         if any(r.get("profile_id") == pid for r in self.runner.active()):
             return {"ok": False, "errors": ["This game is already running."]}
+        self._update_gpu_state()
+        if self._gpu_state["state"] in ("stop", "down"):
+            return {"ok": False, "errors": [self._gpu_state["text"]]}
         pl = launcher.plan(p, self._settings)
         if pl.errors:
             return {"ok": False, "errors": pl.errors}
@@ -295,7 +302,20 @@ class Backend(QObject):
             if n or force:
                 self._update_live()
 
+    def stop_file(self):
+        return launcher.stop_file_for(launcher.guard_for(self._settings))
+
+    def _update_gpu_state(self):
+        st, text = self.sampler.health()
+        new = {"state": st, "text": text}
+        if new != self._gpu_state:
+            if st in ("stop", "down") and self._gpu_state.get("state") != st:
+                self.toast.emit(text, "error")
+            self._gpu_state = new
+            self.gpuStateChanged.emit()
+
     def _slow_tick(self):
+        self._update_gpu_state()
         if self._cur and self._cur.get("state") == "running" and self._cur["id"] not in \
                 {r["id"] for r in self.runner.active()} and not launcher.alive(self._cur):
             launcher.settle_dead(self._cur)
