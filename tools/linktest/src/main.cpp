@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 #include "common.h"
 
+#include <dirent.h>
+
 #include <cstring>
 
 namespace lt {
@@ -202,7 +204,32 @@ void emit(const Args& a, const J& j) {
     }
 }
 
+// sysfs scan of NVIDIA display-class devices; keyed by PCI address (kept
+// out of the JSON output by the caller, which maps it to GPU0/GPU1).
+J preVulkanLinks() {
+    J j = J::obj();
+    const std::string dirp = "/sys/bus/pci/devices";
+    DIR* d = opendir(dirp.c_str());
+    if (!d) return j;
+    while (dirent* e = readdir(d)) {
+        std::string a(e->d_name);
+        if (a.empty() || a[0] == '.') continue;
+        std::string base = dirp + "/" + a + "/";
+        FILE* v = fopen((base + "vendor").c_str(), "r");
+        FILE* c = fopen((base + "class").c_str(), "r");
+        unsigned vendor = 0, cls = 0;
+        if (v) { if (fscanf(v, "%x", &vendor) != 1) vendor = 0; fclose(v); }
+        if (c) { if (fscanf(c, "%x", &cls) != 1) cls = 0; fclose(c); }
+        if (vendor != 0x10de || (cls >> 16) != 0x03) continue;
+        o2g::LinkState l;
+        if (o2g::readLink(a, l)) j.set(a, "Gen" + std::to_string(l.curGen) + " x" + std::to_string(l.curWidth));
+    }
+    closedir(d);
+    return j;
+}
+
 int cmdInfo(const Args& a) {
+    J pre = preVulkanLinks();
     o2g::Context ctx;
     std::string err;
     J j = J::obj().set("test", "info");
@@ -214,7 +241,11 @@ int cmdInfo(const Args& a) {
     o2g::Nvml nv;
     nv.load();
     J gs = J::arr();
-    for (auto& g : ctx.gpus) gs.push(gpuJ(g, &nv));
+    for (auto& g : ctx.gpus) {
+        J gj = gpuJ(g, &nv);
+        for (auto& kv : pre.o) if (kv.first == g.pci.str()) gj.set("pcie_before_vulkan_open", kv.second);
+        gs.push(gj);
+    }
     j.set("gpus", gs);
     j.set("same_device_uuid", memcmp(ctx.gpus[0].deviceUUID, ctx.gpus[1].deviceUUID, 16) == 0);
     j.set("same_driver_uuid", memcmp(ctx.gpus[0].driverUUID, ctx.gpus[1].driverUUID, 16) == 0);

@@ -85,6 +85,9 @@ struct Args {
 };
 
 J gpuJ(o2g::Gpu& g, o2g::Nvml* nvml);  // per-GPU facts (no PCI address, no UUID)
+// PCIe link of every NVIDIA display device, read from sysfs before any
+// VkDevice is opened (opening one wakes the link). Keyed by PCI address.
+J preVulkanLinks();
 std::string memFlagsStr(VkMemoryPropertyFlags f);
 // Fails (returns false + message) if free VRAM on any GPU is below needMiB.
 bool checkVram(o2g::Context& ctx, uint64_t needMiB0, uint64_t needMiB1, std::string& msg);

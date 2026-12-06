@@ -2,6 +2,7 @@
 // load. SPDX-License-Identifier: MIT
 #include "common.h"
 
+#include <dirent.h>
 #include <sys/resource.h>
 
 #include <atomic>
@@ -186,6 +187,8 @@ int cmdBw(const Args& a) {
                         .set("seconds", seconds).set("rate_target", rate).set("slots", slots).set("load", load)
                         .set("verify_every", verifyEvery));
 
+    // GPU link state before any Vulkan device is opened (opening wakes the link)
+    J pre = preVulkanLinks();
     Context ctx;
     std::string err;
     if (!createContext(ctx, a.get("gpu0"), a.get("gpu1"), err)) { j.set("ok", false).set("error", err); emit(a, j); return 2; }
@@ -198,13 +201,15 @@ int cmdBw(const Args& a) {
     std::string msg;
     if (!checkVram(ctx, needMiB, needMiB, msg)) { j.set("ok", false).set("error", msg); emit(a, j); return 3; }
     j.set("frame_bytes", (long long)frameBytes);
-    o2g::LinkState before;
-    readLink(S.pci.str(), before);
-    j.set("gpu1_link_before", "Gen" + std::to_string(before.curGen) + " x" + std::to_string(before.curWidth));
+    for (auto& kv : pre.o)
+        if (kv.first == S.pci.str()) j.set("gpu1_link_before_vulkan", kv.second);
+        else if (kv.first == D.pci.str()) j.set("gpu0_link_before_vulkan", kv.second);
+    o2g::LinkState opened;
+    readLink(S.pci.str(), opened);
+    j.set("gpu1_link_after_device_open", "Gen" + std::to_string(opened.curGen) + " x" + std::to_string(opened.curWidth));
 
     GpuMonitor mon;
     mon.start({D.pci.str(), S.pci.str()}, 100, true);
-    const int64_t tMonStart = monoNs();
 
     // ---- shared / staging host memory
     HostRegion hr;
@@ -365,6 +370,9 @@ int cmdBw(const Args& a) {
     // per-frame records
     const size_t maxFrames = size_t(seconds * (rate > 0 ? rate * 1.2 : 3000) + slots + 64);
     std::vector<int64_t> tSub(maxFrames), tWake(maxFrames), g1b(maxFrames), g1e(maxFrames), g0b(maxFrames), g0e(maxFrames);
+    std::vector<int8_t> genAtSub(maxFrames), genAfter(maxFrames);
+    const bool perFrameLink = a.flag("copy-csv");
+    const std::string sPci = S.pci.str();
     uint64_t verified = 0, badFrames = 0, badPixels = 0;
     J badList = J::arr();
     auto retire = [&](uint64_t m) {
@@ -416,12 +424,15 @@ int cmdBw(const Args& a) {
         std::atomic<bool> producerDone{false};
         std::thread handoff([&] {
             for (uint64_t m = 0;; m++) {
-                while (submitted.load() <= m) {
+                // host wait-before-signal is legal for timelines: no spinning
+                int64_t lim = monoNs() + 3000000000ll;
+                for (;;) {
                     if (producerDone.load() && submitted.load() <= m) return;
-                    std::this_thread::yield();
+                    if (waitTimeline(S, T1x, m + 1, 20000000ull) == VK_SUCCESS) break;
+                    if (monoNs() > lim) { runErr = "GPU1 copy timeout"; return; }
                 }
-                if (waitTimeline(S, T1x, m + 1, 3000000000ull) != VK_SUCCESS) { runErr = "GPU1 copy timeout"; return; }
                 tWake[m] = monoNs();
+                if (perFrameLink) { o2g::LinkState l; o2g::readLink(sPci, l); genAfter[m] = int8_t(l.curGen); }
                 submitGpu0(m);
             }
         });
@@ -434,6 +445,7 @@ int cmdBw(const Args& a) {
                     if (waitTimeline(D, T0, m + 1, 3000000000ull) != VK_SUCCESS) { runErr = "GPU0 copy timeout"; break; }
                     retire(m);
                 }
+                if (perFrameLink) { o2g::LinkState l; o2g::readLink(sPci, l); genAtSub[n] = int8_t(l.curGen); }
                 tSub[n] = monoNs();
                 submitGpu1(n);
                 n++;
@@ -514,8 +526,7 @@ int cmdBw(const Args& a) {
     }
     auto ss = mon.samples();
     j.set("monitor", J::obj().set("nvml", mon.nvmlOk())
-                         .set("gpu0", linkSummary(ss, 0, tStart, tEnd)).set("gpu1", linkSummary(ss, 1, tStart, tEnd))
-                         .set("gpu1_before_run", linkSummary(ss, 1, tMonStart, tStart)));
+                         .set("gpu0", linkSummary(ss, 0, tStart, tEnd)).set("gpu1", linkSummary(ss, 1, tStart, tEnd)));
     std::string csv = a.get("csv");
     if (!csv.empty()) mon.writeCsv(csv);
     std::string fcsv = a.get("frames-csv");
@@ -525,6 +536,23 @@ int cmdBw(const Args& a) {
             for (uint64_t m = 0; m < n; m++) fprintf(f, "%llu,%lld,1\n", (unsigned long long)m, (long long)g0e[m]);
             fclose(f);
         }
+    }
+    if (perFrameLink) {
+        if (FILE* f = fopen(a.get("copy-csv").c_str(), "w")) {
+            fprintf(f, "frame,submit_ns,gpu1_copy_ms,gpu0_copy_ms,handoff_ms,gpu1_gen_at_submit,gpu1_gen_after_copy\n");
+            for (uint64_t m = 0; m < n; m++)
+                fprintf(f, "%llu,%lld,%.4f,%.4f,%.4f,%d,%d\n", (unsigned long long)m, (long long)tSub[m], (g1e[m] - g1b[m]) / 1e6,
+                        (g0e[m] - g0b[m]) / 1e6, (g0b[m] - g1e[m]) / 1e6, genAtSub[m], genAfter[m]);
+            fclose(f);
+        }
+        // copy time grouped by the link generation seen at submit
+        J byGen = J::obj();
+        for (int gsel = 1; gsel <= 5; gsel++) {
+            std::vector<double> v;
+            for (uint64_t m = 0; m < n; m++) if (genAtSub[m] == gsel) v.push_back((g1e[m] - g1b[m]) / 1e6);
+            if (!v.empty()) byGen.set("gen" + std::to_string(gsel), statsJ(stats(v)));
+        }
+        j.set("gpu1_copy_ms_by_link_gen_at_submit", byGen);
     }
     if (!runErr.empty()) j.set("run_error", runErr);
     j.set("ok", runErr.empty());

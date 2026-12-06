@@ -31,7 +31,12 @@ int cmdSync(const Args& a) {
     if (!S.calibrated || !D.calibrated) { j.set("ok", false).set("error", "calibrated timestamps unavailable"); emit(a, j); return 2; }
 
     // small real copy on each side so the queues do actual work
-    Buffer s0 = createBuffer(S, 1 << 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    // --work=N: GPU1 does N serialized 32 MiB VRAM copies (several ms), so a
+    // missing wait on GPU0 would show as GPU0 starting before GPU1 ends.
+    const int work = int(std::max(1.0, std::min(200.0, a.num("work", 1))));
+    const VkDeviceSize half = work > 1 ? (32ull << 20) : (512ull << 10);
+    j.set("gpu1_work_copies", work).set("gpu1_copy_bytes_each", (long long)half);
+    Buffer s0 = createBuffer(S, 2 * half, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     Buffer d0 = createBuffer(D, 1 << 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2};
     VkQueryPool qS, qD;
@@ -47,17 +52,22 @@ int cmdSync(const Args& a) {
     O2G_VK(vkAllocateCommandBuffers(S.dev, &cai, &cS));
     cai.commandPool = pD;
     O2G_VK(vkAllocateCommandBuffers(D.dev, &cai, &cD));
-    auto rec = [](VkCommandBuffer cb, VkQueryPool qp, Buffer& b) {
+    auto rec = [](VkCommandBuffer cb, VkQueryPool qp, Buffer& b, VkDeviceSize h, int reps) {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         vkBeginCommandBuffer(cb, &bi);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, 0);
-        VkBufferCopy c{0, 512 << 10, 512 << 10};
-        vkCmdCopyBuffer(cb, b.buf, b.buf, 1, &c);
+        for (int r = 0; r < reps; r++) {
+            VkBufferCopy c{(r & 1) ? h : 0, (r & 1) ? 0 : h, h};
+            vkCmdCopyBuffer(cb, b.buf, b.buf, 1, &c);
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
+                               VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        }
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
         vkEndCommandBuffer(cb);
     };
-    rec(cS, qS, s0);
-    rec(cD, qD, d0);
+    rec(cS, qS, s0, half, work);
+    rec(cD, qD, d0, 512 << 10, 1);
 
     VkSemaphore tlS = createTimeline(S), tlD = createTimeline(D);
     VkFence fS, fD;
@@ -83,7 +93,8 @@ int cmdSync(const Args& a) {
         j.set("caps", J::obj().set("gpu1", caps(S, tl)).set("gpu0", caps(D, tl)));
     }
 
-    std::vector<double> handoff, wake, rt;
+    std::vector<double> handoff, wake, rt, g1dur;
+    int early = 0;
     std::string fail;
     VkSemaphore exS = VK_NULL_HANDLE, imD = VK_NULL_HANDLE;
     if (method == "opaque-timeline") {
@@ -175,6 +186,14 @@ int cmdSync(const Args& a) {
             VkResult wr = vkWaitForFences(D.dev, 1, &fD, VK_TRUE, 2000000000ull);
             vkWaitForFences(S.dev, 1, &fS, VK_TRUE, 2000000000ull);
             if (wr != VK_SUCCESS) { fail = "GPU0 wait on imported timeline timed out"; break; }
+        } else if (method == "none") {
+            // negative control: no dependency at all
+            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cS};
+            O2G_VK(vkQueueSubmit(S.xferQ, 1, &si, fS));
+            tW = monoNs();
+            VkSubmitInfo sd{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cD};
+            O2G_VK(vkQueueSubmit(D.xferQ, 1, &sd, fD));
+            vkWaitForFences(S.dev, 1, &fS, VK_TRUE, 2000000000ull);
         } else { fail = "unknown method"; break; }
 
         if (vkWaitForFences(D.dev, 1, &fD, VK_TRUE, 2000000000ull) != VK_SUCCESS) { fail = "GPU0 fence timeout"; break; }
@@ -182,9 +201,11 @@ int cmdSync(const Args& a) {
         uint64_t q[2], p[2];
         vkGetQueryPoolResults(S.dev, qS, 0, 2, sizeof q, q, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
         vkGetQueryPoolResults(D.dev, qD, 0, 2, sizeof p, p, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-        int64_t s1e = S.toMonoNs(q[1]), d0b = D.toMonoNs(p[0]);
+        int64_t s1b = S.toMonoNs(q[0]), s1e = S.toMonoNs(q[1]), d0b = D.toMonoNs(p[0]);
         if (i >= 10) {  // skip warm-up
             handoff.push_back((d0b - s1e) / 1e6);
+            g1dur.push_back((s1e - s1b) / 1e6);
+            if (d0b < s1e - 20000) early++;  // >20 us before GPU1 end (beyond clock error)
             if (method.rfind("cpu", 0) == 0) wake.push_back((tW - s1e) / 1e6);
             rt.push_back((tEnd - tSub) / 1e6);
         }
@@ -194,6 +215,9 @@ int cmdSync(const Args& a) {
     res.set("gpu1_done_to_gpu0_start_ms", statsJ(stats(handoff), 4));
     if (!wake.empty()) res.set("gpu1_done_to_cpu_wake_ms", statsJ(stats(wake), 4));
     res.set("round_trip_ms", statsJ(stats(rt), 4));
+    res.set("gpu1_work_ms", statsJ(stats(g1dur), 4));
+    res.set("gpu0_started_before_gpu1_done", early);
+    res.set("gpu0_really_waited", early == 0);
     res.set("calibration_max_deviation_us", J::obj().set("gpu1", r3(S.calMaxDevNs / 1e3, 2)).set("gpu0", r3(D.calMaxDevNs / 1e3, 2)));
     j.set("result", res);
     j.set("pass", fail.empty());
@@ -274,6 +298,12 @@ int cmdBda(const Args& a) {
     J list = J::arr();
     int same = 0, replayOk = 0;
     std::vector<BdaBuf> on1(N), on0(N);
+    // Optional: GPU0 already holds normal (non-replay) device-address buffers,
+    // like a real app would, before the replayed ones are created.
+    const int pre = int(a.num("prealloc", 0));
+    std::vector<BdaBuf> preBufs;
+    for (int i = 0; i < pre; i++) preBufs.push_back(makeBda(D, 4 << 20, 0, 0, false));
+    j.set("gpu0_prealloc_buffers", pre);
     // capture on GPU1, replay the same opaque addresses on GPU0, in the same order
     for (int i = 0; i < N; i++) {
         on1[i] = makeBda(S, sizes[i], 0, 0, false);
@@ -335,6 +365,7 @@ int cmdBda(const Args& a) {
     sj.set("pass", shaderPass);
     j.set("shader_read_same_address", sj);
     for (int i = 0; i < N; i++) { freeBda(S, on1[i]); freeBda(D, on0[i]); }
+    for (auto& b : preBufs) freeBda(D, b);
 
     // control: capture + free + replay on the same device (GPU0)
     BdaBuf c1 = makeBda(D, 1 << 20, 0, 0, false);

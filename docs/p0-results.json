@@ -1,0 +1,6412 @@
+{
+ "p0": "open2gpu link test",
+ "runs": {
+  "bda-gpu0-prealloc16": {
+   "test": "bda",
+   "gpu0_prealloc_buffers": 16,
+   "buffers": [
+    {
+     "i": 0,
+     "bytes": 1048576,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "000000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 1,
+     "bytes": 65536,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "100000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 2,
+     "bytes": 4194304,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "110000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 3,
+     "bytes": 262144,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "510000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 4,
+     "bytes": 16777216,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "550000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 5,
+     "bytes": 1048576,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "550000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 6,
+     "bytes": 2097152,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "650000",
+     "addr_low_bits_gpu0": "0x0"
+    },
+    {
+     "i": 7,
+     "bytes": 131072,
+     "gpu0_replay": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "same_address": false,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "850000",
+     "addr_low_bits_gpu0": "0x0"
+    }
+   ],
+   "replayed_ok": 0,
+   "same_address": 0,
+   "of": 8,
+   "shader_read_same_address": {
+    "pass": false
+   },
+   "control_same_device_replay": {
+    "result": "VK_SUCCESS",
+    "same_address": true
+   },
+   "pass": false,
+   "ok": true
+  },
+  "bda": {
+   "test": "bda",
+   "gpu0_prealloc_buffers": 0,
+   "buffers": [
+    {
+     "i": 0,
+     "bytes": 1048576,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "000000",
+     "addr_low_bits_gpu0": "000000"
+    },
+    {
+     "i": 1,
+     "bytes": 65536,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "100000",
+     "addr_low_bits_gpu0": "100000"
+    },
+    {
+     "i": 2,
+     "bytes": 4194304,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "110000",
+     "addr_low_bits_gpu0": "110000"
+    },
+    {
+     "i": 3,
+     "bytes": 262144,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "510000",
+     "addr_low_bits_gpu0": "510000"
+    },
+    {
+     "i": 4,
+     "bytes": 16777216,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "550000",
+     "addr_low_bits_gpu0": "550000"
+    },
+    {
+     "i": 5,
+     "bytes": 1048576,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "550000",
+     "addr_low_bits_gpu0": "550000"
+    },
+    {
+     "i": 6,
+     "bytes": 2097152,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "650000",
+     "addr_low_bits_gpu0": "650000"
+    },
+    {
+     "i": 7,
+     "bytes": 131072,
+     "gpu0_replay": "VK_SUCCESS",
+     "same_address": true,
+     "buf_capture_equals_address": false,
+     "addr_low_bits_gpu1": "850000",
+     "addr_low_bits_gpu0": "850000"
+    }
+   ],
+   "replayed_ok": 8,
+   "same_address": 8,
+   "of": 8,
+   "shader_read_same_address": {
+    "gpu1": {
+     "words": 16384,
+     "bad": 0
+    },
+    "gpu0": {
+     "words": 16384,
+     "bad": 0
+    },
+    "pass": true
+   },
+   "control_same_device_replay": {
+    "result": "VK_SUCCESS",
+    "same_address": true
+   },
+   "pass": true,
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-82-loadgpu0": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu0",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu0",
+    "dispatch_ms": 2.123,
+    "iters": 1328,
+    "dispatches_per_s_alone": 423.3
+   },
+   "clock_drift_us": {
+    "gpu1": -54.4,
+    "gpu0": -77.6
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.013,
+    "copies_per_s": 82.49,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.175,
+     "p50": 4.126,
+     "p95": 4.529,
+     "p99": 4.612,
+     "min": 4.123,
+     "max": 4.693
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 1.266,
+     "p50": 1.263,
+     "p95": 1.474,
+     "p99": 1.528,
+     "min": 0.99,
+     "max": 1.669
+    },
+    "gpu1_copy_out_gbs_p50": 7.148,
+    "gpu0_copy_in_gbs_p50": 23.348,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.231,
+     "p50": 0.206,
+     "p95": 0.294,
+     "p99": 0.777,
+     "min": 0.139,
+     "max": 2.526
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.111,
+     "p50": 0.09,
+     "p95": 0.159,
+     "p99": 0.408,
+     "min": 0.05,
+     "max": 2.445
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.672,
+     "p50": 5.604,
+     "p95": 6.197,
+     "p99": 6.6,
+     "min": 5.307,
+     "max": 7.918
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 6.488,
+     "p50": 5.675,
+     "p95": 13.319,
+     "p99": 14.804,
+     "min": 5.364,
+     "max": 15.186
+    },
+    "cpu_pct_one_core": 18.6,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 423.3,
+    "dispatches_per_s_during_copy": 413,
+    "load_slowdown_pct": 2.4
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 447,
+     "pcie_rx_avg_mbs": 3412.4,
+     "power_avg_w": 175.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 33.4,
+     "pcie_tx_avg_mbs": 2614.2,
+     "pcie_rx_avg_mbs": 1,
+     "power_avg_w": 50.3
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.176,
+     "p50": 4.126,
+     "p95": 4.511,
+     "p99": 4.6,
+     "min": 4.123,
+     "max": 4.693
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-82-loadgpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.873,
+    "iters": 4000,
+    "dispatches_per_s_alone": 536.6
+   },
+   "clock_drift_us": {
+    "gpu1": -59.7,
+    "gpu0": -77.3
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.013,
+    "copies_per_s": 82.51,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.128,
+     "p50": 4.124,
+     "p95": 4.14,
+     "p99": 4.21,
+     "min": 4.123,
+     "max": 4.255
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.958,
+     "p50": 0.934,
+     "p95": 1.105,
+     "p99": 1.271,
+     "min": 0.794,
+     "max": 2.184
+    },
+    "gpu1_copy_out_gbs_p50": 7.152,
+    "gpu0_copy_in_gbs_p50": 31.559,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.183,
+     "p50": 0.152,
+     "p95": 0.305,
+     "p99": 0.908,
+     "min": 0.062,
+     "max": 1.195
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.076,
+     "p50": 0.074,
+     "p95": 0.107,
+     "p99": 0.126,
+     "min": 0.042,
+     "max": 0.259
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.269,
+     "p50": 5.225,
+     "p95": 5.517,
+     "p99": 6.186,
+     "min": 5.034,
+     "max": 7.154
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 6.417,
+     "p50": 6.029,
+     "p95": 10.067,
+     "p99": 14.291,
+     "min": 5.312,
+     "max": 14.592
+    },
+    "cpu_pct_one_core": 14.1,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 536.6,
+    "dispatches_per_s_during_copy": 526,
+    "load_slowdown_pct": 2
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 430.5,
+     "pcie_rx_avg_mbs": 3403.7,
+     "power_avg_w": 165.1
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 2518.4,
+     "pcie_rx_avg_mbs": 2.4,
+     "power_avg_w": 223.6
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.128,
+     "p50": 4.124,
+     "p95": 4.138,
+     "p99": 4.206,
+     "min": 4.123,
+     "max": 4.255
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-82": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.2,
+    "gpu0": -55.6
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.013,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.179,
+     "p50": 4.128,
+     "p95": 4.548,
+     "p99": 4.636,
+     "min": 4.123,
+     "max": 4.684
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 1.425,
+     "p50": 1.353,
+     "p95": 2.315,
+     "p99": 2.44,
+     "min": 1.118,
+     "max": 2.659
+    },
+    "gpu1_copy_out_gbs_p50": 7.145,
+    "gpu0_copy_in_gbs_p50": 21.8,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.331,
+     "p50": 0.234,
+     "p95": 0.974,
+     "p99": 1.595,
+     "min": 0.158,
+     "max": 2.658
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.141,
+     "p50": 0.083,
+     "p95": 0.437,
+     "p99": 1.417,
+     "min": 0.046,
+     "max": 2.533
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.934,
+     "p50": 5.736,
+     "p95": 7.262,
+     "p99": 7.858,
+     "min": 5.436,
+     "max": 8.199
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 6.677,
+     "p50": 5.831,
+     "p95": 13.405,
+     "p99": 14.914,
+     "min": 5.531,
+     "max": 15.218
+    },
+    "cpu_pct_one_core": 16.8,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98,
+     "pcie_tx_avg_mbs": 487.1,
+     "pcie_rx_avg_mbs": 3131.8,
+     "power_avg_w": 161.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 31.2,
+     "pcie_tx_avg_mbs": 2451.7,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 50.9
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.183,
+     "p50": 4.128,
+     "p95": 4.548,
+     "p99": 4.633,
+     "min": 4.123,
+     "max": 4.684
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-max-loadgpu0": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "gpu0",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu0",
+    "dispatch_ms": 1.945,
+    "iters": 705,
+    "dispatches_per_s_alone": 766.6
+   },
+   "clock_drift_us": {
+    "gpu1": -55.3,
+    "gpu0": -77.7
+   },
+   "result": {
+    "frames_total": 740,
+    "frames_counted": 646,
+    "wall_s": 4.019,
+    "copies_per_s": 184.01,
+    "throughput_gbs": 5.427,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 646,
+     "mean": 4.473,
+     "p50": 4.479,
+     "p95": 4.633,
+     "p99": 4.826,
+     "min": 4.123,
+     "max": 4.951
+    },
+    "gpu0_copy_in_ms": {
+     "n": 646,
+     "mean": 1.4,
+     "p50": 1.406,
+     "p95": 1.556,
+     "p99": 1.595,
+     "min": 1.013,
+     "max": 1.677
+    },
+    "gpu1_copy_out_gbs_p50": 6.585,
+    "gpu0_copy_in_gbs_p50": 20.981,
+    "handoff_ms": {
+     "n": 646,
+     "mean": 0.255,
+     "p50": 0.214,
+     "p95": 0.318,
+     "p99": 0.927,
+     "min": 0.121,
+     "max": 5.529
+    },
+    "cpu_wake_ms": {
+     "n": 646,
+     "mean": 0.14,
+     "p50": 0.111,
+     "p95": 0.197,
+     "p99": 0.529,
+     "min": 0.055,
+     "max": 4.529
+    },
+    "copy_e2e_ms": {
+     "n": 646,
+     "mean": 6.128,
+     "p50": 6.1,
+     "p95": 6.47,
+     "p99": 6.998,
+     "min": 5.409,
+     "max": 11.512
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 646,
+     "mean": 12.955,
+     "p50": 13.23,
+     "p95": 13.845,
+     "p99": 14.929,
+     "min": 5.659,
+     "max": 18.651
+    },
+    "cpu_pct_one_core": 33.1,
+    "verify": {
+     "frames_checked": 24,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 766.6,
+    "dispatches_per_s_during_copy": 734,
+    "load_slowdown_pct": 4.3
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 780.5,
+     "pcie_rx_avg_mbs": 6875.2,
+     "power_avg_w": 171.5
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 74.6,
+     "pcie_tx_avg_mbs": 5883.1,
+     "pcie_rx_avg_mbs": 1.7,
+     "power_avg_w": 58.2
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 740,
+     "mean": 4.468,
+     "p50": 4.473,
+     "p95": 4.631,
+     "p99": 4.788,
+     "min": 4.123,
+     "max": 4.951
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-max-loadgpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.89,
+    "iters": 4041,
+    "dispatches_per_s_alone": 530
+   },
+   "clock_drift_us": {
+    "gpu1": -58.3,
+    "gpu0": -77.2
+   },
+   "result": {
+    "frames_total": 836,
+    "frames_counted": 734,
+    "wall_s": 4.012,
+    "copies_per_s": 209.59,
+    "throughput_gbs": 6.181,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 734,
+     "mean": 4.165,
+     "p50": 4.138,
+     "p95": 4.294,
+     "p99": 4.386,
+     "min": 4.123,
+     "max": 4.516
+    },
+    "gpu0_copy_in_ms": {
+     "n": 734,
+     "mean": 1.027,
+     "p50": 0.997,
+     "p95": 1.231,
+     "p99": 1.414,
+     "min": 0.813,
+     "max": 2.305
+    },
+    "gpu1_copy_out_gbs_p50": 7.127,
+    "gpu0_copy_in_gbs_p50": 29.579,
+    "handoff_ms": {
+     "n": 734,
+     "mean": 0.156,
+     "p50": 0.135,
+     "p95": 0.226,
+     "p99": 0.665,
+     "min": 0.053,
+     "max": 1.186
+    },
+    "cpu_wake_ms": {
+     "n": 734,
+     "mean": 0.084,
+     "p50": 0.082,
+     "p95": 0.113,
+     "p99": 0.145,
+     "min": 0.035,
+     "max": 0.241
+    },
+    "copy_e2e_ms": {
+     "n": 734,
+     "mean": 5.348,
+     "p50": 5.313,
+     "p95": 5.631,
+     "p99": 6.257,
+     "min": 5.023,
+     "max": 6.954
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 734,
+     "mean": 12.162,
+     "p50": 12.353,
+     "p95": 12.907,
+     "p99": 14.55,
+     "min": 5.448,
+     "max": 14.856
+    },
+    "cpu_pct_one_core": 26.4,
+    "verify": {
+     "frames_checked": 27,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 530,
+    "dispatches_per_s_during_copy": 482,
+    "load_slowdown_pct": 9.1
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 994.6,
+     "pcie_rx_avg_mbs": 7897.6,
+     "power_avg_w": 159.3
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 6767.3,
+     "pcie_rx_avg_mbs": 2.7,
+     "power_avg_w": 216.4
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 836,
+     "mean": 4.165,
+     "p50": 4.138,
+     "p95": 4.298,
+     "p99": 4.397,
+     "min": 4.123,
+     "max": 4.516
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-pipelined-max": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.3,
+    "gpu0": -55.9
+   },
+   "result": {
+    "frames_total": 723,
+    "frames_counted": 629,
+    "wall_s": 4.014,
+    "copies_per_s": 179.56,
+    "throughput_gbs": 5.296,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 629,
+     "mean": 4.572,
+     "p50": 4.566,
+     "p95": 4.861,
+     "p99": 5.088,
+     "min": 4.123,
+     "max": 5.68
+    },
+    "gpu0_copy_in_ms": {
+     "n": 629,
+     "mean": 1.573,
+     "p50": 1.502,
+     "p95": 2.448,
+     "p99": 2.706,
+     "min": 1.189,
+     "max": 3.379
+    },
+    "gpu1_copy_out_gbs_p50": 6.458,
+    "gpu0_copy_in_gbs_p50": 19.64,
+    "handoff_ms": {
+     "n": 629,
+     "mean": 0.417,
+     "p50": 0.239,
+     "p95": 1.012,
+     "p99": 4.541,
+     "min": 0.141,
+     "max": 10.537
+    },
+    "cpu_wake_ms": {
+     "n": 629,
+     "mean": 0.195,
+     "p50": 0.101,
+     "p95": 0.282,
+     "p99": 2.581,
+     "min": 0.036,
+     "max": 9.099
+    },
+    "copy_e2e_ms": {
+     "n": 629,
+     "mean": 6.562,
+     "p50": 6.321,
+     "p95": 7.849,
+     "p99": 10.645,
+     "min": 5.667,
+     "max": 17.722
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 629,
+     "mean": 13.303,
+     "p50": 13.493,
+     "p95": 14.946,
+     "p99": 17.969,
+     "min": 5.755,
+     "max": 22.609
+    },
+    "cpu_pct_one_core": 31.6,
+    "verify": {
+     "frames_checked": 23,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.8,
+     "pcie_tx_avg_mbs": 897.3,
+     "pcie_rx_avg_mbs": 6879.1,
+     "power_avg_w": 151.7
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 78.6,
+     "pcie_tx_avg_mbs": 6041.5,
+     "pcie_rx_avg_mbs": 1.8,
+     "power_avg_w": 54.3
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 723,
+     "mean": 4.565,
+     "p50": 4.561,
+     "p95": 4.861,
+     "p99": 5.069,
+     "min": 4.123,
+     "max": 5.68
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-serial-82": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "serial",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 1,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.5,
+    "gpu0": -55.8
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.13,
+     "p50": 4.127,
+     "p95": 4.148,
+     "p99": 4.159,
+     "min": 4.123,
+     "max": 4.172
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 1.433,
+     "p50": 1.344,
+     "p95": 2.39,
+     "p99": 2.52,
+     "min": 1.012,
+     "max": 2.632
+    },
+    "gpu1_copy_out_gbs_p50": 7.147,
+    "gpu0_copy_in_gbs_p50": 21.948,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.175,
+     "p50": 0.106,
+     "p95": 0.727,
+     "p99": 1.091,
+     "min": 0.07,
+     "max": 1.524
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.1,
+     "p50": 0.079,
+     "p95": 0.171,
+     "p99": 0.584,
+     "min": 0.05,
+     "max": 0.738
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.738,
+     "p50": 5.588,
+     "p95": 6.96,
+     "p99": 7.629,
+     "min": 5.222,
+     "max": 8.035
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 5.85,
+     "p50": 5.681,
+     "p95": 7.119,
+     "p99": 7.803,
+     "min": 5.309,
+     "max": 10.65
+    },
+    "cpu_pct_one_core": 15,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.3,
+     "pcie_tx_avg_mbs": 500.4,
+     "pcie_rx_avg_mbs": 3242.4,
+     "power_avg_w": 165.5
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 32.9,
+     "pcie_tx_avg_mbs": 2763.9,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 46.9
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {},
+   "ok": true
+  },
+  "bw-rgba16f-serial-max": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "serial",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 1,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.2,
+    "gpu0": -55.3
+   },
+   "result": {
+    "frames_total": 569,
+    "frames_counted": 504,
+    "wall_s": 4.006,
+    "copies_per_s": 144.5,
+    "throughput_gbs": 4.262,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 504,
+     "mean": 4.13,
+     "p50": 4.126,
+     "p95": 4.148,
+     "p99": 4.163,
+     "min": 4.123,
+     "max": 4.194
+    },
+    "gpu0_copy_in_ms": {
+     "n": 504,
+     "mean": 1.371,
+     "p50": 1.334,
+     "p95": 1.634,
+     "p99": 2.35,
+     "min": 0.995,
+     "max": 2.505
+    },
+    "gpu1_copy_out_gbs_p50": 7.147,
+    "gpu0_copy_in_gbs_p50": 22.099,
+    "handoff_ms": {
+     "n": 504,
+     "mean": 0.161,
+     "p50": 0.102,
+     "p95": 0.537,
+     "p99": 1.012,
+     "min": 0.068,
+     "max": 2.218
+    },
+    "cpu_wake_ms": {
+     "n": 504,
+     "mean": 0.109,
+     "p50": 0.078,
+     "p95": 0.148,
+     "p99": 0.804,
+     "min": 0.05,
+     "max": 2.201
+    },
+    "copy_e2e_ms": {
+     "n": 504,
+     "mean": 5.663,
+     "p50": 5.574,
+     "p95": 6.272,
+     "p99": 7.447,
+     "min": 5.219,
+     "max": 7.874
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 504,
+     "mean": 5.776,
+     "p50": 5.659,
+     "p95": 6.723,
+     "p99": 7.703,
+     "min": 5.28,
+     "max": 9.822
+    },
+    "cpu_pct_one_core": 20.4,
+    "verify": {
+     "frames_checked": 18,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.1,
+     "pcie_tx_avg_mbs": 694.9,
+     "pcie_rx_avg_mbs": 5569.2,
+     "power_avg_w": 157.4
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 54.4,
+     "pcie_tx_avg_mbs": 4504.3,
+     "pcie_rx_avg_mbs": 1.7,
+     "power_avg_w": 56.6
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {},
+   "ok": true
+  },
+  "bw-rgba8-memcpy-pipelined-82": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "memcpy",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT|HOST_CACHED",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.4,
+    "gpu0": -56.1
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.014,
+    "copies_per_s": 82.47,
+    "throughput_gbs": 1.216,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.067,
+     "p50": 2.062,
+     "p95": 2.079,
+     "p99": 2.12,
+     "min": 2.061,
+     "max": 2.454
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.676,
+     "p50": 0.673,
+     "p95": 0.761,
+     "p99": 0.827,
+     "min": 0.57,
+     "max": 0.857
+    },
+    "gpu1_copy_out_gbs_p50": 7.153,
+    "gpu0_copy_in_gbs_p50": 21.9,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 2.384,
+     "p50": 2.282,
+     "p95": 3.285,
+     "p99": 3.76,
+     "min": 1.636,
+     "max": 5.492
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.131,
+     "p50": 0.077,
+     "p95": 0.378,
+     "p99": 1.172,
+     "min": 0.049,
+     "max": 2.235
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.128,
+     "p50": 5.043,
+     "p95": 6.08,
+     "p99": 6.666,
+     "min": 4.309,
+     "max": 8.278
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 5.271,
+     "p50": 5.126,
+     "p95": 6.412,
+     "p99": 7.72,
+     "min": 4.38,
+     "max": 10.044
+    },
+    "cpu_pct_one_core": 28,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98,
+     "pcie_tx_avg_mbs": 317.5,
+     "pcie_rx_avg_mbs": 1876.7,
+     "power_avg_w": 166.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16.3,
+     "pcie_tx_avg_mbs": 1332,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 50.4
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.067,
+     "p50": 2.062,
+     "p95": 2.079,
+     "p99": 2.161,
+     "min": 2.061,
+     "max": 2.454
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-memcpy-pipelined-max": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "memcpy",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT|HOST_CACHED",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.4,
+    "gpu0": -56.1
+   },
+   "result": {
+    "frames_total": 1300,
+    "frames_counted": 1137,
+    "wall_s": 4.01,
+    "copies_per_s": 325.19,
+    "throughput_gbs": 4.795,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1137,
+     "mean": 2.294,
+     "p50": 2.349,
+     "p95": 2.465,
+     "p99": 2.518,
+     "min": 2.061,
+     "max": 2.69
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1137,
+     "mean": 0.831,
+     "p50": 0.836,
+     "p95": 0.938,
+     "p99": 1.007,
+     "min": 0.585,
+     "max": 1.15
+    },
+    "gpu1_copy_out_gbs_p50": 6.278,
+    "gpu0_copy_in_gbs_p50": 17.629,
+    "handoff_ms": {
+     "n": 1137,
+     "mean": 4.3,
+     "p50": 4.114,
+     "p95": 6.577,
+     "p99": 7.268,
+     "min": 1.78,
+     "max": 9.892
+    },
+    "cpu_wake_ms": {
+     "n": 1137,
+     "mean": 1.56,
+     "p50": 1.422,
+     "p95": 3.364,
+     "p99": 3.872,
+     "min": 0.013,
+     "max": 5.973
+    },
+    "copy_e2e_ms": {
+     "n": 1137,
+     "mean": 7.426,
+     "p50": 7.322,
+     "p95": 9.411,
+     "p99": 10.134,
+     "min": 4.524,
+     "max": 12.664
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1137,
+     "mean": 7.989,
+     "p50": 7.834,
+     "p95": 10.1,
+     "p99": 11.762,
+     "min": 4.583,
+     "max": 12.948
+    },
+    "cpu_pct_one_core": 109.1,
+    "verify": {
+     "frames_checked": 41,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.2,
+     "pcie_tx_avg_mbs": 830.7,
+     "pcie_rx_avg_mbs": 5998.9,
+     "power_avg_w": 154.9
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 71.2,
+     "pcie_tx_avg_mbs": 5105.8,
+     "pcie_rx_avg_mbs": 2.5,
+     "power_avg_w": 54.4
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1300,
+     "mean": 2.302,
+     "p50": 2.356,
+     "p95": 2.47,
+     "p99": 2.523,
+     "min": 2.061,
+     "max": 2.69
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-82-10s-loadgpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 10,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.879,
+    "iters": 3909,
+    "dispatches_per_s_alone": 550
+   },
+   "clock_drift_us": {
+    "gpu1": -112.1,
+    "gpu0": -155.2
+   },
+   "result": {
+    "frames_total": 825,
+    "frames_counted": 783,
+    "wall_s": 10.011,
+    "copies_per_s": 82.51,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 783,
+     "mean": 2.066,
+     "p50": 2.061,
+     "p95": 2.075,
+     "p99": 2.196,
+     "min": 2.061,
+     "max": 2.37
+    },
+    "gpu0_copy_in_ms": {
+     "n": 783,
+     "mean": 0.538,
+     "p50": 0.512,
+     "p95": 0.71,
+     "p99": 0.772,
+     "min": 0.382,
+     "max": 0.84
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 28.811,
+    "handoff_ms": {
+     "n": 783,
+     "mean": 0.19,
+     "p50": 0.158,
+     "p95": 0.305,
+     "p99": 1.052,
+     "min": 0.027,
+     "max": 3.011
+    },
+    "cpu_wake_ms": {
+     "n": 783,
+     "mean": 0.125,
+     "p50": 0.105,
+     "p95": 0.151,
+     "p99": 0.649,
+     "min": 0.031,
+     "max": 2.872
+    },
+    "copy_e2e_ms": {
+     "n": 783,
+     "mean": 2.793,
+     "p50": 2.721,
+     "p95": 3.082,
+     "p99": 3.809,
+     "min": 2.523,
+     "max": 5.78
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 783,
+     "mean": 3.51,
+     "p50": 3.475,
+     "p95": 4.119,
+     "p99": 5.537,
+     "min": 2.668,
+     "max": 6.25
+    },
+    "cpu_pct_one_core": 10.8,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 550,
+    "dispatches_per_s_during_copy": 541.2,
+    "load_slowdown_pct": 1.6
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 100,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.5,
+     "pcie_tx_avg_mbs": 297.7,
+     "pcie_rx_avg_mbs": 1955.4,
+     "power_avg_w": 162.6
+    },
+    "gpu1": {
+     "samples": 100,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 1328.7,
+     "pcie_rx_avg_mbs": 2.5,
+     "power_avg_w": 222.7
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 825,
+     "mean": 2.066,
+     "p50": 2.061,
+     "p95": 2.076,
+     "p99": 2.226,
+     "min": 2.061,
+     "max": 2.37
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-82-10s": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 10,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -91.9,
+    "gpu0": -135.4
+   },
+   "result": {
+    "frames_total": 825,
+    "frames_counted": 783,
+    "wall_s": 10.011,
+    "copies_per_s": 82.49,
+    "throughput_gbs": 1.216,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 783,
+     "mean": 2.446,
+     "p50": 2.062,
+     "p95": 8.097,
+     "p99": 8.108,
+     "min": 2.061,
+     "max": 8.131
+    },
+    "gpu0_copy_in_ms": {
+     "n": 783,
+     "mean": 0.665,
+     "p50": 0.661,
+     "p95": 0.761,
+     "p99": 0.817,
+     "min": 0.509,
+     "max": 0.895
+    },
+    "gpu1_copy_out_gbs_p50": 7.152,
+    "gpu0_copy_in_gbs_p50": 22.315,
+    "handoff_ms": {
+     "n": 783,
+     "mean": 0.296,
+     "p50": 0.214,
+     "p95": 0.683,
+     "p99": 1.562,
+     "min": 0.106,
+     "max": 8.867
+    },
+    "cpu_wake_ms": {
+     "n": 783,
+     "mean": 0.17,
+     "p50": 0.115,
+     "p95": 0.345,
+     "p99": 1.174,
+     "min": 0.045,
+     "max": 8.706
+    },
+    "copy_e2e_ms": {
+     "n": 783,
+     "mean": 3.407,
+     "p50": 2.953,
+     "p95": 8.943,
+     "p99": 9.114,
+     "min": 2.75,
+     "max": 11.611
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 783,
+     "mean": 3.558,
+     "p50": 3.024,
+     "p95": 9.028,
+     "p99": 9.438,
+     "min": 2.77,
+     "max": 16.308
+    },
+    "cpu_pct_one_core": 11.5,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 100,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.4,
+     "pcie_tx_avg_mbs": 344.5,
+     "pcie_rx_avg_mbs": 1902.5,
+     "power_avg_w": 155.9
+    },
+    "gpu1": {
+     "samples": 100,
+     "pcie_gen_min": 2,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 19.4,
+     "pcie_tx_avg_mbs": 1315.2,
+     "pcie_rx_avg_mbs": 1.2,
+     "power_avg_w": 42.3
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen2": {
+     "n": 50,
+     "mean": 7.933,
+     "p50": 8.097,
+     "p95": 8.117,
+     "p99": 8.126,
+     "min": 3.381,
+     "max": 8.131
+    },
+    "gen4": {
+     "n": 775,
+     "mean": 2.071,
+     "p50": 2.061,
+     "p95": 2.09,
+     "p99": 2.282,
+     "min": 2.061,
+     "max": 2.363
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-82-loadgpu0": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu0",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu0",
+    "dispatch_ms": 3.191,
+    "iters": 600,
+    "dispatches_per_s_alone": 910
+   },
+   "clock_drift_us": {
+    "gpu1": -56.6,
+    "gpu0": -76.9
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.013,
+    "copies_per_s": 82.45,
+    "throughput_gbs": 1.216,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.404,
+     "p50": 2.061,
+     "p95": 8.097,
+     "p99": 8.105,
+     "min": 2.061,
+     "max": 8.117
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.609,
+     "p50": 0.605,
+     "p95": 0.679,
+     "p99": 0.742,
+     "min": 0.5,
+     "max": 0.819
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 24.362,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.243,
+     "p50": 0.203,
+     "p95": 0.388,
+     "p99": 1.034,
+     "min": 0.15,
+     "max": 3.291
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.113,
+     "p50": 0.091,
+     "p95": 0.136,
+     "p99": 0.66,
+     "min": 0.059,
+     "max": 3.153
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 3.256,
+     "p50": 2.886,
+     "p95": 8.822,
+     "p99": 8.94,
+     "min": 2.743,
+     "max": 8.967
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 3.388,
+     "p50": 2.955,
+     "p95": 8.932,
+     "p99": 9.059,
+     "min": 2.785,
+     "max": 9.079
+    },
+    "cpu_pct_one_core": 13.4,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 910,
+    "dispatches_per_s_during_copy": 918,
+    "load_slowdown_pct": -0.9
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 283.9,
+     "pcie_rx_avg_mbs": 1887.1,
+     "power_avg_w": 182.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 2,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 18.8,
+     "pcie_tx_avg_mbs": 1355.8,
+     "pcie_rx_avg_mbs": 1,
+     "power_avg_w": 43.6
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen2": {
+     "n": 16,
+     "mean": 8.101,
+     "p50": 8.097,
+     "p95": 8.109,
+     "p99": 8.115,
+     "min": 8.097,
+     "max": 8.117
+    },
+    "gen4": {
+     "n": 314,
+     "mean": 2.07,
+     "p50": 2.061,
+     "p95": 2.08,
+     "p99": 2.251,
+     "min": 2.061,
+     "max": 2.357
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-82-loadgpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.884,
+    "iters": 3987,
+    "dispatches_per_s_alone": 540
+   },
+   "clock_drift_us": {
+    "gpu1": -56.6,
+    "gpu0": -77.3
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.011,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 1.216,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.063,
+     "p50": 2.061,
+     "p95": 2.067,
+     "p99": 2.084,
+     "min": 2.061,
+     "max": 2.22
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.481,
+     "p50": 0.463,
+     "p95": 0.63,
+     "p99": 0.692,
+     "min": 0.377,
+     "max": 0.764
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 31.878,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.164,
+     "p50": 0.151,
+     "p95": 0.218,
+     "p99": 0.846,
+     "min": 0.045,
+     "max": 1.171
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.071,
+     "p50": 0.07,
+     "p95": 0.092,
+     "p99": 0.109,
+     "min": 0.033,
+     "max": 0.146
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 2.708,
+     "p50": 2.675,
+     "p95": 2.914,
+     "p99": 3.532,
+     "min": 2.494,
+     "max": 3.802
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 3.443,
+     "p50": 3.411,
+     "p95": 4,
+     "p99": 5.005,
+     "min": 2.741,
+     "max": 5.782
+    },
+    "cpu_pct_one_core": 10.9,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 540,
+    "dispatches_per_s_during_copy": 530,
+    "load_slowdown_pct": 1.8
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.7,
+     "pcie_tx_avg_mbs": 327.6,
+     "pcie_rx_avg_mbs": 1916.8,
+     "power_avg_w": 162.5
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 1330.4,
+     "pcie_rx_avg_mbs": 2.8,
+     "power_avg_w": 223.1
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.064,
+     "p50": 2.061,
+     "p95": 2.068,
+     "p99": 2.086,
+     "min": 2.061,
+     "max": 2.274
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-82": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.2,
+    "gpu0": -54.8
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.01,
+    "copies_per_s": 82.49,
+    "throughput_gbs": 1.216,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.07,
+     "p50": 2.061,
+     "p95": 2.081,
+     "p99": 2.289,
+     "min": 2.061,
+     "max": 2.384
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.628,
+     "p50": 0.622,
+     "p95": 0.754,
+     "p99": 0.858,
+     "min": 0.428,
+     "max": 0.883
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 23.709,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.456,
+     "p50": 0.238,
+     "p95": 1.251,
+     "p99": 1.708,
+     "min": 0.095,
+     "max": 2.583
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.12,
+     "p50": 0.074,
+     "p95": 0.295,
+     "p99": 1.121,
+     "min": 0.026,
+     "max": 2.425
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 3.154,
+     "p50": 2.993,
+     "p95": 3.925,
+     "p99": 4.418,
+     "min": 2.608,
+     "max": 5.356
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 3.272,
+     "p50": 3.079,
+     "p95": 4.074,
+     "p99": 5.094,
+     "min": 2.679,
+     "max": 5.412
+    },
+    "cpu_pct_one_core": 10.6,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.8,
+     "pcie_tx_avg_mbs": 353.7,
+     "pcie_rx_avg_mbs": 1816.7,
+     "power_avg_w": 161.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16.4,
+     "pcie_tx_avg_mbs": 1462.5,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 50.5
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.069,
+     "p50": 2.061,
+     "p95": 2.081,
+     "p99": 2.275,
+     "min": 2.061,
+     "max": 2.384
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-max-loadgpu0": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "gpu0",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu0",
+    "dispatch_ms": 1.676,
+    "iters": 1024,
+    "dispatches_per_s_alone": 540
+   },
+   "clock_drift_us": {
+    "gpu1": -57.6,
+    "gpu0": -76.5
+   },
+   "result": {
+    "frames_total": 1575,
+    "frames_counted": 1380,
+    "wall_s": 4.008,
+    "copies_per_s": 394.41,
+    "throughput_gbs": 5.816,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1380,
+     "mean": 2.226,
+     "p50": 2.232,
+     "p95": 2.312,
+     "p99": 2.38,
+     "min": 2.061,
+     "max": 2.448
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1380,
+     "mean": 0.692,
+     "p50": 0.696,
+     "p95": 0.764,
+     "p99": 0.799,
+     "min": 0.512,
+     "max": 0.851
+    },
+    "gpu1_copy_out_gbs_p50": 6.607,
+    "gpu0_copy_in_gbs_p50": 21.2,
+    "handoff_ms": {
+     "n": 1380,
+     "mean": 0.246,
+     "p50": 0.201,
+     "p95": 0.48,
+     "p99": 1.233,
+     "min": 0.108,
+     "max": 2.912
+    },
+    "cpu_wake_ms": {
+     "n": 1380,
+     "mean": 0.133,
+     "p50": 0.109,
+     "p95": 0.193,
+     "p99": 0.514,
+     "min": 0.034,
+     "max": 1.982
+    },
+    "copy_e2e_ms": {
+     "n": 1380,
+     "mean": 3.164,
+     "p50": 3.133,
+     "p95": 3.462,
+     "p99": 4.191,
+     "min": 2.787,
+     "max": 5.979
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1380,
+     "mean": 6.366,
+     "p50": 6.494,
+     "p95": 7.139,
+     "p99": 7.579,
+     "min": 2.89,
+     "max": 9.277
+    },
+    "cpu_pct_one_core": 33,
+    "verify": {
+     "frames_checked": 50,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 540,
+    "dispatches_per_s_during_copy": 517,
+    "load_slowdown_pct": 4.3
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99,
+     "pcie_tx_avg_mbs": 998.2,
+     "pcie_rx_avg_mbs": 7018.9,
+     "power_avg_w": 174.1
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 83.4,
+     "pcie_tx_avg_mbs": 6344.7,
+     "pcie_rx_avg_mbs": 3.3,
+     "power_avg_w": 57.7
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1575,
+     "mean": 2.226,
+     "p50": 2.231,
+     "p95": 2.31,
+     "p99": 2.378,
+     "min": 2.061,
+     "max": 2.501
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-max-loadgpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.848,
+    "iters": 3880,
+    "dispatches_per_s_alone": 556.6
+   },
+   "clock_drift_us": {
+    "gpu1": -54.5,
+    "gpu0": -77.6
+   },
+   "result": {
+    "frames_total": 1560,
+    "frames_counted": 1365,
+    "wall_s": 4.008,
+    "copies_per_s": 389.4,
+    "throughput_gbs": 5.742,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1365,
+     "mean": 2.22,
+     "p50": 2.224,
+     "p95": 2.304,
+     "p99": 2.388,
+     "min": 2.061,
+     "max": 2.561
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1365,
+     "mean": 0.689,
+     "p50": 0.69,
+     "p95": 0.765,
+     "p99": 0.819,
+     "min": 0.549,
+     "max": 1.675
+    },
+    "gpu1_copy_out_gbs_p50": 6.632,
+    "gpu0_copy_in_gbs_p50": 21.365,
+    "handoff_ms": {
+     "n": 1365,
+     "mean": 0.29,
+     "p50": 0.197,
+     "p95": 0.864,
+     "p99": 1.581,
+     "min": 0.073,
+     "max": 3.317
+    },
+    "cpu_wake_ms": {
+     "n": 1365,
+     "mean": 0.152,
+     "p50": 0.107,
+     "p95": 0.3,
+     "p99": 1.036,
+     "min": 0.036,
+     "max": 2.668
+    },
+    "copy_e2e_ms": {
+     "n": 1365,
+     "mean": 3.2,
+     "p50": 3.12,
+     "p95": 3.82,
+     "p99": 4.557,
+     "min": 2.828,
+     "max": 6.19
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1365,
+     "mean": 6.427,
+     "p50": 6.476,
+     "p95": 7.512,
+     "p99": 8.304,
+     "min": 3.14,
+     "max": 9.614
+    },
+    "cpu_pct_one_core": 31.9,
+    "verify": {
+     "frames_checked": 49,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 556.6,
+    "dispatches_per_s_during_copy": 470,
+    "load_slowdown_pct": 15.6
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.7,
+     "pcie_tx_avg_mbs": 902.2,
+     "pcie_rx_avg_mbs": 7497.9,
+     "power_avg_w": 149.6
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 6508.9,
+     "pcie_rx_avg_mbs": 4,
+     "power_avg_w": 206.9
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1560,
+     "mean": 2.22,
+     "p50": 2.224,
+     "p95": 2.304,
+     "p99": 2.388,
+     "min": 2.061,
+     "max": 2.561
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-pipelined-max": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36,
+    "gpu0": -54.5
+   },
+   "result": {
+    "frames_total": 1685,
+    "frames_counted": 1473,
+    "wall_s": 4.006,
+    "copies_per_s": 420.81,
+    "throughput_gbs": 6.205,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1473,
+     "mean": 2.077,
+     "p50": 2.063,
+     "p95": 2.144,
+     "p99": 2.231,
+     "min": 2.061,
+     "max": 2.422
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1473,
+     "mean": 0.493,
+     "p50": 0.48,
+     "p95": 0.612,
+     "p99": 0.697,
+     "min": 0.395,
+     "max": 0.836
+    },
+    "gpu1_copy_out_gbs_p50": 7.149,
+    "gpu0_copy_in_gbs_p50": 30.7,
+    "handoff_ms": {
+     "n": 1473,
+     "mean": 0.245,
+     "p50": 0.103,
+     "p95": 0.176,
+     "p99": 2.859,
+     "min": 0.049,
+     "max": 44.478
+    },
+    "cpu_wake_ms": {
+     "n": 1473,
+     "mean": 0.125,
+     "p50": 0.064,
+     "p95": 0.103,
+     "p99": 0.134,
+     "min": 0.028,
+     "max": 42.444
+    },
+    "copy_e2e_ms": {
+     "n": 1473,
+     "mean": 2.815,
+     "p50": 2.657,
+     "p95": 2.925,
+     "p99": 5.392,
+     "min": 2.539,
+     "max": 46.974
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1473,
+     "mean": 6.155,
+     "p50": 6.136,
+     "p95": 6.633,
+     "p99": 9.186,
+     "min": 2.634,
+     "max": 50.481
+    },
+    "cpu_pct_one_core": 24.8,
+    "verify": {
+     "frames_checked": 53,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 39,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 70.4,
+     "pcie_tx_avg_mbs": 957,
+     "pcie_rx_avg_mbs": 8108.5,
+     "power_avg_w": 118.9
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 82.5,
+     "pcie_tx_avg_mbs": 7054.6,
+     "pcie_rx_avg_mbs": 4.1,
+     "power_avg_w": 54.1
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1685,
+     "mean": 2.078,
+     "p50": 2.063,
+     "p95": 2.152,
+     "p99": 2.231,
+     "min": 2.061,
+     "max": 2.422
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-serial-82": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "serial",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 1,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.3,
+    "gpu0": -55.7
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4,
+    "copies_per_s": 82.51,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.064,
+     "p50": 2.061,
+     "p95": 2.075,
+     "p99": 2.087,
+     "min": 2.061,
+     "max": 2.095
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.63,
+     "p50": 0.63,
+     "p95": 0.713,
+     "p99": 0.753,
+     "min": 0.493,
+     "max": 0.828
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 23.416,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.368,
+     "p50": 0.15,
+     "p95": 1.079,
+     "p99": 1.601,
+     "min": 0.063,
+     "max": 2.557
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.112,
+     "p50": 0.076,
+     "p95": 0.157,
+     "p99": 0.961,
+     "min": 0.046,
+     "max": 2.536
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 3.062,
+     "p50": 2.874,
+     "p95": 3.774,
+     "p99": 4.403,
+     "min": 2.649,
+     "max": 5.314
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 3.157,
+     "p50": 2.958,
+     "p95": 3.864,
+     "p99": 4.586,
+     "min": 2.715,
+     "max": 6.316
+    },
+    "cpu_pct_one_core": 9.4,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.9,
+     "pcie_tx_avg_mbs": 311.2,
+     "pcie_rx_avg_mbs": 1914.3,
+     "power_avg_w": 162.4
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16.3,
+     "pcie_tx_avg_mbs": 1289.6,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 45.8
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {},
+   "ok": true
+  },
+  "bw-rgba8-serial-max": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "serial",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 1,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.8,
+    "gpu0": -54.6
+   },
+   "result": {
+    "frames_total": 1285,
+    "frames_counted": 1131,
+    "wall_s": 4.002,
+    "copies_per_s": 322.95,
+    "throughput_gbs": 4.762,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1131,
+     "mean": 2.063,
+     "p50": 2.061,
+     "p95": 2.067,
+     "p99": 2.092,
+     "min": 2.061,
+     "max": 2.426
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1131,
+     "mean": 0.5,
+     "p50": 0.487,
+     "p95": 0.611,
+     "p99": 0.701,
+     "min": 0.381,
+     "max": 1.089
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 30.298,
+    "handoff_ms": {
+     "n": 1131,
+     "mean": 0.073,
+     "p50": 0.05,
+     "p95": 0.094,
+     "p99": 0.995,
+     "min": 0.015,
+     "max": 1.079
+    },
+    "cpu_wake_ms": {
+     "n": 1131,
+     "mean": 0.052,
+     "p50": 0.051,
+     "p95": 0.073,
+     "p99": 0.09,
+     "min": 0.025,
+     "max": 0.129
+    },
+    "copy_e2e_ms": {
+     "n": 1131,
+     "mean": 2.636,
+     "p50": 2.603,
+     "p95": 2.788,
+     "p99": 3.529,
+     "min": 2.483,
+     "max": 3.697
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1131,
+     "mean": 2.684,
+     "p50": 2.65,
+     "p95": 2.869,
+     "p99": 3.572,
+     "min": 2.502,
+     "max": 4.37
+    },
+    "cpu_pct_one_core": 17.3,
+    "verify": {
+     "frames_checked": 41,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 87.8,
+     "pcie_tx_avg_mbs": 1119.8,
+     "pcie_rx_avg_mbs": 5510.4,
+     "power_avg_w": 130.5
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 63.7,
+     "pcie_tx_avg_mbs": 5837.6,
+     "pcie_rx_avg_mbs": 2.9,
+     "power_avg_w": 56.6
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {},
+   "ok": true
+  },
+  "coherency": {
+   "test": "coherency",
+   "mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "rounds": 200,
+   "bytes_per_round": 8388608,
+   "gpu1_write_cpu_read": {
+    "bad_words": 0,
+    "bad_rounds": 0
+   },
+   "gpu1_write_gpu0_read": {
+    "bad_words": 0,
+    "bad_rounds": 0
+   },
+   "cpu_write_gpu0_read": {
+    "bad_words": 0,
+    "bad_rounds": 0
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-dmabuf-sysmem-control": {
+   "test": "import",
+   "case": "dmabuf-sysmem",
+   "exporter": "GPU1",
+   "importer": "GPU1",
+   "same_device_control": true,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x9"
+   },
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT|HOST_CACHED",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-dmabuf-sysmem-gpu0to1": {
+   "test": "import",
+   "case": "dmabuf-sysmem",
+   "exporter": "GPU0",
+   "importer": "GPU1",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x9"
+   },
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT|HOST_CACHED",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-dmabuf-sysmem-gpu1to0": {
+   "test": "import",
+   "case": "dmabuf-sysmem",
+   "exporter": "GPU1",
+   "importer": "GPU0",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x9"
+   },
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT|HOST_CACHED",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-dmabuf-vram-control": {
+   "test": "import",
+   "case": "dmabuf-vram",
+   "exporter": "GPU1",
+   "importer": "GPU1",
+   "same_device_control": true,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x3"
+   },
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-dmabuf-vram-gpu0to1": {
+   "test": "import",
+   "case": "dmabuf-vram",
+   "exporter": "GPU0",
+   "importer": "GPU1",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x0"
+   },
+   "import": {
+    "result": "VK_ERROR_INVALID_EXTERNAL_HANDLE",
+    "note": "no usable memory type on importer"
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": false,
+   "ok": true
+  },
+  "import-dmabuf-vram-gpu1to0": {
+   "test": "import",
+   "case": "dmabuf-vram",
+   "exporter": "GPU1",
+   "importer": "GPU0",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "importer_fd_props": {
+    "result": "VK_SUCCESS",
+    "type_bits": "0x0"
+   },
+   "import": {
+    "result": "VK_ERROR_INVALID_EXTERNAL_HANDLE",
+    "note": "no usable memory type on importer"
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": false,
+   "ok": true
+  },
+  "import-host-refused-gpu0": {
+   "test": "import",
+   "case": "host-refused",
+   "refuse_on": "0",
+   "same_device_control": false,
+   "readonly_import": {
+    "gpu0": {
+     "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "failed_at": "vkAllocateMemory(import host pointer)",
+     "host_ptr_type_bits": "0xc",
+     "refused": true
+    }
+   },
+   "allocations_right_after_refusal": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "host_import_4mib": "VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "host_bytes": 33554432,
+   "mlock": false,
+   "import_gpu1": {
+    "result": "VK_SUCCESS",
+    "mem_type": 2,
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "host_ptr_type_bits": "0xc"
+   },
+   "import_gpu0": {
+    "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+    "failed_at": "vkAllocateMemory(import host pointer)",
+    "host_ptr_type_bits": "0xc"
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "host_import_4mib": "VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": false,
+   "allocations_after_new_instance": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "ok": true
+  },
+  "import-host-refused-gpu1": {
+   "test": "import",
+   "case": "host-refused",
+   "refuse_on": "1",
+   "same_device_control": false,
+   "readonly_import": {
+    "gpu1": {
+     "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "failed_at": "vkAllocateMemory(import host pointer)",
+     "host_ptr_type_bits": "0xc",
+     "refused": true
+    }
+   },
+   "allocations_right_after_refusal": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "host_import_4mib": "VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    }
+   },
+   "host_bytes": 33554432,
+   "mlock": false,
+   "import_gpu1": {
+    "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+    "failed_at": "vkAllocateMemory(import host pointer)",
+    "host_ptr_type_bits": "0xc"
+   },
+   "import_gpu0": {
+    "result": "VK_SUCCESS",
+    "mem_type": 2,
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "host_ptr_type_bits": "0xc"
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+     "host_import_4mib": "VK_ERROR_OUT_OF_DEVICE_MEMORY"
+    }
+   },
+   "pass": false,
+   "allocations_after_new_instance": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "ok": true
+  },
+  "import-host": {
+   "test": "import",
+   "case": "host",
+   "same_device_control": false,
+   "host_bytes": 33554432,
+   "mlock": false,
+   "import_gpu1": {
+    "result": "VK_SUCCESS",
+    "mem_type": 2,
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "host_ptr_type_bits": "0xc"
+   },
+   "import_gpu0": {
+    "result": "VK_SUCCESS",
+    "mem_type": 2,
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "host_ptr_type_bits": "0xc"
+   },
+   "gpu1_write_cpu_read": {
+    "bytes": 16777216,
+    "bad_words": 0,
+    "match": true
+   },
+   "gpu1_write_gpu0_read_vram": {
+    "bytes": 16777216,
+    "bad_words": 0,
+    "first_bad_byte": -1,
+    "match": true
+   },
+   "gpu0_write_cpu_read": {
+    "bytes": 16777216,
+    "bad_words": 0,
+    "match": true
+   },
+   "cpu_write_gpu0_read": {
+    "bytes": 16777216,
+    "bad_words": 0,
+    "first_bad_byte": -1,
+    "match": true
+   },
+   "cpu_write_gpu1_read": {
+    "bytes": 16777216,
+    "bad_words": 0,
+    "first_bad_byte": -1,
+    "match": true
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-opaque-sysmem-control": {
+   "test": "import",
+   "case": "opaque-sysmem",
+   "exporter": "GPU1",
+   "importer": "GPU1",
+   "same_device_control": true,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-opaque-sysmem-gpu0to1": {
+   "test": "import",
+   "case": "opaque-sysmem",
+   "exporter": "GPU0",
+   "importer": "GPU1",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-opaque-sysmem-gpu1to0": {
+   "test": "import",
+   "case": "opaque-sysmem",
+   "exporter": "GPU1",
+   "importer": "GPU0",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "HOST_VISIBLE|HOST_COHERENT",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-opaque-vram-control": {
+   "test": "import",
+   "case": "opaque-vram",
+   "exporter": "GPU1",
+   "importer": "GPU1",
+   "same_device_control": true,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 0,
+     "first_bad_byte": -1,
+     "match": true
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "import-opaque-vram-gpu0to1": {
+   "test": "import",
+   "case": "opaque-vram",
+   "exporter": "GPU0",
+   "importer": "GPU1",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 4194304,
+     "first_bad_byte": 0,
+     "match": false
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 4194304,
+     "first_bad_byte": 0,
+     "match": false
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": false,
+   "ok": true
+  },
+  "import-opaque-vram-gpu1to0": {
+   "test": "import",
+   "case": "opaque-vram",
+   "exporter": "GPU1",
+   "importer": "GPU0",
+   "same_device_control": false,
+   "exporter_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "importer_caps": {
+    "exportable": true,
+    "importable": true,
+    "dedicated_only": false
+   },
+   "export_alloc": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "bytes": 16777216
+   },
+   "export_fd": "VK_SUCCESS",
+   "import": {
+    "result": "VK_SUCCESS",
+    "mem_flags": "DEVICE_LOCAL",
+    "data_first_write": {
+     "bytes": 16777216,
+     "bad_words": 4194304,
+     "first_bad_byte": 0,
+     "match": false
+    },
+    "data_after_rewrite": {
+     "bytes": 16777216,
+     "bad_words": 4194304,
+     "first_bad_byte": 0,
+     "match": false
+    }
+   },
+   "later_allocations": {
+    "gpu0": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    },
+    "gpu1": {
+     "alloc_64mib_vram": "VK_SUCCESS",
+     "host_import_4mib": "VK_SUCCESS"
+    }
+   },
+   "pass": false,
+   "ok": true
+  },
+  "info": {
+   "test": "info",
+   "gpus": [
+    {
+     "gpu": 0,
+     "name": "NVIDIA GeForce RTX 5070 Ti",
+     "driver": "NVIDIA 620.85.02",
+     "vulkan_api": "1.4.357",
+     "pcie_now": "Gen5 x16",
+     "pcie_max": "Gen5 x16",
+     "vk_budget_mib": 5458,
+     "vk_usage_mib": 0,
+     "vram_total_mib": 16303,
+     "vram_free_mib": 5441,
+     "gfx_family": 0,
+     "copy_family": 1,
+     "copy_engine_queue": true,
+     "timestamp_period_ns": 1,
+     "calibrated_timestamps": true,
+     "min_host_ptr_align": 4096,
+     "pcie_before_vulkan_open": "Gen5 x16"
+    },
+    {
+     "gpu": 1,
+     "name": "NVIDIA GeForce RTX 5070 Ti",
+     "driver": "NVIDIA 620.85.02",
+     "vulkan_api": "1.4.357",
+     "pcie_now": "Gen4 x4",
+     "pcie_max": "Gen4 x4",
+     "vk_budget_mib": 2166,
+     "vk_usage_mib": 0,
+     "vram_total_mib": 16303,
+     "vram_free_mib": 2166,
+     "gfx_family": 0,
+     "copy_family": 1,
+     "copy_engine_queue": true,
+     "timestamp_period_ns": 1,
+     "calibrated_timestamps": true,
+     "min_host_ptr_align": 4096,
+     "pcie_before_vulkan_open": "Gen1 x4"
+    }
+   ],
+   "same_device_uuid": false,
+   "same_driver_uuid": true,
+   "vram_ok_for_tests": true,
+   "ok": true
+  },
+  "linkgen-rgba8-82-gpu0": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 10,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu0",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu0",
+    "dispatch_ms": 2.474,
+    "iters": 1024,
+    "dispatches_per_s_alone": 526.6
+   },
+   "clock_drift_us": {
+    "gpu1": -113.9,
+    "gpu0": -159.3
+   },
+   "result": {
+    "frames_total": 825,
+    "frames_counted": 783,
+    "wall_s": 10.01,
+    "copies_per_s": 82.51,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 783,
+     "mean": 2.443,
+     "p50": 2.061,
+     "p95": 8.097,
+     "p99": 8.106,
+     "min": 2.061,
+     "max": 8.134
+    },
+    "gpu0_copy_in_ms": {
+     "n": 783,
+     "mean": 0.436,
+     "p50": 0.427,
+     "p95": 0.526,
+     "p99": 0.602,
+     "min": 0.371,
+     "max": 0.778
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 34.569,
+    "handoff_ms": {
+     "n": 783,
+     "mean": 0.125,
+     "p50": 0.114,
+     "p95": 0.177,
+     "p99": 0.654,
+     "min": 0.031,
+     "max": 0.968
+    },
+    "cpu_wake_ms": {
+     "n": 783,
+     "mean": 0.1,
+     "p50": 0.101,
+     "p95": 0.147,
+     "p99": 0.169,
+     "min": 0.041,
+     "max": 0.187
+    },
+    "copy_e2e_ms": {
+     "n": 783,
+     "mean": 3.004,
+     "p50": 2.609,
+     "p95": 8.624,
+     "p99": 8.736,
+     "min": 2.496,
+     "max": 8.881
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 783,
+     "mean": 3.054,
+     "p50": 2.633,
+     "p95": 8.673,
+     "p99": 8.823,
+     "min": 2.48,
+     "max": 14.217
+    },
+    "cpu_pct_one_core": 10.6,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 526.6,
+    "dispatches_per_s_during_copy": 828.8,
+    "load_slowdown_pct": -57.4
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 99,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 99.9,
+     "pcie_tx_avg_mbs": 270.8,
+     "pcie_rx_avg_mbs": 1994.1,
+     "power_avg_w": 186.6
+    },
+    "gpu1": {
+     "samples": 100,
+     "pcie_gen_min": 2,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 19.7,
+     "pcie_tx_avg_mbs": 1296.2,
+     "pcie_rx_avg_mbs": 1.4,
+     "power_avg_w": 42.2
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen2": {
+     "n": 49,
+     "mean": 7.991,
+     "p50": 8.097,
+     "p95": 8.114,
+     "p99": 8.129,
+     "min": 3.38,
+     "max": 8.134
+    },
+    "gen4": {
+     "n": 776,
+     "mean": 2.072,
+     "p50": 2.061,
+     "p95": 2.066,
+     "p99": 2.079,
+     "min": 2.061,
+     "max": 5.947
+    }
+   },
+   "ok": true
+  },
+  "linkgen-rgba8-82-gpu1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 10,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "gpu1",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "load_gen": {
+    "gpu": "gpu1",
+    "dispatch_ms": 1.895,
+    "iters": 4045,
+    "dispatches_per_s_alone": 530
+   },
+   "clock_drift_us": {
+    "gpu1": -115.4,
+    "gpu0": -159.9
+   },
+   "result": {
+    "frames_total": 825,
+    "frames_counted": 783,
+    "wall_s": 10.011,
+    "copies_per_s": 82.51,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 783,
+     "mean": 2.062,
+     "p50": 2.061,
+     "p95": 2.064,
+     "p99": 2.067,
+     "min": 2.061,
+     "max": 2.107
+    },
+    "gpu0_copy_in_ms": {
+     "n": 783,
+     "mean": 0.459,
+     "p50": 0.452,
+     "p95": 0.537,
+     "p99": 0.596,
+     "min": 0.376,
+     "max": 0.666
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 32.653,
+    "handoff_ms": {
+     "n": 783,
+     "mean": 0.126,
+     "p50": 0.121,
+     "p95": 0.184,
+     "p99": 0.223,
+     "min": 0.017,
+     "max": 1.865
+    },
+    "cpu_wake_ms": {
+     "n": 783,
+     "mean": 0.096,
+     "p50": 0.095,
+     "p95": 0.138,
+     "p99": 0.146,
+     "min": 0.039,
+     "max": 0.185
+    },
+    "copy_e2e_ms": {
+     "n": 783,
+     "mean": 2.647,
+     "p50": 2.638,
+     "p95": 2.759,
+     "p99": 2.837,
+     "min": 2.484,
+     "max": 4.468
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 783,
+     "mean": 3.366,
+     "p50": 3.361,
+     "p95": 3.89,
+     "p99": 3.974,
+     "min": 2.665,
+     "max": 5.208
+    },
+    "cpu_pct_one_core": 9.7,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "load_effect": {
+    "dispatches_per_s_alone": 530,
+    "dispatches_per_s_during_copy": 522.8,
+    "load_slowdown_pct": 1.4
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 100,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 72.4,
+     "pcie_tx_avg_mbs": 283.9,
+     "pcie_rx_avg_mbs": 1946.4,
+     "power_avg_w": 123.7
+    },
+    "gpu1": {
+     "samples": 100,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 100,
+     "pcie_tx_avg_mbs": 1327.3,
+     "pcie_rx_avg_mbs": 2.5,
+     "power_avg_w": 223
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 825,
+     "mean": 2.062,
+     "p50": 2.061,
+     "p95": 2.064,
+     "p99": 2.067,
+     "min": 2.061,
+     "max": 2.107
+    }
+   },
+   "ok": true
+  },
+  "linkgen-rgba8-82-none": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 10,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -105.6,
+    "gpu0": -138
+   },
+   "result": {
+    "frames_total": 825,
+    "frames_counted": 783,
+    "wall_s": 10.01,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 783,
+     "mean": 2.434,
+     "p50": 2.061,
+     "p95": 8.097,
+     "p99": 8.105,
+     "min": 2.061,
+     "max": 8.117
+    },
+    "gpu0_copy_in_ms": {
+     "n": 783,
+     "mean": 0.474,
+     "p50": 0.463,
+     "p95": 0.572,
+     "p99": 0.63,
+     "min": 0.383,
+     "max": 0.961
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 31.865,
+    "handoff_ms": {
+     "n": 783,
+     "mean": 0.134,
+     "p50": 0.131,
+     "p95": 0.187,
+     "p99": 0.212,
+     "min": 0.023,
+     "max": 0.801
+    },
+    "cpu_wake_ms": {
+     "n": 783,
+     "mean": 0.089,
+     "p50": 0.09,
+     "p95": 0.135,
+     "p99": 0.162,
+     "min": 0.031,
+     "max": 0.194
+    },
+    "copy_e2e_ms": {
+     "n": 783,
+     "mean": 3.042,
+     "p50": 2.662,
+     "p95": 8.677,
+     "p99": 8.803,
+     "min": 2.512,
+     "max": 8.908
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 783,
+     "mean": 3.088,
+     "p50": 2.692,
+     "p95": 8.741,
+     "p99": 8.889,
+     "min": 2.483,
+     "max": 14.096
+    },
+    "cpu_pct_one_core": 9.5,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 100,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.9,
+     "pcie_tx_avg_mbs": 407.5,
+     "pcie_rx_avg_mbs": 1918.7,
+     "power_avg_w": 164.9
+    },
+    "gpu1": {
+     "samples": 100,
+     "pcie_gen_min": 2,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 20.2,
+     "pcie_tx_avg_mbs": 1323.2,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 44.3
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen2": {
+     "n": 50,
+     "mean": 7.88,
+     "p50": 8.097,
+     "p95": 8.115,
+     "p99": 8.117,
+     "min": 2.07,
+     "max": 8.117
+    },
+    "gen4": {
+     "n": 775,
+     "mean": 2.062,
+     "p50": 2.061,
+     "p95": 2.066,
+     "p99": 2.072,
+     "min": 2.061,
+     "max": 2.253
+    }
+   },
+   "ok": true
+  },
+  "sync-cpu-fence": {
+   "test": "sync",
+   "method": "cpu-fence",
+   "iters": 300,
+   "gpu1_work_copies": 1,
+   "gpu1_copy_bytes_each": 524288,
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 290,
+     "mean": 0.0262,
+     "p50": 0.0232,
+     "p95": 0.0381,
+     "p99": 0.056,
+     "min": 0.0188,
+     "max": 0.3727
+    },
+    "gpu1_done_to_cpu_wake_ms": {
+     "n": 290,
+     "mean": 0.0198,
+     "p50": 0.0171,
+     "p95": 0.0293,
+     "p99": 0.0402,
+     "min": 0.014,
+     "max": 0.3654
+    },
+    "round_trip_ms": {
+     "n": 290,
+     "mean": 0.0807,
+     "p50": 0.0776,
+     "p95": 0.1009,
+     "p99": 0.1106,
+     "min": 0.057,
+     "max": 0.5819
+    },
+    "gpu1_work_ms": {
+     "n": 290,
+     "mean": 0.0044,
+     "p50": 0.0044,
+     "p95": 0.0044,
+     "p99": 0.0044,
+     "min": 0.0044,
+     "max": 0.0048
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.6
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-cpu-spin": {
+   "test": "sync",
+   "method": "cpu-spin",
+   "iters": 300,
+   "gpu1_work_copies": 1,
+   "gpu1_copy_bytes_each": 524288,
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 290,
+     "mean": 0.0109,
+     "p50": 0.002,
+     "p95": 0.0315,
+     "p99": 0.046,
+     "min": 0,
+     "max": 0.6871
+    },
+    "gpu1_done_to_cpu_wake_ms": {
+     "n": 290,
+     "mean": 0.0038,
+     "p50": 0.0009,
+     "p95": 0.0017,
+     "p99": 0.0279,
+     "min": -0.0001,
+     "max": 0.6824
+    },
+    "round_trip_ms": {
+     "n": 290,
+     "mean": 0.0722,
+     "p50": 0.0618,
+     "p95": 0.1033,
+     "p99": 0.1322,
+     "min": 0.0347,
+     "max": 1.2196
+    },
+    "gpu1_work_ms": {
+     "n": 290,
+     "mean": 0.0045,
+     "p50": 0.0045,
+     "p95": 0.0045,
+     "p99": 0.0046,
+     "min": 0.0045,
+     "max": 0.0052
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 2.05
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-cpu-timeline": {
+   "test": "sync",
+   "method": "cpu-timeline",
+   "iters": 300,
+   "gpu1_work_copies": 1,
+   "gpu1_copy_bytes_each": 524288,
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 290,
+     "mean": 0.0264,
+     "p50": 0.0238,
+     "p95": 0.0353,
+     "p99": 0.0492,
+     "min": 0.0187,
+     "max": 0.3088
+    },
+    "gpu1_done_to_cpu_wake_ms": {
+     "n": 290,
+     "mean": 0.0203,
+     "p50": 0.0179,
+     "p95": 0.0302,
+     "p99": 0.041,
+     "min": 0.0142,
+     "max": 0.3007
+    },
+    "round_trip_ms": {
+     "n": 290,
+     "mean": 0.0817,
+     "p50": 0.0777,
+     "p95": 0.1006,
+     "p99": 0.1141,
+     "min": 0.0546,
+     "max": 0.6523
+    },
+    "gpu1_work_ms": {
+     "n": 290,
+     "mean": 0.0045,
+     "p50": 0.0045,
+     "p95": 0.0045,
+     "p99": 0.0046,
+     "min": 0.0045,
+     "max": 0.0049
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.57
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-opaque-timeline": {
+   "test": "sync",
+   "method": "opaque-timeline",
+   "iters": 300,
+   "gpu1_work_copies": 1,
+   "gpu1_copy_bytes_each": 524288,
+   "caps": {
+    "gpu1": {
+     "exportable": true,
+     "importable": true
+    },
+    "gpu0": {
+     "exportable": true,
+     "importable": true
+    }
+   },
+   "export": "VK_SUCCESS",
+   "import": "VK_SUCCESS",
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 290,
+     "mean": 0.0747,
+     "p50": 0.0071,
+     "p95": 0.4638,
+     "p99": 0.6517,
+     "min": -0.0003,
+     "max": 1.05
+    },
+    "round_trip_ms": {
+     "n": 290,
+     "mean": 0.1341,
+     "p50": 0.0655,
+     "p95": 0.5203,
+     "p99": 0.7139,
+     "min": 0.0369,
+     "max": 1.0961
+    },
+    "gpu1_work_ms": {
+     "n": 290,
+     "mean": 0.0045,
+     "p50": 0.0045,
+     "p95": 0.0045,
+     "p99": 0.0045,
+     "min": 0.0045,
+     "max": 0.0049
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.6
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-proof-cpu-timeline": {
+   "test": "sync",
+   "method": "cpu-timeline",
+   "iters": 60,
+   "gpu1_work_copies": 40,
+   "gpu1_copy_bytes_each": 33554432,
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 50,
+     "mean": 0.0571,
+     "p50": 0.0565,
+     "p95": 0.0662,
+     "p99": 0.0682,
+     "min": 0.0382,
+     "max": 0.069
+    },
+    "gpu1_done_to_cpu_wake_ms": {
+     "n": 50,
+     "mean": 0.0403,
+     "p50": 0.0401,
+     "p95": 0.0485,
+     "p99": 0.0507,
+     "min": 0.0273,
+     "max": 0.0508
+    },
+    "round_trip_ms": {
+     "n": 50,
+     "mean": 10.2459,
+     "p50": 10.2436,
+     "p95": 10.2797,
+     "p99": 10.2829,
+     "min": 10.2082,
+     "max": 10.2851
+    },
+    "gpu1_work_ms": {
+     "n": 50,
+     "mean": 10.1202,
+     "p50": 10.1209,
+     "p95": 10.1293,
+     "p99": 10.1312,
+     "min": 10.0716,
+     "max": 10.1313
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.54
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-proof-none": {
+   "test": "sync",
+   "method": "none",
+   "iters": 60,
+   "gpu1_work_copies": 40,
+   "gpu1_copy_bytes_each": 33554432,
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 50,
+     "mean": -10.1248,
+     "p50": -10.1222,
+     "p95": -10.1139,
+     "p99": -10.0931,
+     "min": -10.2828,
+     "max": -10.0762
+    },
+    "round_trip_ms": {
+     "n": 50,
+     "mean": 10.1888,
+     "p50": 10.1826,
+     "p95": 10.2154,
+     "p99": 10.2842,
+     "min": 10.1595,
+     "max": 10.3419
+    },
+    "gpu1_work_ms": {
+     "n": 50,
+     "mean": 10.1225,
+     "p50": 10.1189,
+     "p95": 10.1308,
+     "p99": 10.2066,
+     "min": 10.0927,
+     "max": 10.2788
+    },
+    "gpu0_started_before_gpu1_done": 50,
+    "gpu0_really_waited": false,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.57
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-proof-opaque-timeline": {
+   "test": "sync",
+   "method": "opaque-timeline",
+   "iters": 60,
+   "gpu1_work_copies": 40,
+   "gpu1_copy_bytes_each": 33554432,
+   "caps": {
+    "gpu1": {
+     "exportable": true,
+     "importable": true
+    },
+    "gpu0": {
+     "exportable": true,
+     "importable": true
+    }
+   },
+   "export": "VK_SUCCESS",
+   "import": "VK_SUCCESS",
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 50,
+     "mean": 0.0116,
+     "p50": 0.0118,
+     "p95": 0.0173,
+     "p99": 0.0184,
+     "min": 0.0025,
+     "max": 0.0187
+    },
+    "round_trip_ms": {
+     "n": 50,
+     "mean": 10.2106,
+     "p50": 10.2088,
+     "p95": 10.2403,
+     "p99": 10.2588,
+     "min": 10.1808,
+     "max": 10.2623
+    },
+    "gpu1_work_ms": {
+     "n": 50,
+     "mean": 10.1211,
+     "p50": 10.1213,
+     "p95": 10.1292,
+     "p99": 10.1329,
+     "min": 10.1101,
+     "max": 10.134
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.07,
+     "gpu0": 1.54
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-proof-syncfd": {
+   "test": "sync",
+   "method": "syncfd",
+   "iters": 60,
+   "gpu1_work_copies": 40,
+   "gpu1_copy_bytes_each": 33554432,
+   "caps": {
+    "gpu1": {
+     "exportable": true,
+     "importable": true
+    },
+    "gpu0": {
+     "exportable": true,
+     "importable": true
+    }
+   },
+   "export": "VK_SUCCESS",
+   "import": "VK_SUCCESS",
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 50,
+     "mean": 0.1034,
+     "p50": 0.0409,
+     "p95": 0.5777,
+     "p99": 0.859,
+     "min": 0.0322,
+     "max": 0.9099
+    },
+    "round_trip_ms": {
+     "n": 50,
+     "mean": 10.3063,
+     "p50": 10.246,
+     "p95": 10.7918,
+     "p99": 11.0493,
+     "min": 10.1918,
+     "max": 11.0979
+    },
+    "gpu1_work_ms": {
+     "n": 50,
+     "mean": 10.1232,
+     "p50": 10.1237,
+     "p95": 10.1316,
+     "p99": 10.1378,
+     "min": 10.0796,
+     "max": 10.1392
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.1,
+     "gpu0": 1.6
+    }
+   },
+   "pass": true,
+   "ok": true
+  },
+  "sync-syncfd": {
+   "test": "sync",
+   "method": "syncfd",
+   "iters": 300,
+   "gpu1_work_copies": 1,
+   "gpu1_copy_bytes_each": 524288,
+   "caps": {
+    "gpu1": {
+     "exportable": true,
+     "importable": true
+    },
+    "gpu0": {
+     "exportable": true,
+     "importable": true
+    }
+   },
+   "export": "VK_SUCCESS",
+   "import": "VK_SUCCESS",
+   "result": {
+    "gpu1_done_to_gpu0_start_ms": {
+     "n": 290,
+     "mean": 0.0327,
+     "p50": 0.0288,
+     "p95": 0.0483,
+     "p99": 0.0658,
+     "min": 0.017,
+     "max": 0.2593
+    },
+    "round_trip_ms": {
+     "n": 290,
+     "mean": 0.0984,
+     "p50": 0.0903,
+     "p95": 0.1172,
+     "p99": 0.1718,
+     "min": 0.0594,
+     "max": 1.543
+    },
+    "gpu1_work_ms": {
+     "n": 290,
+     "mean": 0.0047,
+     "p50": 0.0045,
+     "p95": 0.0054,
+     "p99": 0.0056,
+     "min": 0.0045,
+     "max": 0.0057
+    },
+    "gpu0_started_before_gpu1_done": 0,
+    "gpu0_really_waited": true,
+    "calibration_max_deviation_us": {
+     "gpu1": 3.33,
+     "gpu0": 1.6
+    }
+   },
+   "pass": true,
+   "ok": true
+  }
+ },
+ "repeats": {
+  "bw-rgba16f-r0-1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36,
+    "gpu0": -58.1
+   },
+   "result": {
+    "frames_total": 827,
+    "frames_counted": 728,
+    "wall_s": 4.016,
+    "copies_per_s": 207.31,
+    "throughput_gbs": 6.114,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 728,
+     "mean": 4.221,
+     "p50": 4.191,
+     "p95": 4.413,
+     "p99": 4.486,
+     "min": 4.123,
+     "max": 4.618
+    },
+    "gpu0_copy_in_ms": {
+     "n": 728,
+     "mean": 1.114,
+     "p50": 1.115,
+     "p95": 1.375,
+     "p99": 1.461,
+     "min": 0.774,
+     "max": 1.562
+    },
+    "gpu1_copy_out_gbs_p50": 7.037,
+    "gpu0_copy_in_gbs_p50": 26.448,
+    "handoff_ms": {
+     "n": 728,
+     "mean": 0.156,
+     "p50": 0.152,
+     "p95": 0.22,
+     "p99": 0.263,
+     "min": 0.056,
+     "max": 1.661
+    },
+    "cpu_wake_ms": {
+     "n": 728,
+     "mean": 0.076,
+     "p50": 0.075,
+     "p95": 0.106,
+     "p99": 0.13,
+     "min": 0.036,
+     "max": 0.165
+    },
+    "copy_e2e_ms": {
+     "n": 728,
+     "mean": 5.491,
+     "p50": 5.496,
+     "p95": 5.828,
+     "p99": 5.985,
+     "min": 5.021,
+     "max": 7.112
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 728,
+     "mean": 12.277,
+     "p50": 12.537,
+     "p95": 13.101,
+     "p99": 13.916,
+     "min": 5.188,
+     "max": 14.441
+    },
+    "cpu_pct_one_core": 26.9,
+    "verify": {
+     "frames_checked": 26,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.5,
+     "pcie_tx_avg_mbs": 1051.5,
+     "pcie_rx_avg_mbs": 8187.7,
+     "power_avg_w": 163.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 81.6,
+     "pcie_tx_avg_mbs": 6709.3,
+     "pcie_rx_avg_mbs": 1.9,
+     "power_avg_w": 55.9
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 827,
+     "mean": 4.222,
+     "p50": 4.191,
+     "p95": 4.414,
+     "p99": 4.522,
+     "min": 4.123,
+     "max": 4.618
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-r0-2": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.5,
+    "gpu0": -56.8
+   },
+   "result": {
+    "frames_total": 841,
+    "frames_counted": 736,
+    "wall_s": 4.013,
+    "copies_per_s": 210.18,
+    "throughput_gbs": 6.199,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 736,
+     "mean": 4.179,
+     "p50": 4.152,
+     "p95": 4.313,
+     "p99": 4.423,
+     "min": 4.123,
+     "max": 4.741
+    },
+    "gpu0_copy_in_ms": {
+     "n": 736,
+     "mean": 1.048,
+     "p50": 1.032,
+     "p95": 1.243,
+     "p99": 1.359,
+     "min": 0.832,
+     "max": 1.661
+    },
+    "gpu1_copy_out_gbs_p50": 7.103,
+    "gpu0_copy_in_gbs_p50": 28.586,
+    "handoff_ms": {
+     "n": 736,
+     "mean": 0.149,
+     "p50": 0.144,
+     "p95": 0.21,
+     "p99": 0.246,
+     "min": 0.07,
+     "max": 0.757
+    },
+    "cpu_wake_ms": {
+     "n": 736,
+     "mean": 0.077,
+     "p50": 0.072,
+     "p95": 0.124,
+     "p99": 0.143,
+     "min": 0.039,
+     "max": 0.585
+    },
+    "copy_e2e_ms": {
+     "n": 736,
+     "mean": 5.375,
+     "p50": 5.351,
+     "p95": 5.623,
+     "p99": 5.976,
+     "min": 5.079,
+     "max": 6.754
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 736,
+     "mean": 12.163,
+     "p50": 12.408,
+     "p95": 12.987,
+     "p99": 13.702,
+     "min": 5.217,
+     "max": 13.828
+    },
+    "cpu_pct_one_core": 26,
+    "verify": {
+     "frames_checked": 27,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 80.7,
+     "pcie_tx_avg_mbs": 807.5,
+     "pcie_rx_avg_mbs": 7931.3,
+     "power_avg_w": 123.9
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 81.2,
+     "pcie_tx_avg_mbs": 6716.6,
+     "pcie_rx_avg_mbs": 2,
+     "power_avg_w": 55.4
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 841,
+     "mean": 4.18,
+     "p50": 4.152,
+     "p95": 4.318,
+     "p99": 4.427,
+     "min": 4.123,
+     "max": 4.741
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-r0-3": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen2 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.9,
+    "gpu0": -56
+   },
+   "result": {
+    "frames_total": 836,
+    "frames_counted": 732,
+    "wall_s": 4.013,
+    "copies_per_s": 208.98,
+    "throughput_gbs": 6.163,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 732,
+     "mean": 4.18,
+     "p50": 4.152,
+     "p95": 4.316,
+     "p99": 4.406,
+     "min": 4.123,
+     "max": 4.64
+    },
+    "gpu0_copy_in_ms": {
+     "n": 732,
+     "mean": 1.043,
+     "p50": 1.023,
+     "p95": 1.24,
+     "p99": 1.356,
+     "min": 0.801,
+     "max": 1.557
+    },
+    "gpu1_copy_out_gbs_p50": 7.103,
+    "gpu0_copy_in_gbs_p50": 28.829,
+    "handoff_ms": {
+     "n": 732,
+     "mean": 0.145,
+     "p50": 0.141,
+     "p95": 0.196,
+     "p99": 0.233,
+     "min": 0.063,
+     "max": 1.765
+    },
+    "cpu_wake_ms": {
+     "n": 732,
+     "mean": 0.074,
+     "p50": 0.07,
+     "p95": 0.114,
+     "p99": 0.139,
+     "min": 0.04,
+     "max": 0.27
+    },
+    "copy_e2e_ms": {
+     "n": 732,
+     "mean": 5.368,
+     "p50": 5.343,
+     "p95": 5.642,
+     "p99": 5.801,
+     "min": 5.043,
+     "max": 6.991
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 732,
+     "mean": 12.16,
+     "p50": 12.412,
+     "p95": 12.872,
+     "p99": 13.587,
+     "min": 5.112,
+     "max": 14.157
+    },
+    "cpu_pct_one_core": 26.4,
+    "verify": {
+     "frames_checked": 27,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 79.5,
+     "pcie_tx_avg_mbs": 896.6,
+     "pcie_rx_avg_mbs": 7871.2,
+     "power_avg_w": 123.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 80.3,
+     "pcie_tx_avg_mbs": 6641.8,
+     "pcie_rx_avg_mbs": 2,
+     "power_avg_w": 55.2
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 836,
+     "mean": 4.181,
+     "p50": 4.153,
+     "p95": 4.32,
+     "p99": 4.402,
+     "min": 4.123,
+     "max": 4.64
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-r82.5-1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.2,
+    "gpu0": -56.9
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.012,
+    "copies_per_s": 82.49,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.14,
+     "p50": 4.124,
+     "p95": 4.24,
+     "p99": 4.417,
+     "min": 4.123,
+     "max": 4.449
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 1.069,
+     "p50": 1.067,
+     "p95": 1.307,
+     "p99": 1.389,
+     "min": 0.77,
+     "max": 1.396
+    },
+    "gpu1_copy_out_gbs_p50": 7.151,
+    "gpu0_copy_in_gbs_p50": 27.637,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.174,
+     "p50": 0.173,
+     "p95": 0.227,
+     "p99": 0.243,
+     "min": 0.081,
+     "max": 0.244
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.064,
+     "p50": 0.063,
+     "p95": 0.098,
+     "p99": 0.107,
+     "min": 0.034,
+     "max": 0.127
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.383,
+     "p50": 5.363,
+     "p95": 5.645,
+     "p99": 5.796,
+     "min": 5.04,
+     "max": 5.966
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 5.95,
+     "p50": 5.448,
+     "p95": 9.725,
+     "p99": 13.982,
+     "min": 5.107,
+     "max": 14.347
+    },
+    "cpu_pct_one_core": 14.8,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 97.1,
+     "pcie_tx_avg_mbs": 544.7,
+     "pcie_rx_avg_mbs": 3800.2,
+     "power_avg_w": 160.3
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 34.1,
+     "pcie_tx_avg_mbs": 2497.9,
+     "pcie_rx_avg_mbs": 1.2,
+     "power_avg_w": 51.1
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.142,
+     "p50": 4.124,
+     "p95": 4.278,
+     "p99": 4.413,
+     "min": 4.123,
+     "max": 4.449
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-r82.5-2": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.6,
+    "gpu0": -56.4
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.012,
+    "copies_per_s": 82.49,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.128,
+     "p50": 4.123,
+     "p95": 4.139,
+     "p99": 4.215,
+     "min": 4.123,
+     "max": 4.31
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.956,
+     "p50": 0.936,
+     "p95": 1.177,
+     "p99": 1.259,
+     "min": 0.795,
+     "max": 1.369
+    },
+    "gpu1_copy_out_gbs_p50": 7.152,
+    "gpu0_copy_in_gbs_p50": 31.497,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.164,
+     "p50": 0.162,
+     "p95": 0.219,
+     "p99": 0.238,
+     "min": 0.093,
+     "max": 0.27
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.064,
+     "p50": 0.062,
+     "p95": 0.098,
+     "p99": 0.121,
+     "min": 0.033,
+     "max": 0.143
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.248,
+     "p50": 5.223,
+     "p95": 5.494,
+     "p99": 5.614,
+     "min": 5.048,
+     "max": 5.683
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 5.757,
+     "p50": 5.299,
+     "p95": 9.456,
+     "p99": 13.579,
+     "min": 5.111,
+     "max": 13.913
+    },
+    "cpu_pct_one_core": 14.3,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 73,
+     "pcie_tx_avg_mbs": 434.1,
+     "pcie_rx_avg_mbs": 3257.9,
+     "power_avg_w": 121.9
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 31.7,
+     "pcie_tx_avg_mbs": 2502.5,
+     "pcie_rx_avg_mbs": 1.5,
+     "power_avg_w": 51.5
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.129,
+     "p50": 4.123,
+     "p95": 4.144,
+     "p99": 4.259,
+     "min": 4.123,
+     "max": 4.31
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba16f-r82.5-3": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA16F",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 29491200,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.1,
+    "gpu0": -55.5
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.012,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 2.433,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 4.128,
+     "p50": 4.123,
+     "p95": 4.13,
+     "p99": 4.255,
+     "min": 4.123,
+     "max": 4.295
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.941,
+     "p50": 0.927,
+     "p95": 1.087,
+     "p99": 1.199,
+     "min": 0.783,
+     "max": 1.275
+    },
+    "gpu1_copy_out_gbs_p50": 7.152,
+    "gpu0_copy_in_gbs_p50": 31.814,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.149,
+     "p50": 0.148,
+     "p95": 0.193,
+     "p99": 0.211,
+     "min": 0.073,
+     "max": 0.23
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.059,
+     "p50": 0.057,
+     "p95": 0.085,
+     "p99": 0.099,
+     "min": 0.031,
+     "max": 0.134
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 5.218,
+     "p50": 5.206,
+     "p95": 5.381,
+     "p99": 5.482,
+     "min": 5.06,
+     "max": 5.608
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 5.683,
+     "p50": 5.282,
+     "p95": 9.352,
+     "p99": 13.617,
+     "min": 5.125,
+     "max": 13.816
+    },
+    "cpu_pct_one_core": 13.6,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 70.6,
+     "pcie_tx_avg_mbs": 507.6,
+     "pcie_rx_avg_mbs": 3135.1,
+     "power_avg_w": 122.4
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 31.8,
+     "pcie_tx_avg_mbs": 2459.5,
+     "pcie_rx_avg_mbs": 1.2,
+     "power_avg_w": 51
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 4.13,
+     "p50": 4.123,
+     "p95": 4.135,
+     "p99": 4.268,
+     "min": 4.123,
+     "max": 4.502
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r0-1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen1 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -35.8,
+    "gpu0": -57
+   },
+   "result": {
+    "frames_total": 1708,
+    "frames_counted": 1496,
+    "wall_s": 4.008,
+    "copies_per_s": 427.08,
+    "throughput_gbs": 6.298,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1496,
+     "mean": 2.106,
+     "p50": 2.085,
+     "p95": 2.209,
+     "p99": 2.265,
+     "min": 2.061,
+     "max": 2.423
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1496,
+     "mean": 0.55,
+     "p50": 0.542,
+     "p95": 0.688,
+     "p99": 0.737,
+     "min": 0.397,
+     "max": 0.935
+    },
+    "gpu1_copy_out_gbs_p50": 7.072,
+    "gpu0_copy_in_gbs_p50": 27.228,
+    "handoff_ms": {
+     "n": 1496,
+     "mean": 0.132,
+     "p50": 0.122,
+     "p95": 0.196,
+     "p99": 0.31,
+     "min": 0.049,
+     "max": 1.309
+    },
+    "cpu_wake_ms": {
+     "n": 1496,
+     "mean": 0.071,
+     "p50": 0.068,
+     "p95": 0.113,
+     "p99": 0.128,
+     "min": 0.033,
+     "max": 0.182
+    },
+    "copy_e2e_ms": {
+     "n": 1496,
+     "mean": 2.787,
+     "p50": 2.773,
+     "p95": 3.009,
+     "p99": 3.208,
+     "min": 2.519,
+     "max": 3.951
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1496,
+     "mean": 6.096,
+     "p50": 6.203,
+     "p95": 6.643,
+     "p99": 7.02,
+     "min": 2.65,
+     "max": 7.335
+    },
+    "cpu_pct_one_core": 26.4,
+    "verify": {
+     "frames_checked": 54,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.5,
+     "pcie_tx_avg_mbs": 1025.4,
+     "pcie_rx_avg_mbs": 8141.1,
+     "power_avg_w": 167.2
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 84.4,
+     "pcie_tx_avg_mbs": 6797.6,
+     "pcie_rx_avg_mbs": 3.4,
+     "power_avg_w": 52.8
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1708,
+     "mean": 2.107,
+     "p50": 2.086,
+     "p95": 2.215,
+     "p99": 2.274,
+     "min": 2.061,
+     "max": 2.423
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r0-2": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.3,
+    "gpu0": -56.9
+   },
+   "result": {
+    "frames_total": 1697,
+    "frames_counted": 1483,
+    "wall_s": 4.017,
+    "copies_per_s": 423.45,
+    "throughput_gbs": 6.244,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1483,
+     "mean": 2.121,
+     "p50": 2.102,
+     "p95": 2.246,
+     "p99": 2.312,
+     "min": 2.061,
+     "max": 2.416
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1483,
+     "mean": 0.567,
+     "p50": 0.559,
+     "p95": 0.703,
+     "p99": 0.778,
+     "min": 0.389,
+     "max": 0.934
+    },
+    "gpu1_copy_out_gbs_p50": 7.016,
+    "gpu0_copy_in_gbs_p50": 26.399,
+    "handoff_ms": {
+     "n": 1483,
+     "mean": 0.131,
+     "p50": 0.122,
+     "p95": 0.196,
+     "p99": 0.406,
+     "min": 0.058,
+     "max": 0.929
+    },
+    "cpu_wake_ms": {
+     "n": 1483,
+     "mean": 0.067,
+     "p50": 0.066,
+     "p95": 0.096,
+     "p99": 0.124,
+     "min": 0.033,
+     "max": 0.362
+    },
+    "copy_e2e_ms": {
+     "n": 1483,
+     "mean": 2.819,
+     "p50": 2.805,
+     "p95": 3.085,
+     "p99": 3.303,
+     "min": 2.536,
+     "max": 3.719
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1483,
+     "mean": 6.148,
+     "p50": 6.249,
+     "p95": 6.724,
+     "p99": 7.008,
+     "min": 2.653,
+     "max": 7.48
+    },
+    "cpu_pct_one_core": 26.5,
+    "verify": {
+     "frames_checked": 54,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.8,
+     "pcie_tx_avg_mbs": 1041.7,
+     "pcie_rx_avg_mbs": 8329.2,
+     "power_avg_w": 168.8
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 85.9,
+     "pcie_tx_avg_mbs": 6850.2,
+     "pcie_rx_avg_mbs": 3.4,
+     "power_avg_w": 55.3
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1697,
+     "mean": 2.122,
+     "p50": 2.103,
+     "p95": 2.246,
+     "p99": 2.309,
+     "min": 2.061,
+     "max": 2.416
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r0-3": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 0,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.7,
+    "gpu0": -56.5
+   },
+   "result": {
+    "frames_total": 1732,
+    "frames_counted": 1513,
+    "wall_s": 4.013,
+    "copies_per_s": 431.26,
+    "throughput_gbs": 6.359,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 1513,
+     "mean": 2.087,
+     "p50": 2.068,
+     "p95": 2.175,
+     "p99": 2.238,
+     "min": 2.061,
+     "max": 2.309
+    },
+    "gpu0_copy_in_ms": {
+     "n": 1513,
+     "mean": 0.52,
+     "p50": 0.507,
+     "p95": 0.642,
+     "p99": 0.707,
+     "min": 0.411,
+     "max": 0.779
+    },
+    "gpu1_copy_out_gbs_p50": 7.131,
+    "gpu0_copy_in_gbs_p50": 29.095,
+    "handoff_ms": {
+     "n": 1513,
+     "mean": 0.119,
+     "p50": 0.113,
+     "p95": 0.168,
+     "p99": 0.287,
+     "min": 0.053,
+     "max": 1.073
+    },
+    "cpu_wake_ms": {
+     "n": 1513,
+     "mean": 0.065,
+     "p50": 0.063,
+     "p95": 0.087,
+     "p99": 0.11,
+     "min": 0.029,
+     "max": 0.198
+    },
+    "copy_e2e_ms": {
+     "n": 1513,
+     "mean": 2.726,
+     "p50": 2.707,
+     "p95": 2.908,
+     "p99": 3.152,
+     "min": 2.538,
+     "max": 4.014
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 1513,
+     "mean": 6.046,
+     "p50": 6.163,
+     "p95": 6.532,
+     "p99": 6.858,
+     "min": 2.664,
+     "max": 7.389
+    },
+    "cpu_pct_one_core": 25.5,
+    "verify": {
+     "frames_checked": 55,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 81.5,
+     "pcie_tx_avg_mbs": 1020.7,
+     "pcie_rx_avg_mbs": 7923,
+     "power_avg_w": 124.7
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 84.5,
+     "pcie_tx_avg_mbs": 7144.5,
+     "pcie_rx_avg_mbs": 3.5,
+     "power_avg_w": 55.5
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 1732,
+     "mean": 2.087,
+     "p50": 2.067,
+     "p95": 2.171,
+     "p99": 2.237,
+     "min": 2.061,
+     "max": 2.309
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r82.5-1": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.1,
+    "gpu0": -56.5
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.01,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.064,
+     "p50": 2.061,
+     "p95": 2.067,
+     "p99": 2.097,
+     "min": 2.061,
+     "max": 2.389
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.509,
+     "p50": 0.504,
+     "p95": 0.626,
+     "p99": 0.715,
+     "min": 0.379,
+     "max": 0.876
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 29.238,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.15,
+     "p50": 0.146,
+     "p95": 0.207,
+     "p99": 0.224,
+     "min": 0.057,
+     "max": 0.237
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.057,
+     "p50": 0.055,
+     "p95": 0.087,
+     "p99": 0.099,
+     "min": 0.025,
+     "max": 0.107
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 2.723,
+     "p50": 2.715,
+     "p95": 2.867,
+     "p99": 3.033,
+     "min": 2.548,
+     "max": 3.273
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 2.808,
+     "p50": 2.789,
+     "p95": 2.955,
+     "p99": 3.368,
+     "min": 2.586,
+     "max": 4.852
+    },
+    "cpu_pct_one_core": 9.9,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 40,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 98.6,
+     "pcie_tx_avg_mbs": 335.8,
+     "pcie_rx_avg_mbs": 2292.9,
+     "power_avg_w": 173.4
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16,
+     "pcie_tx_avg_mbs": 1382.8,
+     "pcie_rx_avg_mbs": 1.1,
+     "power_avg_w": 49.8
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.064,
+     "p50": 2.061,
+     "p95": 2.067,
+     "p99": 2.092,
+     "min": 2.061,
+     "max": 2.389
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r82.5-2": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -36.7,
+    "gpu0": -57.1
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.01,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.062,
+     "p50": 2.061,
+     "p95": 2.065,
+     "p99": 2.081,
+     "min": 2.061,
+     "max": 2.105
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.489,
+     "p50": 0.479,
+     "p95": 0.597,
+     "p99": 0.657,
+     "min": 0.387,
+     "max": 0.726
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 30.795,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.133,
+     "p50": 0.13,
+     "p95": 0.187,
+     "p99": 0.23,
+     "min": 0.048,
+     "max": 0.247
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.054,
+     "p50": 0.053,
+     "p95": 0.075,
+     "p99": 0.085,
+     "min": 0.027,
+     "max": 0.094
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 2.684,
+     "p50": 2.671,
+     "p95": 2.821,
+     "p99": 2.893,
+     "min": 2.499,
+     "max": 3.034
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 2.766,
+     "p50": 2.733,
+     "p95": 2.926,
+     "p99": 3.536,
+     "min": 2.533,
+     "max": 4.446
+    },
+    "cpu_pct_one_core": 9.6,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 39,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 90.5,
+     "pcie_tx_avg_mbs": 360.2,
+     "pcie_rx_avg_mbs": 2232.3,
+     "power_avg_w": 162.3
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16.1,
+     "pcie_tx_avg_mbs": 1316,
+     "pcie_rx_avg_mbs": 1.5,
+     "power_avg_w": 50.5
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.062,
+     "p50": 2.061,
+     "p95": 2.065,
+     "p99": 2.078,
+     "min": 2.061,
+     "max": 2.105
+    }
+   },
+   "ok": true
+  },
+  "bw-rgba8-r82.5-3": {
+   "test": "bw",
+   "config": {
+    "width": 2560,
+    "height": 1440,
+    "format": "RGBA8",
+    "mode": "pipelined",
+    "path": "hostptr",
+    "seconds": 4,
+    "rate_target": 82.5,
+    "slots": 3,
+    "load": "none",
+    "verify_every": 32
+   },
+   "frame_bytes": 14745600,
+   "gpu0_link_before_vulkan": "Gen5 x16",
+   "gpu1_link_before_vulkan": "Gen4 x4",
+   "gpu1_link_after_device_open": "Gen4 x4",
+   "host_mem_flags": {
+    "gpu1": "HOST_VISIBLE|HOST_COHERENT",
+    "gpu0": "HOST_VISIBLE|HOST_COHERENT"
+   },
+   "clock_drift_us": {
+    "gpu1": -37.5,
+    "gpu0": -61.2
+   },
+   "result": {
+    "frames_total": 330,
+    "frames_counted": 288,
+    "wall_s": 4.01,
+    "copies_per_s": 82.5,
+    "throughput_gbs": 1.217,
+    "meets_82_5": true,
+    "gpu1_copy_out_ms": {
+     "n": 288,
+     "mean": 2.063,
+     "p50": 2.061,
+     "p95": 2.066,
+     "p99": 2.114,
+     "min": 2.061,
+     "max": 2.205
+    },
+    "gpu0_copy_in_ms": {
+     "n": 288,
+     "mean": 0.443,
+     "p50": 0.428,
+     "p95": 0.563,
+     "p99": 0.692,
+     "min": 0.376,
+     "max": 0.715
+    },
+    "gpu1_copy_out_gbs_p50": 7.154,
+    "gpu0_copy_in_gbs_p50": 34.491,
+    "handoff_ms": {
+     "n": 288,
+     "mean": 0.13,
+     "p50": 0.128,
+     "p95": 0.189,
+     "p99": 0.206,
+     "min": 0.051,
+     "max": 0.414
+    },
+    "cpu_wake_ms": {
+     "n": 288,
+     "mean": 0.056,
+     "p50": 0.055,
+     "p95": 0.087,
+     "p99": 0.108,
+     "min": 0.027,
+     "max": 0.218
+    },
+    "copy_e2e_ms": {
+     "n": 288,
+     "mean": 2.636,
+     "p50": 2.618,
+     "p95": 2.777,
+     "p99": 2.95,
+     "min": 2.528,
+     "max": 3.102
+    },
+    "submit_to_gpu0_done_ms": {
+     "n": 288,
+     "mean": 2.77,
+     "p50": 2.69,
+     "p95": 3,
+     "p99": 4.187,
+     "min": 2.568,
+     "max": 11.335
+    },
+    "cpu_pct_one_core": 9.7,
+    "verify": {
+     "frames_checked": 11,
+     "bad_frames": 0,
+     "bad_pixels": 0,
+     "bad_list": [],
+     "pass": true
+    }
+   },
+   "monitor": {
+    "nvml": true,
+    "gpu0": {
+     "samples": 39,
+     "pcie_gen_min": 5,
+     "pcie_gen_max": 5,
+     "pcie_width_min": 16,
+     "pcie_width_max": 16,
+     "util_avg": 53.8,
+     "pcie_tx_avg_mbs": 277.9,
+     "pcie_rx_avg_mbs": 1826.2,
+     "power_avg_w": 115.3
+    },
+    "gpu1": {
+     "samples": 40,
+     "pcie_gen_min": 4,
+     "pcie_gen_max": 4,
+     "pcie_width_min": 4,
+     "pcie_width_max": 4,
+     "util_avg": 16.6,
+     "pcie_tx_avg_mbs": 1347.4,
+     "pcie_rx_avg_mbs": 2.2,
+     "power_avg_w": 49.6
+    }
+   },
+   "gpu1_copy_ms_by_link_gen_at_submit": {
+    "gen4": {
+     "n": 330,
+     "mean": 2.063,
+     "p50": 2.061,
+     "p95": 2.066,
+     "p99": 2.104,
+     "min": 2.061,
+     "max": 2.205
+    }
+   },
+   "ok": true
+  }
+ },
+ "note": "Raw output of tools/linktest/run_p0.sh plus 3 repeats of key bandwidth cases. GPU0 = display GPU (PCIe Gen5 x16), GPU1 = second GPU (chipset slot, Gen4 x4). Times in ms, rates in GB/s (1e9 B/s). See docs/P0-RESULTS.md."
+}
