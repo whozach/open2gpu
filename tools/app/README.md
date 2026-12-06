@@ -1,0 +1,102 @@
+# Open2GPU desktop app
+
+Turn two-GPU rendering on or off per game, launch games through the Open2GPU DXVK build, and watch
+both GPUs and the frame rate live. Design: [`docs/app-design.md`](../../docs/app-design.md).
+
+One Python process with a Qt Quick window (PySide6). No server, no network, no account, no root.
+
+## Run
+
+```sh
+tools/app/open2gpu                 # open the window (a second start brings it to the front)
+tools/app/open2gpu --page live     # open on a page: games | live | runs | settings
+tools/app/open2gpu list            # profiles
+tools/app/open2gpu env <profile>   # the variables a launch would set
+tools/app/open2gpu run <profile> [--wait]   # launch without the window; an open window shows it
+```
+
+Needs Python 3.11+ and PySide6 (tested with 6.12; Arch: `pyside6`), plus `gamescope` for hidden runs. GPU data
+comes from the bench runner's NVML sampler (`tools/bench/o2gbench/nvml.py`), so keep `tools/bench`
+next to `tools/app`.
+
+## Install (current user)
+
+```sh
+tools/app/install.sh               # menu entry "Open2GPU", icon, ~/.local/bin/open2gpu
+tools/app/install.sh --uninstall   # removes those three files; profiles and runs stay
+```
+
+The menu entry points at this folder; run the installer again if the folder moves.
+
+## First steps
+
+1. **Settings:** set the DXVK build folder (our `d3d11.dll` and `dxgi.dll`, the fork's
+   `out/win64/bin`), a Wine binary (Proton's `files/bin/wine` works) and, for the test, the path to
+   `d3d11smoke.exe` (`tools/d3d11smoke/build.sh win64`).
+2. **Games → Add → Smoke test**, then **Run test**. It renders d3d11smoke with Open2GPU on inside a
+   headless gamescope (nothing shows on any screen) at 60 fps, and the Live page shows both GPUs,
+   FPS, frame times and how many frames each GPU rendered.
+3. **Games → Add → Windows game** for a real game: pick its `.exe`, set the split, Launch.
+
+## Profiles
+
+Plain TOML, one file per game, in `$XDG_CONFIG_HOME/open2gpu/profiles/` (default
+`~/.config/open2gpu/profiles/`). Example:
+
+```toml
+name = "Demo Game"
+kind = "wine"                 # wine | native | test
+exe = "/games/Demo/Demo.exe"
+enabled = true                # Open2GPU on/off
+split = "2:3"                 # frames per round, GPU0:GPU1
+split_auto = false            # opt-in, reserved (O2G_SPLIT_AUTO)
+pacing = true                 # reserved (O2G_PACING)
+frames_in_flight = 2          # DXVK frame latency 1..4
+cross = "link"                # link | staging
+hidden = false                # run inside a headless gamescope
+```
+
+Run folders (`run.sh`, `env.txt`, `log.txt`, `frames.csv`, DXVK logs, `run.json`) are in
+`$XDG_STATE_HOME/open2gpu/runs/`; `run.sh` is the whole launch and can be re-run by hand. Wine
+prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
+
+## Safety rules (enforced before every launch)
+
+- Games or prefixes inside a Steam library (`steamapps`, `compatdata`) are refused; the app never
+  changes Steam's files.
+- Games with anti-cheat next to them (EasyAntiCheat, BattlEye, Vanguard, `start_protected_game.exe`,
+  ...) are refused.
+- Stop only signals the run's own process group (then `wineserver -k` for the run's own prefix).
+  Nothing is killed by name; the app never attaches to or injects into a running process.
+
+## Cost
+
+The window draws with Qt's software renderer (`QT_QUICK_BACKEND=software`): no GPU time, no GPU
+memory. NVML is read once per second (twice during a run) on a background thread at nice 10; the
+frame log is read incrementally four times a second.
+
+## Tests
+
+```sh
+cd tools/app
+python3 -m unittest test.test_app            # profiles, env mapping, safety rules, runner, frame stats
+QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=/tmp/x/c XDG_STATE_HOME=/tmp/x/s XDG_DATA_HOME=/tmp/x/d \
+  python3 test/snap.py /tmp/shots           # offscreen screenshots of every page
+test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private headless compositor
+```
+
+`hidden-run.sh` starts a private headless sway (own runtime folder and session bus, no Xwayland,
+the real `WAYLAND_DISPLAY`/`DISPLAY` removed first), runs the real launcher there, switches pages
+through the single-instance hand-over and saves screenshots. `APP_SEED=<dir>` copies a config tree in;
+`RUN_PROFILE=<id>` also launches a profile and shoots the Live page mid-run.
+The smoke test renders on both GPUs (lightly, 60 fps); on a shared machine, book GPU time first.
+
+Reduced motion: `OPEN2GPU_REDUCED_MOTION=1`, or the desktop's "animations off" setting.
+
+## Files
+
+`open2gpu` (launcher), `o2gapp/` (`brand.py` name, `paths.py` folders, `profiles.py` profiles and
+environment, `safety.py` launch refusals, `launcher.py` run folders and process groups, `live.py`
+GPU sampler and frame log reader, `backend.py` QML bridge, `main.py` window and command line),
+`qml/` (`Main.qml` window and rail, `*Page.qml`, `ProfileEditor.qml`, parts, `Theme.qml`),
+`packaging/` (icon, desktop entry), `install.sh`, `test/`.

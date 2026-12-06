@@ -1,0 +1,94 @@
+"""Offscreen screenshots of every page (no window on any screen: Qt's offscreen platform).
+SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings), wait:<ms>,
+launch:<profile> and stop (the backend calls behind the Launch and Stop buttons).
+
+    QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=... python3 test/snap.py <out-dir> [WxH]
+
+Use a throwaway XDG_CONFIG_HOME / XDG_STATE_HOME / XDG_DATA_HOME so real profiles stay untouched.
+"""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.dont_write_bytecode = True
+if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+    sys.exit("refusing: set QT_QPA_PLATFORM=offscreen")
+os.environ["QT_QUICK_BACKEND"] = "software"
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+
+from PySide6.QtCore import QTimer, QUrl                      # noqa: E402
+from PySide6.QtGui import QGuiApplication, QFontDatabase     # noqa: E402
+from PySide6.QtQml import QQmlApplicationEngine              # noqa: E402
+
+from o2gapp import paths                                     # noqa: E402
+from o2gapp.backend import Backend                           # noqa: E402
+
+out = Path(sys.argv[1])
+out.mkdir(parents=True, exist_ok=True)
+w, h = (int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "1280x800").split("x"))
+steps = os.environ.get("SNAP_STEPS", "games,live,runs,settings").split(",")
+
+import faulthandler
+faulthandler.dump_traceback_later(60, exit=True)
+app = QGuiApplication(sys.argv)
+backend = Backend(reduced_motion=os.environ.get("OPEN2GPU_REDUCED_MOTION") == "1")
+eng = QQmlApplicationEngine()
+ctx = eng.rootContext()
+ctx.setContextProperty("app", backend)
+ctx.setContextProperty("startPage", "games")
+ctx.setContextProperty("startSelect", os.environ.get("SNAP_SELECT", ""))
+ctx.setContextProperty("monoFamily", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
+ctx.setContextProperty("windowState", {"w": w, "h": h, "maximized": False})
+eng.warnings.connect(lambda ws: [print("QML:", x.toString(), file=sys.stderr) for x in ws])
+eng.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
+if not eng.rootObjects():
+    sys.exit("QML failed to load")
+import shiboken6
+from PySide6.QtQuick import QQuickWindow
+win = eng.rootObjects()[0]
+qwin = shiboken6.wrapInstance(shiboken6.getCppPointer(win)[0], QQuickWindow)
+win.resize(w, h)
+
+queue = []
+for i, s in enumerate(steps):
+    if s.startswith("wait:"):                  # wait:<ms>
+        queue.append(("wait", int(s[5:])))
+        continue
+    if s.startswith("launch:") or s == "stop":  # the same calls the Launch and Stop buttons make
+        queue.append((s.split(":")[0], s.split(":", 1)[-1]))
+        continue
+    queue.append(("go", s))
+    queue.append(("shot", f"{i:02d}-{s.replace(':', '-')}"))
+
+
+def tick():
+    if not queue:
+        app.quit()
+        return
+    act, arg = queue.pop(0)
+    if act == "wait":
+        QTimer.singleShot(arg, tick)
+    elif act == "launch":
+        print("launch", arg, dict(backend.launch(arg)))
+        QTimer.singleShot(100, tick)
+    elif act == "stop":
+        print("stop", backend.stopRun())
+        QTimer.singleShot(100, tick)
+    elif act == "go":
+        if ":" in arg:                         # games:<profile-id> selects a profile
+            page, sel = arg.split(":", 1)
+            win.goKey(page)
+            backend.selectRequested.emit(sel)
+        else:
+            win.goKey(arg)
+        QTimer.singleShot(900, tick)
+    else:
+        qwin.grabWindow().save(str(out / f"{arg}.png"))
+        print("saved", out / f"{arg}.png")
+        QTimer.singleShot(50, tick)
+
+
+QTimer.singleShot(1200, tick)
+app.exec()
+backend.shutdown()
