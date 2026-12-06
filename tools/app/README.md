@@ -16,6 +16,7 @@ tools/app/open2gpu dry-run <profile> [--json]  # the exact command, scripts and 
 tools/app/open2gpu report <run> [--stdout]  # report.md of one run: settings, guard, pacer, frames; no personal paths
 tools/app/open2gpu export <profile> [-o FILE]  # one profile as JSON (home paths as ~/...)
 tools/app/open2gpu import FILE [--check|--replace|--copy]  # strict check, then save; never starts anything
+tools/app/open2gpu diagnostics [--out DIR] [--no-zip]  # redacted bundle (folder + zip) to attach to an issue
 tools/app/open2gpu doctor [--json]  # health check: render build, Wine, gamescope, two GPUs (sysfs), guard, GPU_STOP, disk
 tools/app/open2gpu run <profile> [--wait]   # launch without the window; an open window shows it
 ```

@@ -1346,5 +1346,129 @@ class TestProfileFile(Base):
             self.assertEqual(main.main(["export", "nope"]), 2)
 
 
+class TestDiagnostics(Base):
+    """The diagnostics bundle holds no home path, user or host name, e-mail, Steam ID or secret."""
+    USER, HOST = "tess-user", "box-7-host"
+    MAIL = "tess" + chr(64) + "example.org"        # built from parts: no address literal in the source
+
+    def setUp(self):
+        super().setUp()
+        from o2gapp import launcher, paths, profiles
+        self.home = self.root / "home" / self.USER
+        h = str(self.home)
+        profiles.save_settings(profiles.Settings(dxvk_dlls=h + "/Projects/dxvk/out/win64/bin",
+                                                 wine=h + "/.steam/root/compatibilitytools.d/GE/files/bin/wine",
+                                                 gamescope="/usr/bin/gamescope", gpu_guard=h + "/tools/guard.sh"))
+        self.assertEqual(profiles.save_profile(profiles.Profile(
+            name=f"{self.USER}'s racing game", kind="wine", exe=h + "/Games/Racing/race.exe",
+            args=f"+login tess-user hunter2 -steamid 76561198000000001 -mail {self.MAIL}")), [])
+        self.assertEqual(profiles.save_profile(profiles.Profile(
+            name="Native", kind="native", command=f"env STEAM_TOKEN=abc123 {h}/bin/game")), [])
+        d = paths.runs_dir() / "20260102-030405-racing"
+        d.mkdir(parents=True)
+        (d / "env.txt").write_text(f"O2G_AFR=afr\nO2G_SPLIT=2:3\nWINEPREFIX={h}/pfx\nSTEAM_TOKEN=abc123\n"
+                                   f"MAIL={self.MAIL}\nSteamUser={self.USER}\n")
+        (d / "frames.csv").write_text("frame,present_ns,gpu\n0,1000000,0\n1,17000000,1\n2,33000000,0\n")
+        (d / "guard.pre.txt").write_text(f"host {self.HOST} user {self.USER}\nlog {h}/x.log\nok\n")
+        (d / "guard.big.log").write_text("x" * (40 * 1024))
+        launcher.write_record({"id": d.name, "dir": str(d), "profile_name": f"{self.USER}'s racing game",
+                               "kind": "wine", "enabled": True, "state": "ended", "exit_code": 0,
+                               "started": 1.0, "ended": 9.0, "guard": h + "/tools/guard.sh",
+                               "guard_pre_rc": 0, "guard_rc": 0, "frames_csv": str(d / "frames.csv")})
+        self.stop = self.root / "GPU_STOP"
+        self.stop.write_text(f"stopped by {self.USER} on {self.HOST} ({self.MAIL}): link errors on 07:00.0\n")
+        os.environ["O2G_GPU_STOP_FILE"] = str(self.stop)
+        self.sys = self.root / "sys"
+        for addr, drv in (("0000:01:00.0", "nvidia"), ("0000:07:00.0", "nvidia")):
+            dev = self.sys / "pci" / addr
+            dev.mkdir(parents=True)
+            (dev / "class").write_text("0x030000\n")
+            (dev / "vendor").write_text("0x10de\n")
+            (self.sys / "drivers" / drv).mkdir(parents=True, exist_ok=True)
+            (dev / "driver").symlink_to(self.sys / "drivers" / drv)
+        (self.sys / "module" / "nvidia").mkdir(parents=True)
+        (self.sys / "module" / "nvidia" / "version").write_text("590.48.01\n")
+
+    def make(self, **kw):
+        from o2gapp import diagnostics
+        args = dict(home=self.home, user=self.USER, host=self.HOST, sys_pci=str(self.sys / "pci"),
+                    sys_module=str(self.sys / "module"), free_bytes=50 << 30)
+        args.update(kw)
+        return diagnostics.make(self.root / "out", **args)
+
+    def all_text(self, z):
+        import zipfile
+        with zipfile.ZipFile(z) as zf:
+            return {n: zf.read(n).decode() for n in zf.namelist()}
+
+    def test_bundle_contents_and_redaction(self):
+        import re
+        z = self.make()
+        self.assertTrue(z.name.endswith(".zip"))
+        files = self.all_text(z)
+        names = {n.split("/", 1)[1] for n in files}
+        for want in ("README.txt", "versions.txt", "settings.txt", "health-check.txt", "profiles.txt",
+                     "last-run-report.md", "guard-files.txt", "guard/guard.pre.txt", "gpu-stop.txt"):
+            self.assertIn(want, names)
+        self.assertNotIn("guard/guard.big.log", names)
+        text = "\n".join(files.values())
+        for bad in (str(self.home), self.USER, self.HOST, self.MAIL, "76561198000000001",
+                    "hunter2", "abc123", "+login", str(Path.home()) + "/"):
+            self.assertNotIn(bad, text, bad)
+        self.assertIsNone(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}", text))
+        v = [t for n, t in files.items() if n.endswith("versions.txt")][0]
+        self.assertIn("NVIDIA driver (kernel module): 590.48.01", v)
+        self.assertIn("Wine or Proton: not measured", v)
+        st = [t for n, t in files.items() if n.endswith("settings.txt")][0]
+        self.assertIn("gamescope = /usr/bin/gamescope", st)          # system paths stay readable
+        self.assertRegex(st, r"dxvk_dlls = bin #[0-9a-f]{8}")
+        stop = [t for n, t in files.items() if n.endswith("gpu-stop.txt")][0]
+        self.assertIn("GPU_STOP: set", stop)
+        self.assertIn("link errors on 07:00.0", stop)
+        prof = [t for n, t in files.items() if n.endswith("profiles.txt")][0]
+        self.assertIn("<user>'s racing game", prof)
+        self.assertIn("not included", prof)
+        guards = [t for n, t in files.items() if n.endswith("guard-files.txt")][0]
+        self.assertIn("guard.big.log  40960 bytes  not copied", guards)
+        rep = [t for n, t in files.items() if n.endswith("last-run-report.md")][0]
+        self.assertIn("STEAM_TOKEN=<removed>", rep)
+        self.assertIn("SteamUser=<removed>", rep)
+        self.assertIn("Average FPS", rep)
+        hc = [t for n, t in files.items() if n.endswith("health-check.txt")][0]
+        self.assertIn("2 display devices", hc)
+        # the folder next to the zip holds the same files
+        self.assertTrue(z.with_suffix("").is_dir())
+
+    def test_fails_closed_on_a_leak(self):
+        from o2gapp import diagnostics, report
+        orig = report.Scrubber.text
+        report.Scrubber.text = lambda self, s: str(s)
+        try:
+            with self.assertRaises(diagnostics.Leak):
+                self.make()
+        finally:
+            report.Scrubber.text = orig
+        self.assertEqual(list((self.root / "out").iterdir()), [])     # nothing kept
+
+    def test_no_runs_and_no_stop(self):
+        import shutil
+        from o2gapp import paths
+        shutil.rmtree(paths.runs_dir())
+        self.stop.unlink()
+        files = self.all_text(self.make())
+        text = "\n".join(files.values())
+        self.assertIn("no runs yet", text)
+        self.assertIn("GPU_STOP: not set", text)
+
+    def test_cli(self):
+        from o2gapp import main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main.main(["diagnostics", "--out", str(self.root / "cli"), "--no-zip"]), 0)
+        folder = Path(out.getvalue().strip())
+        self.assertTrue((folder / "README.txt").is_file())
+        self.assertEqual(folder.parent, self.root / "cli")
+
+
 if __name__ == "__main__":
     unittest.main()

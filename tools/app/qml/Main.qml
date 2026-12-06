@@ -137,12 +137,12 @@ Window {
             }
         }
 
-        // keyboard shortcuts (F1): a quiet rail row above the GPU readings
+        // Help (F1): a quiet rail row above the GPU readings
         Item {
             id: keysItem
             objectName: "shortcutsButton"
             readonly property bool o2gControl: true
-            readonly property string text: "Keyboard shortcuts"
+            readonly property string text: "Help and shortcuts"
             activeFocusOnTab: true
             Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { help.open = true; e.accepted = true } }
             x: Theme.s8

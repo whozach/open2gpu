@@ -172,6 +172,21 @@ class Backend(QObject):
             self.toast.emit("Profile imported. Nothing was started.", "info")
         return {"id": pid, "errors": errs}
 
+    @Slot(result="QVariantMap")
+    def saveDiagnostics(self):
+        """Help -> Save diagnostics: {ok, path, folder, name, error}. Reads files only."""
+        from . import diagnostics
+        try:
+            z = diagnostics.make()
+        except diagnostics.Leak as e:
+            self.toast.emit("Diagnostics not saved: personal details were left in it.", "error")
+            return {"ok": False, "path": "", "folder": "", "name": "", "error": str(e)}
+        except OSError as e:
+            self.toast.emit(f"Diagnostics not saved: {e.strerror or e}.", "error")
+            return {"ok": False, "path": "", "folder": "", "name": "", "error": str(e)}
+        self.toast.emit(f"Saved {z.name}.", "info")
+        return {"ok": True, "path": str(z), "folder": str(z.parent), "name": z.name, "error": ""}
+
     @Slot(str, result=bool)
     def deleteProfile(self, pid):
         ok = profiles.delete_profile(pid)

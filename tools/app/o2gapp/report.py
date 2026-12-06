@@ -26,11 +26,22 @@ def short_hash(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
 
 
-class Scrubber:
-    """Replaces personal details in text: run folder -> <run folder>, other paths -> name #hash."""
+EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+STEAMID_RX = re.compile(r"\b7656119\d{10}\b")                     # SteamID64
+# NAME=value where the name smells of an account or a secret: the value is dropped
+SECRET_VAR_RX = re.compile(r"\b([A-Za-z0-9_]*?(?:STEAM|TOKEN|PASS|SECRET|LOGIN|ACCOUNT|AUTH|COOKIE|"
+                           r"SESSION|APIKEY|API_KEY)[A-Za-z0-9_]*)=(\S+)", re.IGNORECASE)
+SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/etc/", "/sys/", "/proc/", "/dev/")
 
-    def __init__(self, run_dir, home=None, user=None, host=None):
-        self.run_dir = str(Path(run_dir))
+
+class Scrubber:
+    """Replaces personal details in text: run folder -> <run folder>, other paths -> name #hash,
+    e-mail addresses, Steam IDs and account-like variable values -> placeholders.
+    run_dir may be None (no run folder); keep_system keeps system paths such as /usr/bin/x as they are."""
+
+    def __init__(self, run_dir, home=None, user=None, host=None, keep_system=False):
+        self.keep_system = keep_system
+        self.run_dir = str(Path(run_dir)) if run_dir is not None else None
         self.home = str(home if home is not None else Path.home())
         try:
             self.user = user if user is not None else getpass.getuser()
@@ -42,15 +53,24 @@ class Scrubber:
         p = str(p)
         if not p:
             return p
-        if p == self.run_dir or p.startswith(self.run_dir + "/"):
+        if self.run_dir and (p == self.run_dir or p.startswith(self.run_dir + "/")):
             return RUN_FOLDER + p[len(self.run_dir):]
         full = os.path.expanduser(p) if p.startswith("~") else p
+        if self.keep_system and full.startswith(SYSTEM_PREFIXES) and not self._personal(full):
+            return full
         name = Path(full.rstrip("/")).name or "/"
         return f"{name} #{short_hash(full)}"
 
+    def _personal(self, s):
+        return any(w and len(w) > 2 and re.search(rf"\b{re.escape(w)}\b", s) for w in (self.user, self.host))
+
     def text(self, s):
         s = str(s)
-        s = s.replace(self.run_dir, RUN_FOLDER)
+        s = SECRET_VAR_RX.sub(lambda m: f"{m.group(1)}=<removed>", s)
+        s = EMAIL_RX.sub("<e-mail>", s)
+        s = STEAMID_RX.sub("<steam id>", s)
+        if self.run_dir:
+            s = s.replace(self.run_dir, RUN_FOLDER)
         s = PATH_RX.sub(lambda m: self.path(m.group(0)) if len(m.group(0)) > 1 else m.group(0), s)
         for word, repl in ((self.user, "<user>"), (self.host, "<host>")):
             if word and len(word) > 2:
@@ -60,6 +80,8 @@ class Scrubber:
     def value(self, v):
         """An env value: a whole path is hashed as one (paths may contain spaces)."""
         v = str(v)
+        if EMAIL_RX.search(v) or STEAMID_RX.search(v):
+            return self.text(v)
         if v.startswith(("/", "~")) and "\n" not in v:
             return self.path(v)
         return self.text(v)
@@ -150,7 +172,7 @@ def build(run_dir, scrub=None):
     L.append("")
     if env:
         L += ["Variables the app set:", "", "```"]
-        L += [f"{k}={sc.value(v)}" for k, v in env]
+        L += [f"{k}=<removed>" if SECRET_VAR_RX.match(f"{k}=x") else f"{k}={sc.value(v)}" for k, v in env]
         L += ["```", ""]
 
     L += ["## Pacer", ""]

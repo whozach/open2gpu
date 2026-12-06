@@ -7,9 +7,9 @@ table in docs/app-design.md is the one `markdown()` makes, so the app, its Help 
 # (group, keys, what it does). `keys` is shown as written; " or " separates alternatives.
 SHORTCUTS = [
     ("Anywhere", "Ctrl+1 … Ctrl+5", "Go to Games, Live, Runs, Settings, Health check"),
-    ("Anywhere", "F1 or Ctrl+/", "Show or hide the shortcut list"),
+    ("Anywhere", "F1 or Ctrl+/", "Show or hide Help (keyboard shortcuts, Save diagnostics)"),
     ("Anywhere", "Tab or Shift+Tab", "Next or previous control (a blue outline shows keyboard focus)"),
-    ("Anywhere", "Escape", "Close a dialog, the shortcut list or the Add menu"),
+    ("Anywhere", "Escape", "Close a dialog, Help or the Add menu"),
     ("Controls", "Enter or Space", "Press a button, open a list row or rail item, flip a switch"),
     ("Controls", "Left or Up", "Choices (such as Windows, Linux, Smoke test): previous option"),
     ("Controls", "Right or Down", "Choices: next option"),

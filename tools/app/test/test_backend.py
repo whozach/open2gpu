@@ -400,11 +400,13 @@ class TestKeyboard(Base):
         self.key(Qt.Key.Key_F1)
         self.assertTrue(help_.property("open"))
         ctrls = self.controls()
-        self.assertEqual([c.property("text") for c in ctrls], ["Close"])    # rail and page are out of the chain
+        self.assertEqual([c.property("text") for c in ctrls], ["Close", "Save diagnostics"])  # rail and page are out
         if self.win.isActive():
             self.assertTrue(ctrls[0].hasActiveFocus())
             self.key(Qt.Key.Key_Tab)
-            self.assertTrue(ctrls[0].hasActiveFocus())
+            self.assertTrue(ctrls[1].hasActiveFocus())
+            self.key(Qt.Key.Key_Tab)
+            self.assertTrue(ctrls[0].hasActiveFocus())                    # Tab stays inside the dialog
         # every row of the list is shown
         from o2gapp import shortcuts
         shown = self.js(help_, "groups.reduce((n, g) => n + g.rows.length, 0)")
@@ -419,6 +421,24 @@ class TestKeyboard(Base):
         self.key(Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)          # a page shortcut closes it
         self.assertFalse(help_.property("open"))
         self.assertEqual(self.win.property("page"), 2)
+        self.assertEqual(self.warns, [])
+
+    def test_save_diagnostics_from_help(self):
+        import zipfile
+        help_ = self.win.findChild(QObject_(), "help")
+        self.js(help_, "open = true")
+        self.pump(300)
+        btn = self.win.findChild(QObject_(), "saveDiag")
+        self.js(btn, "clicked()")
+        self.pump(300)
+        d = self.js(help_, "diag")
+        self.assertTrue(d["ok"], d)
+        self.assertTrue(d["name"].endswith(".zip"))
+        with zipfile.ZipFile(d["path"]) as zf:
+            text = "\n".join(zf.read(n).decode() for n in zf.namelist())
+        self.assertNotIn(str(Path.home()) + "/", text)
+        self.assertIn("Open folder", [c.property("text") for c in self.controls()])
+        self.assertIn("Saved", self.js(self.win.findChild(QObject_(), "diagText"), "text"))
         self.assertEqual(self.warns, [])
 
     def test_save_shortcut_is_off_behind_help(self):

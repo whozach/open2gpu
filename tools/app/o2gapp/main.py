@@ -132,6 +132,17 @@ def cmd_import(a):
     return 0
 
 
+def cmd_diagnostics(a):
+    from . import diagnostics
+    try:
+        out = diagnostics.make(a.out, zip_it=not a.no_zip)
+    except diagnostics.Leak as e:
+        print(f"not saved: {e}", file=sys.stderr)
+        return 1
+    print(out)
+    return 0
+
+
 def cmd_doctor(a):
     from . import doctor
     rows = doctor.run()
@@ -279,12 +290,17 @@ def main(argv=None):
     g.add_argument("--check", action="store_true", help="only check the file; save nothing")
     g.add_argument("--replace", action="store_true", help="overwrite a profile with the same name")
     g.add_argument("--copy", action="store_true", help="keep both when a profile with the same name exists")
+    dg = sub.add_parser("diagnostics", help="save a redacted diagnostics bundle (folder + zip) to attach to an issue")
+    dg.add_argument("--out", help="folder to put the bundle in (default: the app's state folder)")
+    dg.add_argument("--no-zip", action="store_true", help="keep only the folder")
     rp = sub.add_parser("report", help="write report.md (Markdown, no personal paths) into a run folder")
     rp.add_argument("run", help="run id (see the Runs page) or run folder")
     rp.add_argument("--stdout", action="store_true", help="print the report instead of writing it")
     a = ap.parse_args(argv)
     if a.cmd == "report":
         return cmd_report(a)
+    if a.cmd == "diagnostics":
+        return cmd_diagnostics(a)
     if a.cmd == "export":
         return cmd_export(a)
     if a.cmd == "import":

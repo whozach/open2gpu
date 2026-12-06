@@ -61,6 +61,18 @@ the run folder are shown relative to it (`<run folder>/frames.csv`), every other
 a short hash (`DemoGame.exe #1a2b3c4d`), and the user and host names are replaced. GPU guard files are
 listed, not copied; the log is not copied.
 
+Diagnostics (Help → Save diagnostics, or `open2gpu diagnostics [--out DIR] [--no-zip]`): one folder and
+a zip of it in `$XDG_STATE_HOME/open2gpu/diagnostics/`, to attach to an issue. It holds versions (app,
+Python, PySide6, Qt, kernel, OS, the NVIDIA driver from `/sys/module/nvidia/version`; the render build
+and Wine versions say "not measured"), the settings with their checks, the health check, a summary of
+each profile without its command line, arguments or paths, the newest run's report, that run's GPU guard
+files listed (text files up to 32 KiB copied) and the GPU_STOP state with the first lines of its reason.
+Everything is redacted like the run report, plus e-mail addresses, Steam IDs and the values of variables
+whose names contain STEAM, TOKEN, PASS, SECRET, LOGIN, ACCOUNT, AUTH, COOKIE, SESSION or API_KEY; system
+paths such as `/usr/bin/gamescope` stay readable. No Steam or game account file is read and the run log is
+not included. A last check searches every file for the home path, user name, host name, e-mail addresses
+and Steam IDs; if one is found the bundle is deleted and nothing is saved. Reads files and sysfs only.
+
 Keyboard: every control is reachable with Tab, in reading order: the rail, then the page (list, then
 editor). Buttons press with Enter or Space, switches flip with Space, segmented choices move with the
 arrow keys (Home and End jump to the ends), steppers change with the arrow keys or + and -. List rows
@@ -69,15 +81,15 @@ do not take focus), and a focused control scrolls into view. An open dialog (dry
 delete, shortcuts) takes focus on its safe button, keeps Tab inside itself and closes with Escape. A test
 walks the focus chain of every page offscreen and fails if a visible control cannot be reached.
 
-Keyboard shortcuts, also in the app (F1, Ctrl+/ or "Keyboard shortcuts" at the foot of the rail). The list lives in
+Keyboard shortcuts, also in the app's Help (F1, Ctrl+/ or "Help and shortcuts" at the foot of the rail). The list lives in
 `o2gapp/shortcuts.py`; a test checks that this table matches it and that every shortcut in the QML is in it.
 
 | Where | Keys | What it does |
 |---|---|---|
 | Anywhere | Ctrl+1 … Ctrl+5 | Go to Games, Live, Runs, Settings, Health check |
-| Anywhere | F1 or Ctrl+/ | Show or hide the shortcut list |
+| Anywhere | F1 or Ctrl+/ | Show or hide Help (keyboard shortcuts, Save diagnostics) |
 | Anywhere | Tab or Shift+Tab | Next or previous control (a blue outline shows keyboard focus) |
-| Anywhere | Escape | Close a dialog, the shortcut list or the Add menu |
+| Anywhere | Escape | Close a dialog, Help or the Add menu |
 | Controls | Enter or Space | Press a button, open a list row or rail item, flip a switch |
 | Controls | Left or Up | Choices (such as Windows, Linux, Smoke test): previous option |
 | Controls | Right or Down | Choices: next option |
@@ -234,6 +246,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Entry point | `o2gapp/main.py` | Window (single instance, first start opens Health check) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor` |
 | Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
+| Diagnostics | `o2gapp/diagnostics.py` | The redacted bundle for issue reports, with a final leak check |
 | Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
 | Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files |
 | Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |

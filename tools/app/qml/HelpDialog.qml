@@ -1,11 +1,12 @@
 import QtQuick
 
-// Keyboard shortcuts (F1 or Ctrl+/). The list comes from o2gapp/shortcuts.py, the same one the docs use.
+// Help (F1 or Ctrl+/): Save diagnostics and the keyboard shortcuts. The list comes from o2gapp/shortcuts.py, the same one the docs use.
 Rectangle {
     id: help
     objectName: "help"
     property bool open: false
     readonly property var groups: app.shortcuts()
+    property var diag: ({})               // result of the last "Save diagnostics"
     property Item back: null              // focus before the list opened; it gets focus back on close
     onOpenChanged: {
         if (open) {
@@ -43,19 +44,44 @@ Rectangle {
                 spacing: Theme.s16
                 Item {
                     width: parent.width; height: Theme.control
-                    Txt { text: "Keyboard shortcuts"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Txt { text: "Help"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     Btn {
                         id: helpClose
                         anchors.right: parent.right
                         text: "Close"; kind: "primary"
                         onClicked: help.open = false
-                        // Escape closes this list even when a dialog behind it also listens for Escape
+                        // Escape closes Help even when a dialog behind it also listens for Escape
                         Keys.onShortcutOverride: e => { e.accepted = help.open && e.key === Qt.Key_Escape }
                         Keys.onEscapePressed: help.open = false
-                        KeyNavigation.tab: helpClose
-                        KeyNavigation.backtab: helpClose
                     }
                 }
+                // diagnostics bundle for an issue report
+                Item {
+                    width: parent.width; height: Math.max(diagCol.height, diagBtns.height)
+                    Column {
+                        id: diagCol
+                        width: parent.width - diagBtns.width - Theme.s16
+                        spacing: 2
+                        Txt { text: "Reporting a problem?"; font.weight: Font.Medium }
+                        Txt {
+                            objectName: "diagText"
+                            width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                            color: help.diag.error ? Theme.red : Theme.sub; font.pixelSize: Theme.fs12
+                            text: help.diag.ok ? "Saved. Attach the zip to an issue:\n" + help.diag.name
+                                  : help.diag.error ? "Not saved: " + help.diag.error
+                                  : "One zip to attach to an issue: versions, settings, health check, the last run's report. Paths, user and host names are removed."
+                        }
+                    }
+                    Row {
+                        id: diagBtns
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.s8
+                        Btn { visible: help.diag.ok === true; text: "Open folder"; kind: "quiet"; onClicked: app.openFolder(help.diag.folder) }
+                        Btn { objectName: "saveDiag"; text: "Save diagnostics"; onClicked: help.diag = app.saveDiagnostics() }
+                    }
+                }
+                Rectangle { width: parent.width; height: 1; color: Theme.line }
+                Txt { text: "Keyboard shortcuts"; font.weight: Font.Medium }
                 Repeater {
                     model: help.groups
                     delegate: Column {
