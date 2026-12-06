@@ -1,0 +1,179 @@
+# AFR in the Open2GPU core (design note, P1)
+
+Status: design for P1 (synthetic scene). P2 (DXVK fork) reuses the same pieces.
+Code: `core/` (devices, router, pacer, frame log) and `tools/afrtest/` (test scene).
+Link numbers below come from the P0 link test (`docs/P0-RESULTS.md`).
+
+## 1. The idea
+
+Alternate frame rendering (AFR): frame N is rendered completely by one GPU,
+frame N+1 by the other. Each GPU has a whole frame's time to work, so with two
+equal GPUs the frame rate can approach 2x. The price: the second GPU's frames
+must be copied to the GPU that drives the display, frames must be shown evenly
+spaced (pacing), and nothing may depend on the previous frame's GPU results
+unless we copy it.
+
+```mermaid
+flowchart LR
+    CPU[Frame loop / game thread] -->|even frames| G0[GPU0: render frame N]
+    CPU -->|odd frames| G1[GPU1: render frame N+1]
+    G1 -->|copy engine, ~2 ms| H[(pinned host buffer, imported in both GPUs)]
+    H -->|GPU0 copy engine| G0C[GPU0: frame N+1 image]
+    G0 --> P[Pacer]
+    G0C --> P
+    P -->|even spacing| D[Present on GPU0 / headless timestamp]
+```
+
+## 2. Pieces in `core/`
+
+| Piece | File | Job |
+|---|---|---|
+| `Instance` | `core/vk/instance.h` | Lists real GPUs **sorted by PCI address**; picks by PCI address or `gpu0`/`gpu1` alias (env `O2G_GPU0/1` can remap). Never uses Vulkan enumeration order. |
+| `Device` | `core/vk/device.h` | One `VkDevice` per GPU: graphics queue, dedicated copy-engine queue when present, command pools, VRAM cap + budget check (allocations past the cap fail with a clear message), GPU-timestamp to `CLOCK_MONOTONIC` mapping. |
+| Resources | `core/vk/resources.h` | Buffer/image/shader/barrier/timeline helpers. Plain structs, no hidden state. |
+| `FrameRouter` | `core/afr/router.h` | `deviceFor(frame) = frame % deviceCount`. One device = plain single-GPU path through the same code. |
+| `FramePacer` | `core/afr/pacer.h` | Decides when each finished frame is shown (section 5). |
+| `FrameLog` | `core/metrics/frame_log.h` | Frame CSV + summary JSON in the shared format (`specs/METRICS.md`), same stat definitions as the baseline harness. |
+| Link | `core/link/` (P0 code) | Pinned host region imported into both GPUs, monitor. F4 plugs this in. |
+
+`core/link` currently has its own small device bootstrap (`o2g::Gpu`). The two
+do not collide (`o2g::core` namespace, `O2G_CHECK` macro). For F4 the link
+helpers will take a `core::Device` (they only need `VkDevice`, `VkPhysicalDevice`,
+memory types and the host-pointer function), so there is one bootstrap.
+
+## 3. Per-device resource mirror
+
+Every GPU gets its own copy of everything a frame needs:
+
+- pipeline, layouts, shaders (built on both at start-up);
+- a ring of render targets, command buffers and timestamp queries
+  (`inflight` slots per GPU, default 2) and one timeline semaphore;
+- static data (meshes, textures) uploaded to both ("broadcast"). In P1 the
+  scene is procedural, so there is nothing to upload.
+
+Per-frame inputs (frame number, camera, cost knob) go in push constants, so the
+CPU writes them once per frame for the GPU that renders that frame. In P2,
+dynamic buffers the CPU writes every frame live in one host buffer imported
+into both GPUs (P0 proved this is coherent with no flushes), so no copy is
+needed for them (see `docs/dxvk-afr-plan.md`).
+
+## 4. What is copied, and where the copy sits
+
+P1 copies **only the final image** of each GPU1 frame: 2560x1440 RGBA8 =
+14.7 MB. Nothing else crosses the link.
+
+Path per odd frame (P0 numbers, Gen4 x4 link on GPU1):
+
+1. GPU1 graphics queue renders frame N into its target, signals its timeline.
+2. GPU1 **copy-engine queue** waits on that, copies image -> slot k of the
+   shared host ring (~2.06 ms). Signals a sync_fd semaphore.
+3. GPU0 **copy-engine queue** waits on the sync_fd (no CPU in the loop,
+   29/48 us p50/p95 in P0), copies host slot k -> a GPU0 image (Gen5 x16,
+   well under 1 ms).
+4. That GPU0 image is what gets presented (or timestamped, headless).
+
+Copies run on the copy queues, so both GPUs keep rendering the next frames
+while a copy is in flight. The host ring has 3 slots so GPU1 can write frame
+N+2 while GPU0 still reads frame N. End to end, a GPU1 frame reaches GPU0
+about 3 ms (p50) / 4 ms (p95) after GPU1 finished it (P0, 82.5/s).
+
+Link budget: at 2 x 82.5 = 165 fps shown, GPU1 sends 82.5 frames/s = 1.2 GB/s
+of about 6 GB/s measured. FP16 would be 2.4 GB/s. That leaves room for one
+small history buffer later, not for G-buffers.
+
+Known link problem (P0): when GPU1 is only lightly busy, its link drops to
+Gen2 for ~200 ms windows and a copy takes 8.1 ms. In AFR GPU1 renders half the
+frames, so it should stay busy; F5 logs link gen per copy to check this.
+
+## 5. Pacing
+
+Without pacing, two GPUs that each take T ms can finish frames in uneven pairs
+(e.g. 3 ms then 17 ms apart). The average FPS looks doubled, but it feels like
+the single-GPU rate (classic AFR micro-stutter). GPU1's frames are also ~3 ms
+later because of the copy, which makes the pairs worse.
+
+`FramePacer::schedule(gpu, readyNs)` returns the time to show a frame:
+
+- `readyNs` = when the frame is presentable **on GPU0** (for GPU1 frames: after
+  the upload in step 3, so the copy delay is inside the measurement).
+- Each GPU's frame time `T_g` is an EMA of the gap between that GPU's own
+  consecutive ready times (smoothing 0.1).
+- Target spacing = `1 / sum(1/T_g)` (T/2 for two equal GPUs; also right for
+  unequal GPUs).
+- `show = max(ready, min(lastShown + 0.99*target, ready + min(target, 33 ms)))`.
+  A frame is never shown before it is ready, and never held longer than one
+  target interval (fixing the phase never needs more; more would only queue).
+- Drain: if every one of the last 2 x gpuCount frames was held, the hold is
+  plain queueing, so the schedule is pulled in by up to 5% of the target per
+  frame. This stops latency from creeping when the GPUs speed up.
+
+GPU-free unit test (`core/tests`): two GPUs at 20 ms each, GPU1 finishing
+3 ms after GPU0, +/-0.5 ms jitter. Unpaced interval CV 0.70; paced CV 0.02,
+0 runts, same average FPS (100.0 vs 100.1). After a speed-up from 20 to
+14 ms per GPU, the hold returns to 0 ms.
+
+Where the pacer runs: on the thread that presents. Headless (P1), the frame
+loop sleeps until `show` (`clock_nanosleep`, absolute `CLOCK_MONOTONIC`) and
+logs that time as `present_ns`. With a swapchain (the link builder), the present call
+for a frame is issued at `show`. In DXVK the present already runs on its own
+submit/present thread; the pacer sits there, just before `vkQueuePresentKHR`
+(answer to the DXVK builder's open question).
+
+Back-pressure: each GPU keeps at least one frame queued (`inflight` >= 2 per
+GPU), so the per-GPU cadence measures GPU throughput, not the pacer's own
+delays. The CPU only blocks when a GPU's ring is full.
+
+## 6. Unequal GPUs
+
+GPU0 also drives the owner's desktop (~70% busy before any test, per the baseline
+harness), so it is slower than GPU1. With strict N%2 routing, total speed is
+2 x the slower GPU. The pacer handles unequal rates, but the router does not
+yet. Later option: a weighted pattern (e.g. GPU1 takes 3 of 5 frames) chosen
+from the measured `T_g`. Every 1-GPU vs 2-GPU result names the baseline GPU and
+the desktop state.
+
+## 7. Temporal effects (later, P2+)
+
+The P1 scene has no data from earlier frames, on purpose. Real games do: TAA
+and upscaler history, motion vectors of the previous frame, shadow/GI caches,
+persistent render targets, UAV accumulation, GPU readbacks/queries.
+
+In AFR, frame N+1 (other GPU) reads what frame N wrote. Options, in order:
+
+1. **Discard**: resources cleared or fully overwritten before being read
+   (D3D11 discard hints, clears, `loadOp` DONT_CARE) need no copy.
+2. **Copy the history**: copy the written resource to the other GPU through
+   the same host path. One FP16 1440p history buffer = 29 MB/frame, which
+   fits the link budget once; it sits in the critical path, so it adds latency
+   and limits scaling.
+3. **Refuse AFR** for that title (profile), or use a different split
+   (e.g. post/upscaler on GPU1, "stage offload").
+
+DXVK's `DxvkCommandList::track` sees every read/write, so a dependency tracker
+there can tell (1) from (2) (see `docs/dxvk-afr-plan.md`). A "broadcast" debug
+mode (both GPUs render every frame, hashes compared) catches wrong tracking;
+afrtest already hashes frames (`--hash-every`).
+
+## 8. Latency
+
+AFR does not lower latency. Each frame still takes T to render, plus up to one
+pacer hold (<= T/2 with two GPUs), plus ~3 ms copy for GPU1 frames. We report
+it, we do not hide it.
+
+## 9. Failure handling
+
+- VRAM: each `Device` has a cap (default 1 GiB in tests) and checks the heap
+  budget; over the limit the run stops with a clear message.
+- GPU waits time out after 5 s with an error, no hang.
+- Never import memory that could be refused (a refused host import breaks
+  all later allocations on that device, P0 M2). If a GPU fails, the plan is to
+  fall back to single-GPU rendering on GPU0.
+
+## 10. P1 steps
+
+- F1 core skeleton, F2 single-GPU scene + calibration + frame CSV, F3 this note.
+- F4: two `Device`s, router, host ring from `core/link`, copy queues, sync_fd,
+  pacer on; `present_ns` = pacer show time.
+- F5: results vs one GPU (fps, 1% low, interval_cv, runts, per-GPU load, copy
+  cost, link gen per copy). Success: clearly above 1.5x one GPU, 1% lows not
+  worse, no runts.
