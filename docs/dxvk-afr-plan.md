@@ -2,7 +2,7 @@
 
 Base: DXVK v3.2 (fork branch `o2g/main`, local). Code references: `docs/dxvk-map.md` (section numbers below point there).
 Link facts used here: the link builder's P0 results (`docs/P0-RESULTS.md` on branch `p0`): one host buffer imported into both GPUs works both ways and is coherent; GPU1 copy-out of a 1440p RGBA8 frame takes 2.06 ms (7.15 GB/s, Gen4 x4), GPU0 copy-in 0.5 ms; cross-GPU sync costs 0.02–0.06 ms (CPU timeline wait or sync_fd); same buffer address on both GPUs works with capture/replay; opaque-fd VRAM import silently returns wrong data (never use).
-Status: plan only. No multi-GPU code written.
+Status (P2 round 1): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. See section 7. Steps C–F not started.
 
 ## 1. The idea in one paragraph
 
@@ -102,3 +102,43 @@ For the core builder (core/afr):
 
 For the team:
 8. First P2 target: our own `tools/d3d11smoke` extended with a swap chain inside headless gamescope (fully under our control, exact hashes), then Unigine Heaven D3D11 (Windows build; see `docs/dxvk-test-titles.md`).
+
+## 7. As built: step A and the broadcast gate (P2 round 1, W6–W8)
+
+Fork branch `o2g/afr` (local). All changes are behind `O2G_AFR`; unset means upstream behaviour.
+
+| `O2G_AFR` | What happens |
+|---|---|
+| unset / `0` | Upstream DXVK |
+| `1` / `device` | Step A: a second `DxvkDevice` is created on the other GPU next to the first and kept idle |
+| `broadcast` | Broadcast gate: a complete second D3D11 device on GPU1 repeats every call; GPU0 presents |
+
+Other variables: `O2G_GPU1` (PCI address of the second GPU; default = first other GPU of the same vendor in PCI order; never picked by name, both cards have the same name), `O2G_VERIFY_CSV` (broadcast: hash both back buffers at every present), `O2G_FRAMES_CSV` (one row per present in `specs/METRICS.md` format), `O2G_CLOCK_OFFSET_NS` (Windows build under Wine only, see below).
+
+### Why the tee instead of mirrors inside DxvkContext
+
+Section 2's step B mirrors DXVK's own objects and runs the CS stream on two `DxvkContext`s. That needs every DXVK object constructor and ~100 context entry points changed, plus multi-use CS chunks, before anything can be tested. The tee does the same job one layer up, with far less code:
+
+- `d3d11_main.cpp` creates a **shadow** `D3D11DXGIDevice` on GPU1 (its own `DxvkDevice`, CS thread, allocator, pipelines) next to the app's device on GPU0.
+- Every app-visible object created on the primary device gets a **twin** on the shadow device. The link is two private-data entries on the primary object (a raw pointer and an owning reference), so no DXVK class layout changes.
+- Every immediate-context call (71 methods) is repeated on the shadow context with each object argument swapped for its twin (`O2G_FORWARD`). A thread-local depth counter repeats only the outermost API call, not calls DXVK makes into itself.
+- Map/Unmap: the CPU writes go to GPU0's mapping; at Unmap the bytes are copied into the twin's own mapping (WRITE_DISCARD on the twin, row by row for textures).
+- Present: the swap chain's back buffer gets a twin on first use. `onPresent` flushes the shadow context; with `O2G_VERIFY_CSV` it reads both back buffers back and writes `frame,hash_gpu0,hash_gpu1,match`.
+- Calls the tee cannot repeat (deferred contexts, `ID3D11Fence`, tiled resources, shared handles, Vulkan interop, `CreateCounter`, `SwapDeviceContextState`) are counted and logged once each as `unmirrored`. See `docs/dxvk-unmirrored.md`.
+
+What this gives up: the CPU cost of every call is paid twice on the app thread (section 5 risk 2, measured below), and GPU1 cannot use GPU0's memory directly. For step C/D this design still fits: AFR becomes "skip action calls on the device that does not own the frame", decided in the same forwarding lines. Step C (shared host memory) is optional for the tee because it copies Map data explicitly.
+
+### Results (d3d11smoke, Proton 11 Wine + fork DLLs, headless gamescope, 2026-12-05)
+
+| Check | Result |
+|---|---|
+| W6 offscreen 1280x720, 300 frames: hash env off vs `O2G_AFR=1` (Wine and native) | identical, `rgb 6a9b123638951183`, `rgba 77ec386f8a620b83`, PASS |
+| W6 second device | log names GPU0 and GPU1 by PCI address; GPU1 VRAM +16 to +51 MiB while it exists, GPU1 otherwise idle |
+| W7 broadcast, swap chain, 300 frames, 64 loops | 300/300 frames: GPU0 hash = GPU1 hash = CPU-computed expected hash; 0 unmirrored calls |
+| W7 broadcast, swap chain, 120 frames, 2048 loops (0.66 ms GPU per frame) | 120/120 frames equal and as expected; 0 unmirrored calls |
+| W8 frame CSV | 300 rows `frame,present_ns,gpu`, frames 0..299, intervals strictly increasing, last row 60–100 ms before the file was closed (so the clock is CLOCK_MONOTONIC, not RAW) |
+| Broadcast CPU overhead (swap chain, 2000 frames, no verify, 2 runs each) | 2304 fps off vs 2167 fps broadcast: about 6 % (~27 µs per frame for ~12 calls); idle second device: no change (2350 fps) |
+
+Clock note: Wine's `QueryPerformanceCounter` is Linux `CLOCK_MONOTONIC_RAW` (10 MHz), and a PE DLL cannot read `CLOCK_MONOTONIC`. `run-wine.sh` passes `O2G_CLOCK_OFFSET_NS = MONOTONIC - MONOTONIC_RAW` (about 375 ms on this PC) and the fork adds it. The native build reads `CLOCK_MONOTONIC` directly.
+
+Not checked yet: a real game; MSAA, UAVs, compute, deferred contexts in the smoke test; vsync/FIFO pacing (headless gamescope presents immediately); `O2G_GPU1` override with another value; GPU0 as the second GPU.

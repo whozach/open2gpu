@@ -1,9 +1,20 @@
-// d3d11smoke: tiny headless Direct3D 11 test for Open2GPU's DXVK work.
+// d3d11smoke: tiny Direct3D 11 test for Open2GPU's DXVK work.
 //
-// Renders N frames of a fullscreen pixel shader into an offscreen texture
-// (no window, no swap chain), updates a constant buffer each frame with
-// Map(WRITE_DISCARD) (the upload path AFR must broadcast), measures GPU time
-// per frame with timestamp queries, then reads the image back and checks it.
+// Renders N frames of a fullscreen pixel shader, updates a constant buffer
+// every frame with Map(WRITE_DISCARD) (the upload path AFR must broadcast),
+// measures GPU time per frame with timestamp queries, and checks the image.
+//
+// Two modes:
+//   offscreen (default)  render into a texture, no window, no swap chain;
+//                        read the last frame back and check every pixel.
+//   --swapchain          (Windows/Wine only) render into a DXGI swap chain on a
+//                        window and Present every frame. Meant to run inside a
+//                        headless gamescope, so nothing appears on screen.
+//
+// Every pixel is RGBA = (x & 255, y & 255, frame & 255, 255), so the image of
+// frame f is known in advance; --hash-csv writes the expected FNV-1a hash of
+// every frame (all four bytes per pixel, row by row), which the DXVK fork's
+// O2G_VERIFY_CSV output can be compared against.
 //
 // Builds as a Windows exe (mingw / llvm-mingw, run under Wine/Proton with
 // DXVK) or as a Linux program against DXVK-native (libdxvk_d3d11/dxgi).
@@ -48,10 +59,11 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
   [loop] for (int i = 0; i < n; i++) {
     acc += sin(p.x * 12.9898 + p.y * 78.233 + (float)i * 0.001);
   }
-  // RGB is exact and checkable; alpha keeps the loop alive.
+  // Every byte is exact and checkable. |acc| <= n, so step() is always 0,
+  // but the compiler cannot know that, which keeps the loop alive.
   uint fx = (uint)pos.x, fy = (uint)pos.y, fr = (uint)params.x;
   return float4((fx & 255) / 255.0, (fy & 255) / 255.0, (fr & 255) / 255.0,
-                saturate(abs(acc) * 1e-6));
+                saturate(1.0 - step(1e30, abs(acc))));
 }
 )";
 
@@ -62,14 +74,17 @@ struct Args {
   int frames = 300;
   int loops = 64;
   bool listOnly = false;
+  bool swapchain = false;
   std::string dumpDir;   // write vs.dxbc / ps.dxbc here (needs D3DCompile)
   std::string dxbcDir;   // load vs.dxbc / ps.dxbc from here
+  std::string hashCsv;   // expected per-frame hashes
 };
 
 void usage() {
   std::printf(
       "usage: d3d11smoke [--list] [--adapter N] [--size WxH] [--frames N]\n"
-      "                  [--loops N] [--dump-dxbc DIR] [--dxbc DIR]\n");
+      "                  [--loops N] [--swapchain] [--hash-csv FILE]\n"
+      "                  [--dump-dxbc DIR] [--dxbc DIR]\n");
 }
 
 bool parseArgs(int argc, char** argv, Args& a) {
@@ -78,6 +93,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
     auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
     const char* v = nullptr;
     if (s == "--list") a.listOnly = true;
+    else if (s == "--swapchain") a.swapchain = true;
     else if (s == "--adapter" && (v = next())) a.adapter = std::atoi(v);
     else if (s == "--frames" && (v = next())) a.frames = std::atoi(v);
     else if (s == "--loops" && (v = next())) a.loops = std::atoi(v);
@@ -86,8 +102,12 @@ bool parseArgs(int argc, char** argv, Args& a) {
     }
     else if (s == "--dump-dxbc" && (v = next())) a.dumpDir = v;
     else if (s == "--dxbc" && (v = next())) a.dxbcDir = v;
+    else if (s == "--hash-csv" && (v = next())) a.hashCsv = v;
     else return false;
   }
+#ifndef _WIN32
+  if (a.swapchain) { std::printf("error: --swapchain needs the Windows build\n"); return false; }
+#endif
   return a.width > 0 && a.height > 0 && a.frames > 0 && a.loops >= 0;
 }
 
@@ -159,7 +179,49 @@ bool getShaders(const Args& a, std::vector<uint8_t>& vs, std::vector<uint8_t>& p
 #endif
 }
 
+// FNV-1a over RGBA of the image frame f is expected to have.
+uint64_t expectedHash(int width, int height, int frame) {
+  uint64_t h = 1469598103934665603ull;
+  const uint8_t b = uint8_t(frame & 255);
+  for (int y = 0; y < height; y++) {
+    for (int x = 0; x < width; x++) {
+      const uint8_t px[4] = { uint8_t(x & 255), uint8_t(y & 255), b, 255 };
+      for (uint8_t c : px) { h ^= c; h *= 1099511628211ull; }
+    }
+  }
+  return h;
+}
+
 template <typename T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+#ifdef _WIN32
+LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+HWND createWindow(int width, int height) {
+  WNDCLASSA wc = {};
+  wc.lpfnWndProc = wndProc;
+  wc.hInstance = GetModuleHandleA(nullptr);
+  wc.lpszClassName = "d3d11smoke";
+  RegisterClassA(&wc);
+  RECT r = { 0, 0, width, height };
+  AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+  HWND hwnd = CreateWindowExA(0, "d3d11smoke", "d3d11smoke", WS_OVERLAPPEDWINDOW, 0, 0,
+                              r.right - r.left, r.bottom - r.top, nullptr, nullptr,
+                              wc.hInstance, nullptr);
+  if (hwnd) ShowWindow(hwnd, SW_SHOW);
+  return hwnd;
+}
+
+void pumpMessages() {
+  MSG msg;
+  while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+}
+#endif
 
 }  // namespace
 
@@ -204,9 +266,11 @@ int main(int argc, char** argv) {
   ID3D11Texture2D* rt = nullptr;
   ID3D11Texture2D* staging = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
+  IDXGISwapChain* swapchain = nullptr;
   ID3D11Query* disjoint = nullptr;
   std::vector<ID3D11Query*> tsBegin(a.frames, nullptr), tsEnd(a.frames, nullptr);
   ID3D11Query* done = nullptr;
+  FILE* hashFile = nullptr;
 
   do {
     if (FAILED(dev->CreateVertexShader(vsCode.data(), vsCode.size(), nullptr, &vs)) ||
@@ -224,8 +288,30 @@ int main(int argc, char** argv) {
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = a.width; td.Height = a.height; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) { std::printf("error: rt\n"); break; }
+
+    if (a.swapchain) {
+#ifdef _WIN32
+      HWND hwnd = createWindow(a.width, a.height);
+      if (!hwnd) { std::printf("error: CreateWindow failed\n"); break; }
+      DXGI_SWAP_CHAIN_DESC sd = {};
+      sd.BufferDesc.Width = a.width;
+      sd.BufferDesc.Height = a.height;
+      sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      sd.SampleDesc.Count = 1;
+      sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+      sd.BufferCount = 2;
+      sd.OutputWindow = hwnd;
+      sd.Windowed = TRUE;
+      sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+      if (FAILED(factory->CreateSwapChain(dev, &sd, &swapchain))) { std::printf("error: swap chain\n"); break; }
+      if (FAILED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rt)))) {
+        std::printf("error: back buffer\n"); break;
+      }
+#endif
+    } else {
+      td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) { std::printf("error: rt\n"); break; }
+    }
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(dev->CreateTexture2D(&td, nullptr, &staging))) { std::printf("error: staging\n"); break; }
     if (FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv))) { std::printf("error: rtv\n"); break; }
@@ -237,17 +323,33 @@ int main(int argc, char** argv) {
     qd.Query = D3D11_QUERY_EVENT;
     dev->CreateQuery(&qd, &done);
 
+    if (!a.hashCsv.empty()) {
+      hashFile = std::fopen(a.hashCsv.c_str(), "w");
+      if (!hashFile) { std::printf("error: cannot write %s\n", a.hashCsv.c_str()); break; }
+      std::fprintf(hashFile, "frame,expected_hash\n");
+      for (int f = 0; f < a.frames; f++)
+        std::fprintf(hashFile, "%d,%016llx\n", f, (unsigned long long)expectedHash(a.width, a.height, f));
+      std::fclose(hashFile);
+      hashFile = nullptr;
+    }
+
     D3D11_VIEWPORT vp = { 0.0f, 0.0f, float(a.width), float(a.height), 0.0f, 1.0f };
-    ctx->RSSetViewports(1, &vp);
-    ctx->OMSetRenderTargets(1, &rtv, nullptr);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(vs, nullptr, 0);
-    ctx->PSSetShader(ps, nullptr, 0);
-    ctx->PSSetConstantBuffers(0, 1, &cb);
 
     auto t0 = std::chrono::steady_clock::now();
     ctx->Begin(disjoint);
     for (int f = 0; f < a.frames; f++) {
+#ifdef _WIN32
+      if (a.swapchain) pumpMessages();
+#endif
+      // State is set every frame: with a flip-model swap chain the
+      // render target binding does not survive Present.
+      ctx->RSSetViewports(1, &vp);
+      ctx->OMSetRenderTargets(1, &rtv, nullptr);
+      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      ctx->VSSetShader(vs, nullptr, 0);
+      ctx->PSSetShader(ps, nullptr, 0);
+      ctx->PSSetConstantBuffers(0, 1, &cb);
+
       D3D11_MAPPED_SUBRESOURCE m = {};
       if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { std::printf("error: map\n"); break; }
       float params[4] = { float(f), float(a.loops), float(a.width), float(a.height) };
@@ -259,10 +361,21 @@ int main(int argc, char** argv) {
       ctx->ClearRenderTargetView(rtv, clear);
       ctx->Draw(3, 0);
       ctx->End(tsEnd[f]);
-      ctx->Flush();  // one submission per "frame", like a present would cause
+
+      if (swapchain && f + 1 < a.frames) {
+        if (FAILED(swapchain->Present(0, 0))) { std::printf("error: present frame %d\n", f); break; }
+      } else if (!a.swapchain) {
+        ctx->Flush();  // one submission per "frame", like a present would cause
+      }
     }
+
+    // Last frame: read it back before presenting, then present it too.
+    ctx->CopyResource(staging, rt);
+    if (swapchain) swapchain->Present(0, 0);
+
     ctx->End(disjoint);
     ctx->End(done);
+    ctx->Flush();
     while (ctx->GetData(done, nullptr, 0, 0) == S_FALSE) {}
     double wallMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
@@ -279,29 +392,32 @@ int main(int argc, char** argv) {
     double sum = 0.0, mx = 0.0;
     for (double v : gpuMs) { sum += v; if (v > mx) mx = v; }
 
-    // Read back and check: RGB depends only on pixel position and last frame.
-    ctx->CopyResource(staging, rt);
+    // Check the last frame: RGB depends only on pixel position and frame.
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) { std::printf("error: readback map\n"); break; }
     uint64_t hash = 1469598103934665603ull;
+    uint64_t rgba = 1469598103934665603ull;
     long bad = 0;
     uint8_t lastFrame = uint8_t((a.frames - 1) & 255);
     for (int y = 0; y < a.height; y++) {
       const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
       for (int x = 0; x < a.width; x++) {
         const uint8_t* px = row + x * 4;
-        if (px[0] != uint8_t(x & 255) || px[1] != uint8_t(y & 255) || px[2] != lastFrame) bad++;
+        if (px[0] != uint8_t(x & 255) || px[1] != uint8_t(y & 255) || px[2] != lastFrame || px[3] != 255) bad++;
         for (int c = 0; c < 3; c++) { hash ^= px[c]; hash *= 1099511628211ull; }
+        for (int c = 0; c < 4; c++) { rgba ^= px[c]; rgba *= 1099511628211ull; }
       }
     }
     ctx->Unmap(staging, 0);
 
-    std::printf("result: adapter=%d size=%dx%d frames=%d loops=%d\n", a.adapter, a.width,
-                a.height, a.frames, a.loops);
+    std::printf("result: adapter=%d size=%dx%d frames=%d loops=%d mode=%s\n", a.adapter, a.width,
+                a.height, a.frames, a.loops, a.swapchain ? "swapchain" : "offscreen");
     std::printf("result: wall_ms=%.1f wall_fps=%.1f gpu_ms_avg=%.3f gpu_ms_max=%.3f disjoint=%d\n",
                 wallMs, a.frames * 1000.0 / wallMs, gpuMs.empty() ? -1.0 : sum / gpuMs.size(),
                 gpuMs.empty() ? -1.0 : mx, int(dj.Disjoint));
-    std::printf("result: pixels_bad=%ld rgb_fnv1a=%016llx %s\n", bad, (unsigned long long)hash,
+    std::printf("result: pixels_bad=%ld rgb_fnv1a=%016llx rgba_fnv1a=%016llx expected=%016llx %s\n",
+                bad, (unsigned long long)hash, (unsigned long long)rgba,
+                (unsigned long long)expectedHash(a.width, a.height, a.frames - 1),
                 bad == 0 ? "PASS" : "FAIL");
     rc = bad == 0 ? 0 : 3;
   } while (false);
@@ -309,6 +425,7 @@ int main(int argc, char** argv) {
   for (auto* q : tsBegin) release(q);
   for (auto* q : tsEnd) release(q);
   release(done); release(disjoint); release(rtv); release(staging); release(rt);
+  release(swapchain);
   release(cb); release(ps); release(vs); release(ctx); release(dev);
   release(chosen); release(factory);
   return rc;

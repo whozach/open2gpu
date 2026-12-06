@@ -4,11 +4,11 @@ Tiny headless Direct3D 11 test used to prove a DXVK build works (Open2GPU W2) an
 check AFR output frame by frame.
 
 What it does: creates a D3D11 device on a chosen DXGI adapter, renders N frames of a
-fullscreen pixel shader into an offscreen RGBA8 texture (no window, no swap chain), updates a
-constant buffer every frame with `Map(WRITE_DISCARD)`, measures GPU time per frame with
-timestamp queries, reads the last frame back and checks every pixel. RGB depends only on pixel
-position and frame index, so the printed FNV-1a hash is the same on every GPU and every
-correct build.
+fullscreen pixel shader into an offscreen RGBA8 texture (default) or a DXGI swap chain
+(`--swapchain`), updates a constant buffer every frame with `Map(WRITE_DISCARD)`, measures GPU
+time per frame with timestamp queries, reads the last frame back and checks every pixel. Each
+pixel is RGBA = (x & 255, y & 255, frame & 255, 255), so the hashes are the same on every GPU and
+every correct build, and the CPU can compute the expected hash of every frame (`--hash-csv`).
 
 ## Build
 
@@ -35,7 +35,23 @@ DXVK_WSI_DRIVER=SDL3 SDL_VIDEO_DRIVER=offscreen ./bin/d3d11smoke --dxbc <dir> \
 ```
 
 Options: `--list` (adapters only), `--adapter N`, `--size WxH`, `--frames N`, `--loops N`
-(shader cost), `--dump-dxbc DIR` (Windows only), `--dxbc DIR` (load shaders).
+(shader cost), `--swapchain` (Windows build only: window + FLIP_DISCARD swap chain, 2 buffers,
+`Present(0,0)` every frame; run it inside headless gamescope so nothing shows), `--hash-csv FILE`
+(expected FNV-1a over RGBA for every frame, `frame,expected_hash`), `--dump-dxbc DIR` (Windows
+only), `--dxbc DIR` (load shaders).
+
+Output: `rgb_fnv1a` (RGB bytes of the last frame, comparable with older runs), `rgba_fnv1a`
+(all four bytes) and `expected` (CPU-computed `rgba_fnv1a`).
+
+With the Open2GPU DXVK fork, `run-wine.sh` passes `O2G_*` variables through and sets
+`O2G_CLOCK_OFFSET_NS` when `O2G_FRAMES_CSV` is set (Wine's QPC is CLOCK_MONOTONIC_RAW; the
+METRICS frame CSV wants CLOCK_MONOTONIC). `GS_SIZE=WxH` sets gamescope's invisible output size.
+Example, broadcast check on both GPUs (no `GPU_PCI`, both must be visible):
+```sh
+O2G_AFR=broadcast O2G_VERIFY_CSV=/tmp/verify.csv O2G_FRAMES_CSV=/tmp/frames.csv GS_SIZE=1280x720 \
+WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin \
+./run-wine.sh --swapchain --size 1280x720 --frames 300 --hash-csv Z:/tmp/expected.csv
+```
 Exit code 0 = PASS, 3 = wrong pixels, 1 = setup error.
 
 ## Results on the team PC (2026-12-05, DXVK v3.2 built from source)
@@ -55,4 +71,20 @@ Exit code 0 = PASS, 3 = wrong pixels, 1 = setup error.
 - gamescope 3.17 sometimes segfaults while shutting down its headless session after the test
   has exited; `run-wine.sh` prints `d3d11smoke exit=N`, which is the real result.
 
-Not covered yet: swap chain / present path, MSAA, deferred contexts, UAVs.
+### Open2GPU fork, P2 round 1 (2026-12-05, both GPUs visible, Wine unless noted, 1280x720)
+
+The shader's alpha is now a constant 1.0 (was a tiny value from the loop result), so RGBA is exact;
+`rgb_fnv1a` is unchanged from the table above.
+
+| Run | Frames, loops | Result | Hashes |
+|---|---|---|---|
+| Offscreen, `O2G_AFR` unset / `=1` (Wine and native) | 300, 64 | PASS, identical | `rgb 6a9b123638951183`, `rgba 77ec386f8a620b83` |
+| Swap chain, fork without O2G, frame CSV | 300, 64 | PASS; 300 CSV rows, frames 0..299 | same |
+| Swap chain, `O2G_AFR=broadcast`, verify CSV | 300, 64 | PASS; 300/300 frames GPU0 = GPU1 = expected | same |
+| Swap chain, broadcast, verify CSV | 120, 2048 (0.66 ms GPU) | PASS; 120/120 frames equal | `rgba 32fd77f14819fb83` |
+| Swap chain, 2000 frames, no verify | 2000, 64 | off 2304 fps, second device idle 2350 fps, broadcast 2167 fps (avg of 2 runs each) | `rgba 39ee146974850d83` |
+
+GPU1 VRAM: +16 to +51 MiB with the idle second device, about +70 MiB in broadcast mode.
+With `--hash-csv`, frame f's expected hash equals the fork's `hash_gpu0`/`hash_gpu1` for frame f.
+
+Not covered yet: MSAA, deferred contexts, UAVs, compute, BC/3D textures, `ResizeBuffers`, vsync.
