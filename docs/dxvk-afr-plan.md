@@ -293,3 +293,29 @@ Known limits of this version:
 - Only single-plane, uncompressed, single-sample back buffers (all swap chain formats). Others fall back to staging.
 - The link's copies run on a graphics queue, not the copy engine. The copy-engine family would need concurrent sharing or a queue-family hand-off on DXVK's images.
 - GPU0 waits for the link on its main queue just before the present. GPU0's next frame queues behind that wait, so a GPU1 frame that arrives late delays GPU0 by that much (no second present queue yet, see the table above).
+
+### Numbers on an idle pair: link vs staging vs one GPU (W15)
+
+Same settings as W11 (`bench-afr.sh`: d3d11smoke swap chain, 2560x1440, `--loops 9340`, 1500 frames, no per-frame verify), fork with the W14a link, Proton Experimental's Wine, headless gamescope. GPU1 idle (0 % before every run). GPU0 also drives the desktop and a game-streaming host (87–90 % load before every run), which is why GPU0 alone is slower than GPU1 alone. Wall-clock FPS per repeat; only runs with no other GPU or CPU test on the machine are counted (two later repeats of all runs, plus a third repeat of the GPU-bound runs; a first round overlapped another team test and is left out, though it was within 2 % of the others).
+
+| Run | Repeats (FPS) | Mean | vs GPU1 alone |
+|---|---|---|---|
+| GPU1 alone (pinned) | 82.6 / 82.6 / 82.6 | 82.6 | 1.00x |
+| GPU0 alone (fork, O2G off) | 57.8 / 58.5 / 58.3 | 58.2 | 0.70x |
+| **AFR, GPU1 frames over the link** (`O2G_AFR=afr`) | 100.0 / 100.6 / 100.3 | **100.3** | **1.21x** |
+| AFR, D3D11 staging (`O2G_CROSS=staging`) | 101.4 / 100.9 / 102.2 | 101.5 | 1.23x |
+| AFR, no copy (`O2G_CROSS=0`, upper bound, image not valid) | 105.0 / 106.2 | 105.6 | 1.28x |
+| CPU cost, empty shader: O2G off | 1088 / 1082 | | |
+| CPU cost: AFR, no copy | 1067 / 1302 | | |
+| CPU cost: AFR over the link | 371 / 371 | | |
+| CPU cost: AFR, staging | 390 / 409 | | |
+
+AFR runs: 750 frames per GPU. The link logs 0.065 ms of app-thread time per GPU1 frame on average.
+
+What the numbers say:
+- **AFR beats the faster single GPU by about 21 %** on this 12 ms frame, both over the link and over staging. Moving GPU1's frames to GPU0 costs about 5 % against the no-copy bound.
+- **The link is not faster than staging here.** On an idle pair the staging path's CPU wait overlaps GPU0's own frame, so both land within about 1 %. W11's staging loss (0.89x) came from the shared GPUs in that run, not from staging itself.
+- **CPU-bound work still loses with AFR:** with an empty shader, crossing every second 1440p frame caps the rate at about 370–410 FPS (about 2.5 ms per crossed frame in the link's CPU-wait mode, or staging's copy). A game near its CPU limit gains nothing until the hand-off runs off the critical path on the GPU (sync_fd, native build only).
+- Timing runs do not verify the image. Correctness for the same paths comes from the W14a hash runs and the same checks on the 32-bit build (afr 1:1, 2:3, 2560x1440 and broadcast, GPU0 hashes all PASS).
+
+The series ended early: GPU1 hung during a later repeat (driver timeouts, the GPU needed a reset). All runs from that point on were discarded. Runners now check the kernel log for GPU errors after every run and stop at the first one.
