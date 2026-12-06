@@ -183,8 +183,38 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 
 ## 7. Later (notes only)
 
-- In-game overlay: per `docs/overlay-design.md`, a MangoHud preset now; later a text line drawn by our
-  DXVK fork at present. Not a separate Vulkan layer.
+- Overlay: per `docs/overlay-design.md`, a MangoHud preset now. The out-of-game panel (option C) has its data
+  model and panel in code (`overlay.py`, `OverlayPanel.qml`, tested offscreen) but is not shown yet; it waits
+  for a live frame feed from the render build. Later, if needed, a text line drawn by our DXVK fork at
+  present. Not a separate Vulkan layer.
 - Steam games: only through a wrapper the user adds to a game's launch options by hand
   (`open2gpu run <profile> -- %command%`); the app would never edit Steam's config.
 - Windows build of the app; Direct3D 12 / Vulkan profiles when those paths exist.
+
+## 8. Code map and tests
+
+| Part | File | What it does |
+|---|---|---|
+| Entry point | `o2gapp/main.py` | Window (single instance, first start opens Health check) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor` |
+| Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
+| Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
+| Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files |
+| Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |
+| Live data | `o2gapp/live.py` | GPU sampler (NVML on its own thread, paused by `GPU_STOP`), GPU state, frame log reader |
+| Settings checks | `o2gapp/checks.py` | One check per Settings field |
+| Health check | `o2gapp/doctor.py` | Machine check from files and sysfs |
+| Run report | `o2gapp/report.py` | report.md without personal paths |
+| Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
+| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
+
+Tests run on the CPU only, with no window on any screen and no GPU call:
+
+- `test/test_app.py`: profiles, variables, safety, plans and dry run, runner and guard (fake guard
+  scripts), GPU states (fake NVML), frame figures, health check (synthetic sysfs), run reports (synthetic
+  run folders), overlay model (synthetic frames).
+- `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
+  every page, the overlay panel drawn offscreen, the command line, paths, and packaging files.
+- `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
+  `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
+
