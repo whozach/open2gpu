@@ -25,6 +25,7 @@ add_library(o2g_core STATIC
   afr/pacer.cpp
   afr/show_pacer.cpp
   afr/tick_pacer.cpp
+  afr/latest_ready.cpp
   afr/split.cpp
   afr/cpu_transport.cpp
   metrics/dist.cpp

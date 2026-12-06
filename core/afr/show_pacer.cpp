@@ -50,6 +50,23 @@ bool pacerHzFromEnv(double& hz) {
     return parsePacerHz(v, hz);
 }
 
+bool parsePacerDiv(const std::string& s, uint32_t& div) {
+    if (s.size() != 1 || s[0] < '1' || s[0] > '8') return false;
+    div = uint32_t(s[0] - '0');
+    return true;
+}
+
+bool pacerDivFromEnv(uint32_t& div) {
+    const char* v = std::getenv("O2G_PACER_DIV");
+    if (!v || !*v) return true;
+    return parsePacerDiv(v, div);
+}
+
+int64_t tickPeriodNs(double refreshHz, uint32_t divisor) {
+    if (!(refreshHz > 0.0) || divisor == 0) throw std::invalid_argument("tickPeriodNs: bad refresh rate or divisor");
+    return int64_t(1e9 * double(divisor) / refreshHz);
+}
+
 namespace {
 
 class TickShowPacer final : public ShowPacer {
