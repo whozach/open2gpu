@@ -113,6 +113,13 @@ Item {
         title: "Choose a Wine binary"
         onAccepted: ed.set("wine", ed.localPath(selectedFile))
     }
+    FileDialog {
+        id: exportDialog
+        title: "Export the profile"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Open2GPU profiles (*.json)"]
+        onAccepted: app.exportProfile(ed.d.id, selectedFile.toString())
+    }
     FolderDialog {
         id: dirDialog
         property string key: "workdir"
@@ -435,6 +442,11 @@ Item {
             anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
             spacing: Theme.s8
             Btn { text: "Delete"; kind: "danger"; visible: !ed.isNew; onClicked: confirmDel.open = true }
+            Btn {
+                text: "Export"; kind: "quiet"
+                visible: ed.has && !ed.isNew && !ed.dirty          // exports the saved profile
+                onClicked: { exportDialog.selectedFile = app.exportSuggestion(ed.d.id); exportDialog.open() }
+            }
             Row {
                 visible: ed.dirty || ed.isNew
                 anchors.verticalCenter: parent.verticalCenter

@@ -23,7 +23,7 @@ A narrow rail on the left switches between five screens.
 
 | Screen | Shows | Actions |
 |---|---|---|
-| **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add, edit, delete, switch on/off, Launch, Test hidden |
+| **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add (or import from a file), edit, delete, export, switch on/off, Launch, Test hidden |
 | **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). Below, the overlay view: the compact out-of-game panel (docs/overlay-design.md) fed by the run's growing frame log; it says "No new frames" when the log stops growing and "GPU readings paused" under `GPU_STOP`. | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live, Export report |
 | **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
@@ -105,6 +105,23 @@ One plain TOML file per game in `$XDG_CONFIG_HOME/open2gpu/profiles/<id>.toml` (
 | `frames_in_flight` | `2` | 1 to 4: DXVK's frame latency |
 | `cross` | `link` | How GPU1's frames reach GPU0: `link` or `staging` |
 | `hidden` | `false` | Run inside a headless gamescope (nothing shows on any screen) |
+
+**Profile files (export and import).** Export (editor footer, or `open2gpu export <profile> [-o FILE]`)
+writes one JSON file: `{"format": "open2gpu-profile", "version": 1, "app_version": ..., "profile": {...}}`,
+where `profile` holds the keys above (not the id). Paths under the home folder are written as `~/...` (the
+launcher expands `~`); the command line and arguments are kept as written, so check them before sharing.
+Import (Games → Add → From a file…, or `open2gpu import FILE [--check | --replace | --copy]`) never starts
+anything and reads a file only if it is a regular file of at most 64 KiB. It rejects, listing every reason:
+invalid JSON or UTF-8, a key given twice, `NaN`/`Infinity`, another format, a newer format version,
+unknown keys (including `id`, environment variables such as `O2G_PACER_DIV`, or an `env` table), a value
+of the wrong JSON type (`true` is not `1`, `60.0` is not `60`, `"60"` is not `60`), the editor's own range
+checks (`pacer` tick, ema or off; `pacer_hz` 0 to 1000; `frames_in_flight` 1 to 4; `split` 1 to 99 each;
+`cross`; `hidden_size`), control characters such as line breaks in any text, and paths that do not start
+with `/` or `~/`. The app shows what the profile would run before saving. A profile with the same name is
+never replaced silently: the dialog offers Keep both or Replace, and the command line needs `--copy` or
+`--replace`. The profile's file name comes from its name (letters, digits and dashes only), always inside
+the profiles folder. The render build does not read a pacer divider (`O2G_PACER_DIV` is read by the
+afrtest tool only), so profiles have none.
 
 Other app files: `settings.toml` next to the profiles; run folders (log, frame CSV, environment, run
 record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
@@ -217,6 +234,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Entry point | `o2gapp/main.py` | Window (single instance, first start opens Health check) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor` |
 | Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
+| Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
 | Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files |
 | Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |
 | Live data | `o2gapp/live.py` | GPU sampler (NVML on its own thread, paused by `GPU_STOP`), GPU state, frame log reader |

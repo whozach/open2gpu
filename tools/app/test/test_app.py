@@ -1,6 +1,8 @@
 """Unit tests for the app's logic (no window, no GPU, no Wine). Run from tools/app:
     python3 -m unittest test.test_app
 """
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -1157,6 +1159,191 @@ class TestFeedTail(Base):
         self.csv.write_text("a,b,c\n1,2,3\n")
         self.assertEqual(t.poll(), 0)
         self.assertEqual(m.total, 0)
+
+
+class TestProfileFile(Base):
+    """Profile export and import: strict checks on hostile files; import never starts anything."""
+
+    def setUp(self):
+        super().setUp()
+        import json
+        self.json = json
+        from o2gapp import launcher, profile_io, profiles
+        self.io, self.pr = profile_io, profiles
+        # anything that could start a program fails the test while these tests run
+        import subprocess as sp
+        self._saved = (sp.Popen, os.system, launcher.launch if hasattr(launcher, "launch") else None)
+        def boom(*a, **k):
+            raise AssertionError("import started a program")
+        sp.Popen = boom
+        os.system = boom
+        if hasattr(launcher, "launch"):
+            launcher.launch = boom
+
+    def tearDown(self):
+        import subprocess as sp
+        from o2gapp import launcher
+        sp.Popen, os.system = self._saved[0], self._saved[1]
+        if self._saved[2] is not None:
+            launcher.launch = self._saved[2]
+        super().tearDown()
+
+    def doc(self, **profile):
+        d = {"name": "Demo Game", "kind": "wine", "exe": "~/Games/Demo/Demo.exe"}
+        d.update(profile)
+        return {"format": "open2gpu-profile", "version": 1, "profile": d}
+
+    def write(self, obj, name="p.open2gpu.json"):
+        f = self.root / name
+        if isinstance(obj, (bytes, str)):
+            f.write_bytes(obj if isinstance(obj, bytes) else obj.encode())
+        else:
+            f.write_text(self.json.dumps(obj))
+        return f
+
+    def errors(self, obj):
+        pv = self.io.preview(self.write(obj))
+        self.assertFalse(pv["ok"], pv)
+        return " ".join(pv["errors"])
+
+    def test_round_trip_and_home_paths(self):
+        home = str(Path.home())
+        p = self.pr.Profile(name="Round Trip", kind="wine", exe=home + "/Games/RT/rt.exe", split="1:2",
+                            pacer="ema", pacer_hz=144, frames_in_flight=3, prefix="/opt/pfx", args="-dx11 -w 1280")
+        d = self.io.export_dict(p)
+        self.assertEqual(d["profile"]["exe"], "~/Games/RT/rt.exe")
+        self.assertEqual(d["profile"]["prefix"], "/opt/pfx")
+        self.assertNotIn("id", d["profile"])
+        self.assertNotIn(home, self.io.export_text(p))
+        f = self.io.export_file(p, self.root / "rt")
+        self.assertEqual(f.name, "rt.open2gpu.json")
+        pid, errs = self.io.import_file(f)
+        self.assertEqual(errs, [])
+        q = self.pr.get_profile(pid)
+        for k in ("name", "kind", "split", "pacer", "pacer_hz", "frames_in_flight", "prefix", "args"):
+            self.assertEqual(getattr(q, k), getattr(p, k), k)
+        self.assertEqual(q.exe, "~/Games/RT/rt.exe")          # the launcher expands ~
+
+    def test_never_overwrites_without_asking(self):
+        f = self.write(self.doc(split="1:1"))
+        self.assertEqual(self.io.import_file(f)[1], [])
+        mine = self.pr.paths.profiles_dir() / "demo-game.toml"
+        before = mine.read_text()
+        pid, errs = self.io.import_file(self.write(self.doc(split="3:1"), "b.json"))
+        self.assertEqual(pid, "")
+        self.assertIn("exists", errs[0])
+        self.assertEqual(mine.read_text(), before)
+        pv = self.io.preview(self.root / "b.json")
+        self.assertTrue(pv["exists"])
+        self.assertEqual(pv["existing_name"], "Demo Game")
+        pid, errs = self.io.import_file(self.root / "b.json", "copy")
+        self.assertEqual((pid, errs), ("demo-game-2", []))
+        self.assertEqual(mine.read_text(), before)
+        pid, errs = self.io.import_file(self.root / "b.json", "replace")
+        self.assertEqual((pid, errs), ("demo-game", []))
+        self.assertEqual(self.pr.get_profile("demo-game").split, "3:1")
+        self.assertEqual(self.io.import_file(f, "merge")[0], "")
+
+    def test_wrong_types(self):
+        for bad, word in ((dict(enabled=1), "enabled"), (dict(pacer_hz="60"), "pacer_hz"),
+                          (dict(pacer_hz=60.0), "pacer_hz"), (dict(split=23), "split"),
+                          (dict(name=None), "name"), (dict(frames_in_flight=True), "frames_in_flight"),
+                          (dict(args=["-x"]), "args"), (dict(hidden={"a": 1}), "hidden")):
+            with self.subTest(bad=bad):
+                self.assertIn(f'"{word}" must be', self.errors(self.doc(**bad)))
+
+    def test_ranges_and_values(self):
+        for bad, msg in ((dict(pacer="fast"), "Pacer must be tick, ema or off"),
+                         (dict(pacer_hz=1001), "Tick rate"), (dict(pacer_hz=-1), "Tick rate"),
+                         (dict(frames_in_flight=0), "Frames in flight"), (dict(frames_in_flight=5), "Frames in flight"),
+                         (dict(split="0:3"), "Split"), (dict(split="100:1"), "Split"),
+                         (dict(cross="nvlink"), "Frame copy"), (dict(kind="steam"), "Unknown kind"),
+                         (dict(hidden_size="99999x99999x1"), "too long"), (dict(name="   "), "Name is empty"),
+                         (dict(pacer_hz=10**12), "out of range"), (dict(args='"unclosed'), "Arguments")):
+            with self.subTest(bad=bad):
+                self.assertIn(msg, self.errors(self.doc(**bad)))
+        for ok in ("tick", "ema", "off"):
+            self.assertTrue(self.io.preview(self.write(self.doc(pacer=ok, pacer_hz=1000)))["ok"])
+
+    def test_unknown_keys(self):
+        e = self.errors(self.doc(id="../../evil", pacer_div=2, O2G_PACER_DIV=2, env={"LD_PRELOAD": "/x.so"}))
+        for k in ("id", "pacer_div", "O2G_PACER_DIV", "env"):
+            self.assertIn(k, e)
+        d = self.doc()
+        d["extra"] = 1
+        self.assertIn("Unknown top-level keys: extra", self.errors(d))
+
+    def test_control_characters_and_path_tricks(self):
+        for bad, msg in ((dict(kind="native", command="true\nrm -rf ~"), "control characters"),
+                         (dict(name="Demo\u0000"), "control characters"),
+                         (dict(exe="../../x.exe"), "full path"), (dict(exe="~root/x.exe"), "full path"),
+                         (dict(exe="C:\\Games\\x.exe"), "full path"), (dict(prefix="pfx"), "full path"),
+                         (dict(workdir="./w"), "full path")):
+            with self.subTest(bad=bad):
+                self.assertIn(msg, self.errors(self.doc(**bad)))
+        # a name that looks like a path only becomes a file name inside the profiles folder
+        pid, errs = self.io.import_file(self.write(self.doc(name="../../../etc/passwd")))
+        self.assertEqual((pid, errs), ("etc-passwd", []))
+        self.assertTrue((self.pr.paths.profiles_dir() / "etc-passwd.toml").is_file())
+        self.assertEqual(sorted(p.name for p in self.root.rglob("*.toml")), ["etc-passwd.toml"])
+
+    def test_hostile_files(self):
+        big = self.write(b" " * (self.io.MAX_BYTES + 1) + b"{}")
+        self.assertIn("too large", " ".join(self.io.preview(big)["errors"]))
+        self.assertIn("Not UTF-8", self.errors(b"\xff\xfe{"))
+        self.assertIn("Not valid JSON", self.errors("{"))
+        self.assertIn("Not valid JSON", self.errors("{\"a\": " + "9" * 5000 + "}"))
+        deep = self.errors("[" * 30000 + "]" * 30000)                      # rejected, never a crash
+        self.assertTrue("Nested too deeply" in deep or "expected a JSON object" in deep, deep)
+        self.assertIn('"hidden" must be', self.errors(self.doc(hidden=self.json.loads("[" * 500 + "]" * 500))))
+        self.assertIn("not a number", self.errors('{"format": "open2gpu-profile", "version": NaN}'))
+        self.assertIn("given twice", self.errors('{"format": "x", "format": "open2gpu-profile"}'))
+        self.assertIn("expected a JSON object", self.errors("[1, 2]"))
+        self.assertIn("Not an Open2GPU profile", self.errors({"format": "other", "profile": {}}))
+        d = self.doc(); d["version"] = 2
+        self.assertIn("newer Open2GPU", self.errors(d))
+        d = self.doc(); d["version"] = True
+        self.assertIn("whole number", self.errors(d))
+        d = self.doc(); d["profile"] = "Demo"
+        self.assertIn('"profile" must be a JSON object', self.errors(d))
+        # not regular files: a folder, a pipe (must not block), a link to a device
+        self.assertIn("Not a regular file", " ".join(self.io.preview(self.root)["errors"]))
+        fifo = self.root / "pipe.json"
+        os.mkfifo(fifo)
+        self.assertIn("Not a regular file", " ".join(self.io.preview(fifo)["errors"]))
+        dev = self.root / "zero.json"
+        dev.symlink_to("/dev/zero")
+        self.assertIn("Not a regular file", " ".join(self.io.preview(dev)["errors"]))
+        self.assertIn("Cannot read", " ".join(self.io.preview(self.root / "missing.json")["errors"]))
+        self.assertEqual(list(self.pr.paths.profiles_dir().glob("*")), [])
+
+    def test_preview_says_what_it_would_run(self):
+        pv = self.io.preview(self.write(self.doc(kind="native", command="./game --vk", exe="", args="-w")))
+        self.assertTrue(pv["ok"], pv)
+        self.assertEqual(pv["runs"], "./game --vk -w")
+        self.assertEqual(list(self.pr.paths.profiles_dir().glob("*")), [])   # preview writes nothing
+
+    def test_cli(self):
+        from o2gapp import main
+        f = self.write(self.doc())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main.main(["import", str(f), "--check"]), 0)
+        self.assertIn("nothing saved", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main.main(["import", str(f)]), 0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main.main(["import", str(f)]), 2)
+        self.assertIn("--replace", err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main.main(["import", str(self.write("[]", "bad.json"))]), 1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main.main(["export", "demo-game"]), 0)
+        self.assertEqual(self.json.loads(out.getvalue())["profile"]["name"], "Demo Game")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main.main(["export", "nope"]), 2)
 
 
 if __name__ == "__main__":

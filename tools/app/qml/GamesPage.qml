@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 
 // Profile list on the left, editor on the right.
 Item {
@@ -9,6 +10,7 @@ Item {
     property string selected: ""
     property var draftNew: null          // an unsaved new profile
     readonly property bool dirty: editor.dirty || editor.isNew
+    property alias addMenuOpen: addMenu.open
     signal launched()
 
     // Both ask first when the editor has unsaved changes.
@@ -16,7 +18,17 @@ Item {
         if (id === selected && !draftNew) return
         editor.guardLeave(() => { draftNew = null; selected = id; editor.loadId(id) })
     }
-    function addNew(kind) { editor.guardLeave(() => { draftNew = app.newProfile(kind); selected = ""; editor.loadMap(draftNew) }) }
+    function addNew(kind) {
+        if (kind === "file") { importFile.open(); return }
+        editor.guardLeave(() => { draftNew = app.newProfile(kind); selected = ""; editor.loadMap(draftNew) })
+    }
+
+    FileDialog {
+        id: importFile
+        title: "Import a profile"
+        nameFilters: ["Open2GPU profiles (*.json)", "All files (*)"]
+        onAccepted: importDlg.show(selectedFile.toString())
+    }
 
     Connections {
         target: app
@@ -30,6 +42,7 @@ Item {
     // ---------- list ----------
     Item {
         id: listPane
+        enabled: !importDlg.open
         width: page.width < 900 ? 260 : 320          // more room for the editor in small windows
         height: parent.height
         z: addMenu.open ? 6 : 0
@@ -158,7 +171,7 @@ Item {
                 y: Theme.s4; width: parent.width
                 Repeater {
                     id: menuRep
-                    model: [{ k: "wine", t: "Windows game", d: "Wine or Proton" }, { k: "native", t: "Linux command", d: "DXVK-native app" }, { k: "test", t: "Smoke test", d: "d3d11smoke, hidden" }]
+                    model: [{ k: "wine", t: "Windows game", d: "Wine or Proton" }, { k: "native", t: "Linux command", d: "DXVK-native app" }, { k: "test", t: "Smoke test", d: "d3d11smoke, hidden" }, { k: "file", t: "From a file…", d: "a profile someone exported" }]
                     delegate: Rectangle {
                         id: mi
                         required property var modelData
@@ -188,6 +201,7 @@ Item {
     ProfileEditor {
         id: editor
         objectName: "editor"
+        enabled: !importDlg.open
         x: listPane.width + 1
         width: parent.width - x
         height: parent.height
@@ -202,5 +216,12 @@ Item {
         visible: addMenu.open
         z: 5
         onClicked: addMenu.open = false
+    }
+
+    ImportDialog {
+        id: importDlg
+        anchors.fill: parent
+        z: 20
+        onImported: id => page.select(id)
     }
 }

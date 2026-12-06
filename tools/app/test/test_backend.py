@@ -453,6 +453,57 @@ class TestKeyboard(Base):
         self.key(Qt.Key.Key_Escape)
         self.assertFalse(self.js(ed, "dryOpen"))
 
+    def test_import_dialog(self):
+        import json
+        from PySide6.QtCore import Qt
+        page = self.win.findChild(QObject_(), "games")
+        dlg = self.win.findChild(QObject_(), "importDialog")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        bad = self.root / "bad.json"
+        bad.write_text(json.dumps({"format": "open2gpu-profile", "version": 1,
+                                   "profile": {"name": "X", "kind": "native", "command": "true", "pacer": "fast", "env": {}}}))
+        self.js(dlg, f'show("{bad}")')
+        self.pump(300)
+        self.assertTrue(dlg.property("open"))
+        texts = [c.property("text") for c in self.controls() if page.isAncestorOf(c)]
+        self.assertEqual(texts, ["Close"])                     # list and editor are out of the Tab chain
+        self.assertIn("pacer", " ".join(self.js(dlg, "pv.errors")).lower())
+        if self.win.isActive():
+            self.key(Qt.Key.Key_Escape)
+        else:
+            self.js(dlg, "open = false")
+        self.assertFalse(dlg.property("open"))
+        good = self.root / "good.json"
+        good.write_text(json.dumps({"format": "open2gpu-profile", "version": 1,
+                                    "profile": {"name": "Imported Game", "kind": "native", "command": "./game"}}))
+        self.js(dlg, f'show("file://{good}")')
+        self.pump(300)
+        self.assertEqual(sorted(c.property("text") for c in self.controls() if page.isAncestorOf(c)), ["Cancel", "Import"])
+        self.assertEqual(self.js(dlg, "pv.runs"), "./game")
+        self.js(dlg, 'finish("new")')
+        self.pump(400)
+        self.assertFalse(dlg.property("open"))
+        self.assertEqual(page.property("selected"), "imported-game")
+        # the same file again: Keep both or Replace, never a silent overwrite
+        self.js(dlg, f'show("{good}")')
+        self.pump(300)
+        self.assertEqual(sorted(c.property("text") for c in self.controls() if page.isAncestorOf(c)),
+                         ["Cancel", "Keep both", "Replace"])
+        self.js(dlg, "open = false")
+        self.pump(200)
+        self.assertEqual(self.warns, [])
+
+    def test_export_slot(self):
+        import json
+        out = self.root / "exp" / "wine-game"
+        out.parent.mkdir()
+        got = self.b.exportProfile("wine-game", out.as_uri())
+        self.assertTrue(got.endswith("wine-game.open2gpu.json"), got)
+        self.assertEqual(json.loads(Path(got).read_text())["profile"]["name"], "Wine game")
+        self.assertEqual(self.b.exportProfile("nope", str(out)), "")
+        self.assertTrue(self.b.exportSuggestion("wine-game").startswith("file:///"))
+
 
 def QObject_():
     from PySide6.QtCore import QObject

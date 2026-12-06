@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, overlay, paths, profiles, safety, shortcuts
+from . import brand, checks, doctor, launcher, live, overlay, paths, profile_io, profiles, safety, shortcuts
 
 PAGES = ("games", "live", "runs", "settings", "health")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -132,6 +132,45 @@ class Backend(QObject):
             return {"ok": False, "errors": errs, "id": p.id}
         self._load_profiles()
         return {"ok": True, "errors": [], "id": p.id}
+
+    # ---------- profile files (export / import; import never starts anything) ----------
+    @staticmethod
+    def _local(u):
+        u = str(u or "")
+        return QUrl(u).toLocalFile() if u.startswith("file:") else u
+
+    @Slot(str, result=str)
+    def exportSuggestion(self, pid):
+        """A file URL to offer in the save dialog: ~/Documents (or ~) / <id>.open2gpu.json."""
+        d = Path.home() / "Documents"
+        d = d if d.is_dir() else Path.home()
+        return QUrl.fromLocalFile(str(d / f"{pid}{profile_io.SUFFIX}")).toString()
+
+    @Slot(str, str, result=str)
+    def exportProfile(self, pid, url):
+        p = profiles.get_profile(pid)
+        if p is None:
+            self.toast.emit("Save the profile first, then export it.", "error")
+            return ""
+        try:
+            out = profile_io.export_file(p, self._local(url))
+        except OSError as e:
+            self.toast.emit(f"Could not write the file: {e.strerror or e}.", "error")
+            return ""
+        self.toast.emit(f"Exported {p.name} to {out.name}.", "info")
+        return str(out)
+
+    @Slot(str, result="QVariantMap")
+    def previewImport(self, url):
+        return profile_io.preview(self._local(url))
+
+    @Slot(str, str, result="QVariantMap")
+    def importProfile(self, url, mode):
+        pid, errs = profile_io.import_file(self._local(url), mode)
+        if pid:
+            self._load_profiles()
+            self.toast.emit("Profile imported. Nothing was started.", "info")
+        return {"id": pid, "errors": errs}
 
     @Slot(str, result=bool)
     def deleteProfile(self, pid):

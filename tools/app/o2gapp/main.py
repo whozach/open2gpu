@@ -90,6 +90,48 @@ def cmd_report(a):
     return 0
 
 
+def cmd_export(a):
+    from . import profile_io
+    p = profiles.get_profile(a.profile)
+    if p is None:
+        print(f"no profile '{a.profile}' (see: {brand.APP_ID} list)", file=sys.stderr)
+        return 2
+    if a.output in (None, "-"):
+        sys.stdout.write(profile_io.export_text(p))
+    else:
+        print(profile_io.export_file(p, a.output))
+    return 0
+
+
+def cmd_import(a):
+    """Check (and with --replace/--copy or no clash, save) a profile file. Never starts anything."""
+    from . import profile_io
+    pv = profile_io.preview(a.file)
+    if not pv["ok"]:
+        print("not imported:", file=sys.stderr)
+        for e in pv["errors"]:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    print(f"profile: {pv['profile']['name']} ({pv['profile']['kind']}, Open2GPU "
+          f"{'on' if pv['profile']['enabled'] else 'off'})")
+    print(f"runs:    {pv['runs']}")
+    if a.check:
+        print("check only: nothing saved")
+        return 0
+    mode = "replace" if a.replace else "copy" if a.copy else "new"
+    if pv["exists"] and mode == "new":
+        print(f"a profile named \"{pv['existing_name']}\" exists: add --replace to overwrite it or "
+              "--copy to keep both", file=sys.stderr)
+        return 2
+    pid, errs = profile_io.import_file(a.file, mode)
+    if errs:
+        for e in errs:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    print(f"saved as {pid} (nothing was started)")
+    return 0
+
+
 def cmd_doctor(a):
     from . import doctor
     rows = doctor.run()
@@ -228,12 +270,25 @@ def main(argv=None):
     dr.add_argument("--json", action="store_true")
     dc = sub.add_parser("doctor", help="health check: is this machine ready? (read-only, no GPU call)")
     dc.add_argument("--json", action="store_true")
+    ex = sub.add_parser("export", help="write a profile as one JSON file (stdout, or -o FILE)")
+    ex.add_argument("profile")
+    ex.add_argument("-o", "--output", help="file to write (adds .open2gpu.json when it has no .json)")
+    im = sub.add_parser("import", help="check a profile file and save it; never starts anything")
+    im.add_argument("file")
+    g = im.add_mutually_exclusive_group()
+    g.add_argument("--check", action="store_true", help="only check the file; save nothing")
+    g.add_argument("--replace", action="store_true", help="overwrite a profile with the same name")
+    g.add_argument("--copy", action="store_true", help="keep both when a profile with the same name exists")
     rp = sub.add_parser("report", help="write report.md (Markdown, no personal paths) into a run folder")
     rp.add_argument("run", help="run id (see the Runs page) or run folder")
     rp.add_argument("--stdout", action="store_true", help="print the report instead of writing it")
     a = ap.parse_args(argv)
     if a.cmd == "report":
         return cmd_report(a)
+    if a.cmd == "export":
+        return cmd_export(a)
+    if a.cmd == "import":
+        return cmd_import(a)
     if a.cmd == "doctor":
         return cmd_doctor(a)
     if a.cmd == "dry-run":
