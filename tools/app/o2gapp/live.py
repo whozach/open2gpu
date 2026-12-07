@@ -6,6 +6,7 @@ import threading
 import time
 
 from . import paths
+from .strings import t
 
 sys.path.insert(0, str(paths.repo_tools() / "bench"))
 try:
@@ -22,19 +23,18 @@ def gpu_health(stop_set, busy_for, error, seen, failed, expected=EXPECTED_GPUS, 
     """State of the GPUs for the Live page: (state, text). state: ok | stop | down | nodata.
     Pure function so it can be tested without a GPU."""
     if stop_set:
-        return ("stop", "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run "
-                        "starts until it is removed.")
+        return ("stop", t("gpu.stopped"))
     if busy_for is not None and busy_for > STALL_S:
-        who = f"GPU{busy_gpu}" if busy_gpu is not None else "A GPU"
-        return ("down", f"{who} stopped answering ({int(busy_for)} s without a reply). It may be down; "
-                        "readings are on hold and no run should start.")
+        if busy_gpu is None:
+            return ("down", t("gpu.stalled_any", seconds=int(busy_for)))
+        return ("down", t("gpu.stalled", gpu=busy_gpu, seconds=int(busy_for)))
     if failed:
         names = ", ".join(f"GPU{i}" for i in sorted(failed))
-        return ("down", f"{names} does not answer. It may be down; no run should start.")
+        return ("down", t("gpu.no_answer", names=names))
     if error:
         return ("nodata", error)
     if 0 < seen < expected:
-        return ("down", f"Only {seen} of {expected} GPUs are visible. The other one may be down.")
+        return ("down", t("gpu.missing", seen=seen, expected=expected))
     return ("ok", "")
 
 
@@ -50,7 +50,7 @@ class GpuSampler:
         self.interval = interval
         self.stop_file = stop_file
         self.factory = nvml_factory if nvml_factory is not None else Nvml
-        self.error = "" if self.factory is not None else "GPU data needs tools/bench next to the app."
+        self.error = "" if self.factory is not None else t("gpu.no_bench")
         self.static = []
         self.failed = set()
         self.paused = False
@@ -100,7 +100,7 @@ class GpuSampler:
             self.static, self.error = static, ""
             self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
         except Exception as e:
-            self.nv, self.error = None, f"No NVIDIA GPU data ({e})."
+            self.nv, self.error = None, t("gpu.no_nvml", reason=e)
 
     def _loop(self):
         try:

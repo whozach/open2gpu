@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, safety, shortcuts
+from .strings import t
 
 PAGES = ("games", "live", "runs", "settings", "health", "guide")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -121,9 +122,9 @@ class Backend(QObject):
     def newProfile(self, kind):
         p = profiles.Profile(kind=kind if kind in profiles.KINDS else "wine")
         if p.kind == "test":
-            p.name, p.hidden = "Smoke test (hidden)", True
+            p.name, p.hidden = t("profile.new_smoke"), True
         else:
-            p.name = "New game"
+            p.name = t("profile.new_game")
         return p.to_dict()
 
     @Slot("QVariantMap", result="QVariantMap")
@@ -152,14 +153,14 @@ class Backend(QObject):
     def exportProfile(self, pid, url):
         p = profiles.get_profile(pid)
         if p is None:
-            self.toast.emit("Save the profile first, then export it.", "error")
+            self.toast.emit(t("toast.export_unsaved"), "error")
             return ""
         try:
             out = profile_io.export_file(p, self._local(url))
         except OSError as e:
-            self.toast.emit(f"Could not write the file: {e.strerror or e}.", "error")
+            self.toast.emit(t("toast.write_failed", reason=e.strerror or e), "error")
             return ""
-        self.toast.emit(f"Exported {p.name} to {out.name}.", "info")
+        self.toast.emit(t("toast.exported", name=p.name, file=out.name), "info")
         return str(out)
 
     @Slot(str, result="QVariantMap")
@@ -171,7 +172,7 @@ class Backend(QObject):
         pid, errs = profile_io.import_file(self._local(url), mode)
         if pid:
             self._load_profiles()
-            self.toast.emit("Profile imported. Nothing was started.", "info")
+            self.toast.emit(t("toast.imported"), "info")
         return {"id": pid, "errors": errs}
 
     @Slot(result="QVariantMap")
@@ -181,12 +182,12 @@ class Backend(QObject):
         try:
             z = diagnostics.make()
         except diagnostics.Leak as e:
-            self.toast.emit("Diagnostics not saved: personal details were left in it.", "error")
+            self.toast.emit(t("toast.diag_leak"), "error")
             return {"ok": False, "path": "", "folder": "", "name": "", "error": str(e)}
         except OSError as e:
-            self.toast.emit(f"Diagnostics not saved: {e.strerror or e}.", "error")
+            self.toast.emit(t("toast.diag_failed", reason=e.strerror or e), "error")
             return {"ok": False, "path": "", "folder": "", "name": "", "error": str(e)}
-        self.toast.emit(f"Saved {z.name}.", "info")
+        self.toast.emit(t("toast.saved", file=z.name), "info")
         return {"ok": True, "path": str(z), "folder": str(z.parent), "name": z.name, "error": ""}
 
     @Slot(str, result=bool)
@@ -217,7 +218,7 @@ class Backend(QObject):
 
     @Slot(result="QVariantList")
     def pacerRates(self):
-        auto = "Auto"
+        auto = t("pacer.label_auto")
         return [{"value": "0", "label": auto}] + [{"value": str(v), "label": str(v)} for v in (60, 120, 144, 165, 240)]
 
     def display_hz(self):
@@ -278,7 +279,7 @@ class Backend(QObject):
         cb = QGuiApplication.clipboard()
         if cb is not None:
             cb.setText(text)
-            self.toast.emit("Copied to the clipboard.", "info")
+            self.toast.emit(t("toast.copied"), "info")
 
     # ---------- settings ----------
     @Slot("QVariantMap", result="QVariantMap")
@@ -293,10 +294,10 @@ class Backend(QObject):
         return {"state": state, "summary": text, "checks": rows}
 
     def _repair_rows(self):
-        return [{"id": "broken_file", "title": "Unreadable file set aside", "state": checks.WARN,
-                 "text": f"{r['file']} could not be read: {r['why']}. "
-                         + (f"It was renamed to {r['kept_as']} and not loaded." if r["kept_as"] else "It was not loaded."),
-                 "fix": "Open the renamed file to copy what you still need into the app, then delete it."}
+        return [{"id": "broken_file", "title": t("doctor.title_broken"), "state": checks.WARN,
+                 "text": (t("doctor.broken_renamed", file=r["file"], why=r["why"], kept_as=r["kept_as"]) if r["kept_as"]
+                          else t("doctor.broken_kept", file=r["file"], why=r["why"])),
+                 "fix": t("doctor.fix_broken")}
                 for r in self._repairs]
 
     @Slot(result="QVariantList")
@@ -325,11 +326,11 @@ class Backend(QObject):
         s = profiles._coerce(profiles.Settings, d)
         errs = []
         if s.dxvk_dlls and not (Path(s.dxvk_dlls).expanduser() / "d3d11.dll").is_file():
-            errs.append("No d3d11.dll in the DXVK folder.")
+            errs.append(t("settings.no_dll"))
         if s.wine and not Path(s.wine).expanduser().is_file():
-            errs.append("Wine binary not found.")
+            errs.append(t("settings.no_wine"))
         if s.smoke_exe and not Path(s.smoke_exe).expanduser().is_file():
-            errs.append("d3d11smoke.exe not found.")
+            errs.append(t("settings.no_smoke"))
         profiles.save_settings(s)
         self._settings = s
         self.settingsChanged.emit()
@@ -339,19 +340,19 @@ class Backend(QObject):
     def _run_summary(self, r):
         if not r:
             return ""
-        t = time.strftime("%b %d %H:%M", time.localtime(r.get("started", 0)))
+        when = time.strftime("%b %d %H:%M", time.localtime(r.get("started", 0)))
         st = r.get("state")
         if st == "running":
-            return f"Running since {time.strftime('%H:%M', time.localtime(r.get('started', 0)))}"
+            return t("run.running_since", time=time.strftime("%H:%M", time.localtime(r.get("started", 0))))
         code = r.get("exit_code")
-        res = ("stopped" if st == "stopped" else "not started" if st == "refused"
-               else ("ok" if code == 0 else f"exit {code}"))
+        res = (t("run.stopped") if st == "stopped" else t("run.not_started") if st == "refused"
+               else (t("run.ok") if code == 0 else t("run.exit", code=code)))
         g = r.get("guard_rc")
         if g is not None and g >= 3:
-            res += " · GPU guard STOP"
+            res += " · " + t("run.guard_stop")
         elif g == 2:
-            res += " · guard rc 2"
-        return f"{t} · {res}"
+            res += " · " + t("run.guard_rc2")
+        return f"{when} · {res}"
 
     def _load_runs(self, adopt=False):
         recs = launcher.list_runs()
@@ -396,16 +397,17 @@ class Backend(QObject):
             self._poll_frames(force=True)
             g = rec.get("guard_rc")
             if g is not None and g >= 3:
-                self.toast.emit(f"GPU guard rc {g}: stop all GPU work and report. Details: guard.* in the run folder.",
+                self.toast.emit(t("toast.guard_rc", rc=g),
                                 "error")
             elif rec.get("state") == "refused":
-                self.toast.emit(f"{rec.get('profile_name')} was not started: {rec.get('refused') or 'refused'}.",
+                self.toast.emit(t("toast.not_started", name=rec.get("profile_name"), reason=rec.get("refused") or t("toast.refused")),
                                 "error")
             elif rec.get("stopped_by_user"):
-                self.toast.emit(f"{rec.get('profile_name')} stopped.", "info")
+                self.toast.emit(t("toast.stopped", name=rec.get("profile_name")), "info")
             else:
                 code = rec.get("exit_code")
-                self.toast.emit(f"{rec.get('profile_name')} ended" + ("." if code == 0 else f" with exit code {code}."),
+                self.toast.emit((t("toast.ended", name=rec.get("profile_name")) if code == 0
+                                 else t("toast.ended_code", name=rec.get("profile_name"), code=code)),
                                 "info" if code == 0 else "error")
         self._load_runs()
         self._load_profiles()
@@ -415,9 +417,9 @@ class Backend(QObject):
     def launch(self, pid):
         p = profiles.get_profile(pid)
         if not p:
-            return {"ok": False, "errors": ["Save the profile first."]}
+            return {"ok": False, "errors": [t("launch.not_saved")]}
         if any(r.get("profile_id") == pid for r in self.runner.active()):
-            return {"ok": False, "errors": ["This game is already running."]}
+            return {"ok": False, "errors": [t("launch.running")]}
         self._update_gpu_state()
         if self._gpu_state["state"] in ("stop", "down"):
             return {"ok": False, "errors": [self._gpu_state["text"]]}
@@ -427,8 +429,8 @@ class Backend(QObject):
         try:
             rec = self.runner.start(pl, p)
         except OSError as e:
-            return {"ok": False, "errors": [f"Could not start: {e}"]}
-        self.toast.emit(f"Started {p.name}" + (" (hidden)" if rec["hidden"] else "") + ".", "info")
+            return {"ok": False, "errors": [t("launch.could_not_start", reason=e)]}
+        self.toast.emit(t("toast.started_hidden" if rec["hidden"] else "toast.started", name=p.name), "info")
         return {"ok": True, "errors": [], "runId": rec["id"]}
 
     @Slot(result=bool)
@@ -471,12 +473,12 @@ class Backend(QObject):
         from . import report
         d = report.find_run(run_id) if run_id else None
         if d is None:
-            return {"ok": False, "error": "No such run."}
+            return {"ok": False, "error": t("report.no_run")}
         try:
             out = report.export(d)
         except OSError as e:
-            return {"ok": False, "error": f"Could not write the report: {e.strerror or e}"}
-        self.toast.emit("Report saved as report.md in the run folder.", "info")
+            return {"ok": False, "error": t("report.write_failed", reason=e.strerror or e)}
+        self.toast.emit(t("toast.report_saved"), "info")
         return {"ok": True, "path": str(out), "error": ""}
 
     @Slot(str)

@@ -305,6 +305,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Run report | `o2gapp/report.py` | report.md without personal paths |
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
+| Messages | `o2gapp/strings.py` | Every message the Python code shows in the window (refusals, field problems, checks, toasts, import errors), keyed, for a later translation. Not yet in it: QML labels (`qsTr` later), command-line output, reports and diagnostics bundles |
 | Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 

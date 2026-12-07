@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import fileio, paths, procs, profiles, safety
+from .strings import t
 
 EXIT_TAG = "open2gpu: exit="
 GUARD_TAG = "open2gpu: guard rc="
@@ -87,7 +88,7 @@ def dry_run(p, s, display_hz=0, now=None):
         out["errors"] = list(plan(p, s, now=now, display_hz=display_hz).errors)
         pl = plan(p, s, now=now, check=False, display_hz=display_hz)
     except (ValueError, IndexError) as e:
-        out["errors"] = out["errors"] or [f"Cannot build the launch: {e}"]
+        out["errors"] = out["errors"] or [t("launch.cannot_build", reason=e)]
         return out
     rd = str(pl.run_dir)
 
@@ -141,9 +142,9 @@ def gap_problem(kind, now=None):
     now = now or time.time()
     for r in list_runs(limit=5):
         if r.get("state") == "running":
-            return f"Another run ({r.get('profile_name')}) is still going; tests run one at a time."
+            return t("launch.busy", name=r.get("profile_name"))
         if r.get("ended") and now - r["ended"] < TEST_GAP_S:
-            return f"Wait {int(TEST_GAP_S - (now - r['ended'])) + 1} s: GPU runs keep {TEST_GAP_S} s idle between them."
+            return t("launch.gap", seconds=int(TEST_GAP_S - (now - r["ended"])) + 1, gap=TEST_GAP_S)
     return ""
 
 
@@ -153,10 +154,10 @@ def plan(p, s, now=None, check=True, display_hz=0):
     guard = guard_for(s)
     errs = (profiles.validate(p) + safety.check(p, s, wine)) if check else []
     if check and guard and not os.access(guard, os.X_OK):
-        errs.append(f"GPU guard not found or not executable: {guard}")
+        errs.append(t("launch.guard_missing", path=guard))
     stopf = stop_file_for(guard)
     if check and stopf and os.path.exists(stopf):
-        errs.append(f"GPU_STOP is set ({stopf}): no GPU run starts until it is removed.")
+        errs.append(t("launch.stop_set", path=stopf))
     if check and not procs.current().supported:
         errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):
@@ -242,7 +243,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
     out = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.",
            "set -u", f"cd {q(str(run_dir))} || exit 1"]
     if stopf:
-        out += [f"if [ -e {q(stopf)} ]; then echo \"{REFUSED_TAG}{STOP_NAME} is set\"; "
+        out += [f"if [ -e {q(stopf)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=STOP_NAME))}; "
                 f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     if guard:
         out += [f"# GPU guard around the run: pre must pass; post rc >= 3 means stop all GPU work",
@@ -251,14 +252,14 @@ def plan(p, s, now=None, check=True, display_hz=0):
                 "trap 'echo \"open2gpu: stop requested\"' TERM INT HUP",
                 f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} pre {q(str(run_dir))}; g=$?",
                 f'echo "{GUARD_PRE_TAG}$g"',
-                f'if [ $g -ne 0 ]; then echo "{REFUSED_TAG}the GPU guard refused this run"; '
+                f'if [ $g -ne 0 ]; then echo {q(REFUSED_TAG + t("launch.guard_refused"))}; '
                 f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     out += [" ".join(q(c) for c in wrapped), "rc=$?"]
     if guard:
         out += [f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} post {q(str(run_dir))}; g=$?",
                 f'echo "{GUARD_TAG}$g"',
                 f'[ $g -ge 3 ] && echo "open2gpu: GPU guard says STOP all GPU work and report (rc $g)"']
-    out.append("exit $rc")
+    out += ["exit $rc"]
     script = "\n".join(out) + "\n"
     return Plan(run_id, run_dir, procs.current().script_argv(run_dir / "run.sh"), env, shown, script, frames_csv, prefix,
                 wineserver, inner=inner, guard=guard)

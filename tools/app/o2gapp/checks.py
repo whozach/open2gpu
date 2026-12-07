@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from . import launcher
+from .strings import t
 
 OK, WARN, ERROR, INFO = "ok", "warn", "error", "info"
 PCI_RX = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
@@ -22,48 +23,50 @@ def check_settings(s, sys_pci=None):
     out = {}
     d = (s.dxvk_dlls or "").strip()
     if not d:
-        out["dxvk_dlls"] = (WARN, "Not set: Open2GPU cannot be switched on for a game.")
+        out["dxvk_dlls"] = (WARN, t("check.dlls_unset"))
     else:
         miss = [n for n in ("d3d11.dll", "dxgi.dll") if not (Path(d).expanduser() / n).is_file()]
-        out["dxvk_dlls"] = (ERROR, "Missing here: " + ", ".join(miss)) if miss else (OK, "d3d11.dll and dxgi.dll found.")
+        out["dxvk_dlls"] = (ERROR, t("check.dlls_missing", files=", ".join(miss))) if miss else (OK, t("check.dlls_ok"))
     w = (s.wine or "").strip()
     if not w:
-        out["wine"] = (WARN, "Not set: Windows games need a Wine binary (or one in their profile).")
+        out["wine"] = (WARN, t("check.wine_unset"))
     else:
-        out["wine"] = (OK, "Found.") if _exe(w) else (ERROR, "Not found or not executable.")
+        out["wine"] = (OK, t("check.found")) if _exe(w) else (ERROR, t("check.not_executable"))
     x = (s.smoke_exe or "").strip()
     if not x:
-        out["smoke_exe"] = (INFO, "Not set: the built-in smoke test is unavailable.")
+        out["smoke_exe"] = (INFO, t("check.smoke_unset"))
     else:
-        out["smoke_exe"] = (OK, "Found.") if Path(x).expanduser().is_file() else (ERROR, "File not found.")
+        out["smoke_exe"] = (OK, t("check.found")) if Path(x).expanduser().is_file() else (ERROR, t("check.file_missing"))
     g = (s.gamescope or "").strip() or "gamescope"
     found = shutil.which(g) if "/" not in g else (str(Path(g).expanduser()) if _exe(g) else None)
-    out["gamescope"] = (OK, f"Found: {found}") if found else (WARN, "Not found: hidden runs and the smoke test will fail.")
+    out["gamescope"] = (OK, t("check.gamescope_found", path=found)) if found else (WARN, t("check.gamescope_missing"))
     pci = (s.gpu1_pci or "").strip()
     if not pci:
-        out["gpu1_pci"] = (INFO, "Automatic: the render build picks the other card.")
+        out["gpu1_pci"] = (INFO, t("check.gpu1_auto"))
     elif not PCI_RX.match(pci):
-        out["gpu1_pci"] = (ERROR, "Use the form 0000:07:00.0.")
+        out["gpu1_pci"] = (ERROR, t("check.gpu1_form"))
     elif not Path(sys_pci, pci.lower()).exists():
-        out["gpu1_pci"] = (ERROR, "No PCI device with this address.")
+        out["gpu1_pci"] = (ERROR, t("check.gpu1_absent"))
     else:
-        out["gpu1_pci"] = (OK, "PCI device present.")
+        out["gpu1_pci"] = (OK, t("check.gpu1_ok"))
     guard = launcher.guard_for(s)
     raw = (s.gpu_guard or "").strip()
     if raw == "none":
-        out["gpu_guard"] = (WARN, "Off on purpose: launches run without a health check.")
+        out["gpu_guard"] = (WARN, t("check.guard_off"))
     elif not guard:
-        out["gpu_guard"] = (WARN, "Not set (and no $O2G_GPU_GUARD): launches run without a health check.")
+        out["gpu_guard"] = (WARN, t("check.guard_unset"))
     else:
-        src = "" if raw else " (from $O2G_GPU_GUARD)"
-        out["gpu_guard"] = (OK, f"Found{src}.") if _exe(guard) else (ERROR, f"Not found or not executable{src}.")
-    return {k: {"state": st, "text": t} for k, (st, t) in out.items()}
+        if _exe(guard):
+            out["gpu_guard"] = (OK, t("check.found" if raw else "check.guard_found_env"))
+        else:
+            out["gpu_guard"] = (ERROR, t("check.not_executable" if raw else "check.guard_missing_env"))
+    return {k: {"state": st, "text": text} for k, (st, text) in out.items()}
 
 
 def stop_file_state(s):
     """Where GPU_STOP would be and whether it is set: {"path", "set", "text"}."""
     f = launcher.stop_file_for(launcher.guard_for(s))
     if not f:
-        return {"path": "", "set": False, "text": "Unknown: set a GPU guard (or $O2G_GPU_STOP_FILE) so the app can see it."}
+        return {"path": "", "set": False, "text": t("check.stop_unknown")}
     on = os.path.exists(f)
-    return {"path": f, "set": on, "text": "Set: no GPU run starts until it is removed." if on else "Not set."}
+    return {"path": f, "set": on, "text": t("check.stop_set") if on else t("check.stop_not_set")}

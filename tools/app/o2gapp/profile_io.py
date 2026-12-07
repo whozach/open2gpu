@@ -20,6 +20,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from . import brand, fileio, profiles
+from .strings import t
 
 FORMAT = "open2gpu-profile"
 VERSION = 1
@@ -79,12 +80,12 @@ def _no_dupes(pairs):
     keys = [k for k, _ in pairs]
     dup = sorted({k for k in keys if keys.count(k) > 1})
     if dup:
-        raise ImportError_([f"Key given twice: {_short(dup[0])}."])
+        raise ImportError_([t("import.dup_key", key=_short(dup[0]))])
     return dict(pairs)
 
 
 def _no_constant(name):
-    raise ImportError_([f"{name} is not a number this app accepts."])
+    raise ImportError_([t("import.bad_number", name=name)])
 
 
 def _short(s, n=40):
@@ -99,15 +100,15 @@ def read_file(path):
     try:
         st = os.stat(p)
     except OSError as e:
-        raise ImportError_([f"Cannot read the file: {e.strerror or e}."])
+        raise ImportError_([t("import.cannot_read", reason=e.strerror or e)])
     if not stat.S_ISREG(st.st_mode):
-        raise ImportError_(["Not a regular file."])
+        raise ImportError_([t("import.not_file")])
     if st.st_size > MAX_BYTES:
-        raise ImportError_([f"File is too large ({st.st_size} bytes; a profile is under {MAX_BYTES // 1024} KiB)."])
+        raise ImportError_([t("import.too_large_n", size=st.st_size, kib=MAX_BYTES // 1024)])
     with open(p, "rb") as f:
         data = f.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ImportError_(["File is too large."])
+        raise ImportError_([t("import.too_large")])
     return data
 
 
@@ -116,70 +117,71 @@ def parse(data):
     Raises ImportError_ with every problem found."""
     if isinstance(data, bytes):
         if len(data) > MAX_BYTES:
-            raise ImportError_(["File is too large."])
+            raise ImportError_([t("import.too_large")])
         try:
             data = data.decode("utf-8")
         except UnicodeDecodeError:
-            raise ImportError_(["Not UTF-8 text."])
+            raise ImportError_([t("import.not_utf8")])
     try:
         doc = json.loads(data, object_pairs_hook=_no_dupes, parse_constant=_no_constant)
     except ImportError_:
         raise
     except RecursionError:
-        raise ImportError_(["Nested too deeply."])
+        raise ImportError_([t("import.too_deep")])
     except ValueError as e:
-        raise ImportError_([f"Not valid JSON ({_short(e, 80)})."])
+        raise ImportError_([t("import.bad_json", error=_short(e, 80))])
     return check(doc)
 
 
 def check(doc):
     errs = []
     if not isinstance(doc, dict):
-        raise ImportError_(["Not an Open2GPU profile file (expected a JSON object)."])
+        raise ImportError_([t("import.not_object")])
     extra = sorted(set(doc) - TOP_KEYS)
     if extra:
-        errs.append("Unknown top-level keys: " + ", ".join(_short(k) for k in extra[:10]) + ".")
+        errs.append(t("import.unknown_top", keys=", ".join(_short(k) for k in extra[:10])))
     if doc.get("format") != FORMAT:
-        raise ImportError_(errs + [f'Not an Open2GPU profile file ("format" must be "{FORMAT}").'])
+        raise ImportError_(errs + [t("import.bad_format", format=FORMAT)])
     v = doc.get("version")
     if type(v) is not int:
-        errs.append('"version" must be a whole number.')
+        errs.append(t("import.version_type"))
     elif v > VERSION:
-        errs.append(f"Made by a newer Open2GPU (format version {v}); this app reads version {VERSION}.")
+        errs.append(t("import.version_newer", version=v, ours=VERSION))
     elif v < 1:
-        errs.append('"version" must be 1 or more.')
+        errs.append(t("import.version_low"))
     av = doc.get("app_version", "")
     if not isinstance(av, str) or len(av) > 32:
-        errs.append('"app_version" must be a short text.')
+        errs.append(t("import.app_version"))
     raw = doc.get("profile")
     if not isinstance(raw, dict):
-        raise ImportError_(errs + ['"profile" must be a JSON object.'])
+        raise ImportError_(errs + [t("import.profile_object")])
 
     unknown = sorted(set(raw) - set(FIELDS))
     if unknown:
-        errs.append("Unknown profile keys: " + ", ".join(_short(k) for k in unknown[:10])
-                    + (f" and {len(unknown) - 10} more" if len(unknown) > 10 else "") + ".")
+        keys = ", ".join(_short(k) for k in unknown[:10])
+        errs.append(t("import.unknown_keys_more", keys=keys, more=len(unknown) - 10) if len(unknown) > 10
+                    else t("import.unknown_keys", keys=keys))
     p = profiles.Profile()
     for k, v in raw.items():
         if k not in FIELDS:
             continue
         want = type(getattr(DEFAULTS, k))
         if type(v) is not want:                      # exact: true is not 1, 1.0 is not 1, "1" is not 1
-            errs.append(f'"{k}" must be {_type_name(want)}, not {_type_name(type(v))}.')
+            errs.append(t("import.wrong_type", key=k, want=_type_name(want), got=_type_name(type(v))))
             continue
         if want is str:
             lim = MAX_LEN.get(k, MAX_LEN_DEFAULT)
             if len(v) > lim:
-                errs.append(f'"{k}" is too long (over {lim} characters).')
+                errs.append(t("import.too_long", key=k, limit=lim))
                 continue
             if any(ord(c) < 32 or ord(c) == 127 for c in v):
-                errs.append(f'"{k}" contains control characters (such as a line break).')
+                errs.append(t("import.control_chars", key=k))
                 continue
             if k in PATH_FIELDS and v and not (v.startswith("/") or v == "~" or v.startswith("~/")):
-                errs.append(f'"{k}" must be a full path (starting with / or ~/), not "{_short(v)}".')
+                errs.append(t("import.not_full_path", key=k, value=_short(v)))
                 continue
         if want is int and not -10**9 <= v <= 10**9:
-            errs.append(f'"{k}" is out of range.')
+            errs.append(t("import.out_of_range", key=k))
             continue
         setattr(p, k, v)
     errs += [msg for _, msg in profiles.problems(p)]
@@ -188,9 +190,12 @@ def check(doc):
     return p
 
 
-def _type_name(t):
-    return {bool: "true or false", int: "a whole number", str: "text", float: "a decimal number",
-            list: "a list", dict: "an object", type(None): "null"}.get(t, t.__name__)
+TYPE_NAMES = {bool: "import.type_bool", int: "import.type_int", str: "import.type_str", float: "import.type_float",
+              list: "import.type_list", dict: "import.type_dict", type(None): "import.type_null"}
+
+
+def _type_name(typ):
+    return t(TYPE_NAMES[typ]) if typ in TYPE_NAMES else typ.__name__
 
 
 # ---------- import: preview and save ----------
@@ -210,7 +215,7 @@ def preview(path):
     elif p.kind == "native":
         runs = p.command + (" " + p.args if p.args else "")
     else:
-        runs = "the built-in smoke test"
+        runs = t("import.runs_smoke")
     return {"ok": True, "errors": [], "profile": p.to_dict(), "id": pid, "exists": cur is not None,
             "existing_name": cur.name if cur else "", "runs": runs}
 
@@ -220,7 +225,7 @@ def import_file(path, mode="new"):
     "replace" (overwrite it; only after the user confirmed) or "copy" (keep both, new id).
     Returns (profile_id, errors). Nothing is started."""
     if mode not in ("new", "replace", "copy"):
-        return "", [f"Unknown import mode {mode!r}."]
+        return "", [t("import.bad_mode", mode=repr(mode))]
     try:
         p = parse(read_file(path))
     except ImportError_ as e:
@@ -229,7 +234,7 @@ def import_file(path, mode="new"):
     pid = profiles.slug(p.name)
     if pid in existing:
         if mode == "new":
-            return "", [f'A profile named "{profiles.get_profile(pid).name}" exists. Replace it or keep both.']
+            return "", [t("import.exists", name=profiles.get_profile(pid).name)]
         if mode == "copy":
             pid = profiles.unique_id(p.name, existing)
     p.id = pid

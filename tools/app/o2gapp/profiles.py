@@ -7,13 +7,13 @@ import tomllib
 from dataclasses import dataclass, field, fields, asdict
 
 from . import fileio, paths
+from .strings import t
 
 KINDS = ("wine", "native", "test")
 CROSS = ("link", "staging")
 PACERS = ("tick", "ema", "off")     # tick = default; ema = opt-in, chosen explicitly; off = no pacing
-PACER_LABELS = {"tick": "Tick (default)", "ema": "EMA", "off": "Off"}
-PACER_NOTES = {"ema": "Smoother, but may be covered by a third-party patent. Not reviewed by a lawyer. "
-                      "Use at your own risk."}
+PACER_LABELS = {"tick": t("pacer.label_tick"), "ema": t("pacer.label_ema"), "off": t("pacer.label_off")}
+PACER_NOTES = {"ema": t("pacer.note_ema")}
 SPLIT_RX = re.compile(r"^([1-9][0-9]?):([1-9][0-9]?)$")
 # Variables the current render build does not read yet (shown as such in the editor).
 RESERVED = ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT")
@@ -111,9 +111,9 @@ def read_toml(f):
     try:
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
-        raise fileio.Unreadable(f"it is not valid TOML ({e})")
+        raise fileio.Unreadable(t("file.bad_toml", error=e))
     if not isinstance(raw, dict):
-        raise fileio.Unreadable("it is not a TOML table")
+        raise fileio.Unreadable(t("file.not_table"))
     return raw
 
 
@@ -137,32 +137,32 @@ def problems(p):
     """(field, message) pairs; field names the editor control that shows the message inline."""
     out = []
     if not p.name.strip():
-        out.append(("name", "Name is empty."))
+        out.append(("name", t("field.name_empty")))
     if p.kind not in KINDS:
-        out.append(("kind", f"Unknown kind '{p.kind}'."))
+        out.append(("kind", t("field.kind_unknown", kind=p.kind)))
     if p.kind == "wine" and not p.exe.strip():
-        out.append(("exe", "Choose the game's .exe."))
+        out.append(("exe", t("field.choose_exe")))
     if p.kind == "native" and not p.command.strip():
-        out.append(("command", "Enter the command to run."))
+        out.append(("command", t("field.enter_command")))
     if not SPLIT_RX.match(p.split):
-        out.append(("split", "Split must look like 2:3 (1 to 99 frames each)."))
+        out.append(("split", t("field.split")))
     if not 1 <= p.frames_in_flight <= 4:
-        out.append(("frames_in_flight", "Frames in flight must be 1 to 4."))
+        out.append(("frames_in_flight", t("field.frames_in_flight")))
     if p.pacer not in PACERS:
-        out.append(("pacer", "Pacer must be tick, ema or off."))
+        out.append(("pacer", t("field.pacer")))
     if not 0 <= p.pacer_hz <= 1000:
-        out.append(("pacer_hz", "Tick rate must be 1 to 1000 Hz (0 = auto)."))
+        out.append(("pacer_hz", t("field.pacer_hz")))
     if p.cross not in CROSS:
-        out.append(("cross", "Frame copy must be link or staging."))
+        out.append(("cross", t("field.cross")))
     if not re.match(r"^\d{2,5}x\d{2,5}$", p.hidden_size):
-        out.append(("hidden_size", "Hidden size must look like 1280x720."))
+        out.append(("hidden_size", t("field.hidden_size")))
     if p.kind == "test" and not (1 <= p.test_frames <= 100000 and 1 <= p.test_fps <= 1000):
-        out.append(("test_frames", "Test frames 1-100000 and frame cap 1-1000."))
-    for key, label, s in (("args", "Arguments", p.args), ("command", "Command", p.command)):
+        out.append(("test_frames", t("field.test_limits")))
+    for key, label, s in (("args", t("field.label_args"), p.args), ("command", t("field.label_command"), p.command)):
         try:
             shlex.split(s)
         except ValueError as e:
-            out.append((key, f"{label}: {e}."))
+            out.append((key, t("field.quoting", label=label, error=e)))
     return out
 
 
@@ -273,7 +273,7 @@ def repair(stamp=None):
         except fileio.Unreadable as e:
             why = e.why
         except OSError as e:
-            why = f"cannot be read ({e.strerror or e})"
+            why = t("file.cannot_read", reason=e.strerror or e)
         dest = f.with_name(f"{f.name}.broken-{stamp}")
         n = 2
         while dest.exists():
@@ -284,8 +284,8 @@ def repair(stamp=None):
             kept = dest.name
         except OSError:
             kept = ""                      # left in place; loading skips it
-        kind = "Settings file" if f == paths.settings_file() else "Profile file"
-        found.append({"file": f"{kind} {f.name}", "why": why, "kept_as": kept})
+        label = t("file.settings" if f == paths.settings_file() else "file.profile", name=f.name)
+        found.append({"file": label, "why": why, "kept_as": kept})
     for folder in (paths.config_dir(), d):
         fileio.clean_temp(folder)
     return found
@@ -299,8 +299,8 @@ def repair(stamp=None):
 # source when O2G_FORK_SRC is set. The render build reads O2G_PACER / O2G_PACER_HZ in AFR mode only:
 # tick holds presents on a grid only when O2G_PACER_HZ is set; ema is logged and holds nothing.
 FORK_ENV = ("O2G_AFR", "O2G_SPLIT", "O2G_CROSS", "O2G_GPU1", "O2G_FRAMES_CSV", "O2G_PACER", "O2G_PACER_HZ")
-NOT_IN_BUILD = {"split_auto": "Auto split"}
-PACER_BUILD = {"ema": "This render build does not pace with EMA yet: nothing is held."}
+NOT_IN_BUILD = {"split_auto": t("field.split_auto")}
+PACER_BUILD = {"ema": t("pacer.ema_build")}
 
 
 def tick_hz(p, display_hz=0):
@@ -315,18 +315,18 @@ def tick_hz(p, display_hz=0):
 def pacer_status(p, display_hz=0):
     """One line for the editor: what the pacer choice does with the current render build."""
     if not pacer_sent():
-        return "saved, not sent yet: the render build does not read O2G_PACER yet"
+        return t("pacer.not_sent")
     if not p.enabled:
-        return "Open2GPU is off: no pacer is used."
+        return t("pacer.off")
     if p.pacer == "tick":
         hz = tick_hz(p, display_hz)
         if not hz:
-            return "No tick rate known (no display found): pick one, or tick holds nothing."
-        src = "set here" if p.pacer_hz else ("test frame cap" if p.kind == "test" else "display refresh")
-        return f"Presents are released on a {hz} Hz grid ({src})."
+            return t("pacer.no_rate")
+        key = "pacer.grid_set" if p.pacer_hz else ("pacer.grid_test" if p.kind == "test" else "pacer.grid_display")
+        return t(key, hz=hz)
     if p.pacer == "ema":
         return PACER_BUILD["ema"]
-    return "No pacing."
+    return t("pacer.none")
 
 
 def pacer_sent():

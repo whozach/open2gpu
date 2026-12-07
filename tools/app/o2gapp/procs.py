@@ -24,9 +24,9 @@ import signal
 import subprocess
 
 from . import paths
+from .strings import t
 
-NOT_ON_WINDOWS = ("Starting games on Windows is not available yet: the app's Windows process backend "
-                  "is not written (see docs/app-windows.md).")
+NOT_ON_WINDOWS = t("procs.not_on_windows")
 
 
 class Processes:

@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 
 from . import checks, paths, profiles
+from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
 SYS_PCI = "/sys/bus/pci/devices"
@@ -89,75 +90,65 @@ def run(s=None, sys_pci=None, free_bytes=None):
         c = sc[key]
         rows.append(_row(key, title, c["state"], c["text"], fix))
 
-    from_settings("dxvk_dlls", "Open2GPU render build",
-                  "Build the render build (docs/dxvk-build.md) and set its out/win64/bin folder in Settings → DXVK build.")
-    from_settings("wine", "Wine or Proton",
-                  "Install Wine, or point Settings → Wine binary at a Proton build's files/bin/wine.")
-    from_settings("gamescope", "gamescope (hidden runs)",
-                  "Install gamescope (Arch: pacman -S gamescope) or set its full path in Settings.")
-    from_settings("smoke_exe", "Smoke test program",
-                  "Build d3d11smoke (tools/d3d11smoke/build.sh win64) and set its path in Settings.")
+    from_settings("dxvk_dlls", t("doctor.title_dlls"), t("doctor.fix_dlls"))
+    from_settings("wine", t("doctor.title_wine"), t("doctor.fix_wine"))
+    from_settings("gamescope", t("doctor.title_gamescope"), t("doctor.fix_gamescope"))
+    from_settings("smoke_exe", t("doctor.title_smoke"), t("doctor.fix_smoke"))
 
     gpus = display_gpus(sys_pci)
     names = ", ".join(f"{g['pci']} {g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
     if len(gpus) >= EXPECTED_GPUS:
-        rows.append(_row("gpus", "Two GPUs", OK, f"{len(gpus)} display devices: {names}."))
+        rows.append(_row("gpus", t("doctor.title_gpus"), OK, t("doctor.gpus_ok", count=len(gpus), names=names)))
     elif gpus:
-        rows.append(_row("gpus", "Two GPUs", ERROR, f"Only 1 display device: {names}.",
-                         "Open2GPU needs two GPUs. Check that both cards are seated and powered, and that the "
-                         "second one is enabled in the firmware setup. A GPU that dropped off the bus comes back "
-                         "only after a reboot."))
+        rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_one", names=names),
+                         t("doctor.fix_gpus_one")))
     else:
-        rows.append(_row("gpus", "Two GPUs", ERROR, "No display devices found in sysfs.",
-                         "Check that the GPU driver is installed and the machine sees its graphics cards."))
+        rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_none"), t("doctor.fix_gpus_none")))
     no_driver = [g["pci"] for g in gpus if not g["driver"]]
     if no_driver:
-        rows.append(_row("gpu_driver", "GPU driver", WARN, "No driver bound to " + ", ".join(no_driver) + ".",
-                         "Install or load the GPU driver for every card (NVIDIA: the nvidia package)."))
-    from_settings("gpu1_pci", "Second GPU address",
-                  "Leave Settings → Second GPU empty (automatic) or enter an address from the list above.")
+        rows.append(_row("gpu_driver", t("doctor.title_driver"), WARN, t("doctor.no_driver", cards=", ".join(no_driver)),
+                         t("doctor.fix_driver")))
+    from_settings("gpu1_pci", t("doctor.title_gpu1"), t("doctor.fix_gpu1"))
 
-    from_settings("gpu_guard", "GPU guard",
-                  "Set Settings → GPU guard to the health-check script the testers use, so every launch "
-                  "checks the GPUs before and after.")
+    from_settings("gpu_guard", t("doctor.title_guard"), t("doctor.fix_guard"))
     st = checks.stop_file_state(s)
     if st["set"]:
-        rows.append(_row("gpu_stop", "GPU_STOP", ERROR, f"Set at {st['path']}: no GPU run starts.",
-                         "A GPU problem was reported. Read the reason in the file, fix the cause, then remove the "
-                         "file. Only remove it when the person in charge of the test machine says so."))
+        rows.append(_row("gpu_stop", t("doctor.title_stop"), ERROR, t("doctor.stop_set", path=st["path"]),
+                         t("doctor.fix_stop")))
     elif st["path"]:
-        rows.append(_row("gpu_stop", "GPU_STOP", OK, "Not set."))
+        rows.append(_row("gpu_stop", t("doctor.title_stop"), OK, t("check.stop_not_set")))
     else:
-        rows.append(_row("gpu_stop", "GPU_STOP", INFO, st["text"]))
+        rows.append(_row("gpu_stop", t("doctor.title_stop"), INFO, st["text"]))
 
     free = free_bytes if free_bytes is not None else _free_bytes(paths.runs_dir())
     if free is None:
-        rows.append(_row("disk", "Space for run folders", WARN, "Could not read the free space.",
-                         f"Check that {paths.runs_dir().parent} is on a mounted, writable disk."))
+        rows.append(_row("disk", t("doctor.title_disk"), WARN, t("doctor.disk_unknown"),
+                         t("doctor.fix_disk_unknown", folder=paths.runs_dir().parent)))
     elif free < DISK_ERROR:
-        rows.append(_row("disk", "Space for run folders", ERROR, f"{_gib(free)} free.",
-                         "Free some space, or delete old run folders from the Runs page's folder."))
+        rows.append(_row("disk", t("doctor.title_disk"), ERROR, t("doctor.disk_free", free=_gib(free)),
+                         t("doctor.fix_disk_low")))
     elif free < DISK_WARN:
-        rows.append(_row("disk", "Space for run folders", WARN, f"{_gib(free)} free.",
-                         "Long runs write frame logs; free a few GiB to be safe."))
+        rows.append(_row("disk", t("doctor.title_disk"), WARN, t("doctor.disk_free", free=_gib(free)),
+                         t("doctor.fix_disk_warn")))
     else:
-        rows.append(_row("disk", "Space for run folders", OK, f"{_gib(free)} free."))
+        rows.append(_row("disk", t("doctor.title_disk"), OK, t("doctor.disk_free", free=_gib(free))))
 
     qt = importlib.util.find_spec("PySide6") is not None
-    rows.append(_row("pyside6", "Qt for Python (window)", OK if qt else WARN,
-                     "PySide6 found." if qt else "PySide6 not found: only the command line works.",
-                     "Install PySide6 (Arch: pacman -S pyside6)."))
+    rows.append(_row("pyside6", t("doctor.title_qt"), OK if qt else WARN,
+                     t("doctor.qt_ok") if qt else t("doctor.qt_missing"), t("doctor.fix_qt")))
     return rows
 
 
 def summary(rows):
     n = {k: sum(r["state"] == k for r in rows) for k in (OK, WARN, ERROR, INFO)}
     if n[ERROR]:
-        return ERROR, f"{n[ERROR]} problem{'s' if n[ERROR] > 1 else ''} to fix before launching" + \
-            (f", {n[WARN]} to check." if n[WARN] else ".")
+        key = {(False, False): "doctor.sum_errors", (True, False): "doctor.sum_errors_n",
+               (False, True): "doctor.sum_errors_warn", (True, True): "doctor.sum_errors_n_warn"}[
+            (n[ERROR] > 1, bool(n[WARN]))]
+        return ERROR, t(key, errors=n[ERROR], warnings=n[WARN])
     if n[WARN]:
-        return WARN, f"Ready, with {n[WARN]} thing{'s' if n[WARN] > 1 else ''} to check."
-    return OK, "Ready: everything Open2GPU needs is in place."
+        return WARN, t("doctor.sum_warn_n" if n[WARN] > 1 else "doctor.sum_warn", warnings=n[WARN])
+    return OK, t("doctor.sum_ok")
 
 
 def text(rows):

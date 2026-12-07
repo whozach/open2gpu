@@ -1996,6 +1996,140 @@ class TestFaq(unittest.TestCase):
                     missing.append(f"{h!r}: {part!r}")
         self.assertEqual(missing, [])
 
+
+class TestStrings(unittest.TestCase):
+    """Every window message is in o2gapp/strings.py: keys and fields match the code, nothing is left inline."""
+
+    # Calls whose arguments are window messages; a bare text in them means a message was not moved.
+    MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable"}
+    MODULES = ("backend", "checks", "doctor", "fileio", "guide", "launcher", "live", "procs", "profile_io",
+               "profiles", "safety")
+    # Not window messages: TOML text, the run log viewer's text, `open2gpu doctor`'s command-line lines.
+    NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "doctor.text"}
+    NOT_MESSAGE_LISTS = {"lines"}     # launcher.py builds shell scripts and the dry-run text in `lines`
+
+    @classmethod
+    def setUpClass(cls):
+        import ast
+        from o2gapp import strings
+        cls.ast, cls.S = ast, strings
+        app = Path(__file__).resolve().parent.parent
+        cls.trees = {m: ast.parse((app / "o2gapp" / f"{m}.py").read_text()) for m in cls.MODULES}
+
+    def fields(self, key):
+        import string
+        return {f for _, f, _, _ in string.Formatter().parse(self.S.MESSAGES[key]) if f is not None}
+
+    def t_calls(self):
+        ast = self.ast
+        for mod, tree in self.trees.items():
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "t":
+                    yield mod, n
+
+    def test_every_key_used_exists_and_has_its_fields(self):
+        ast, bad, used = self.ast, [], 0
+        for mod, call in self.t_calls():
+            self.assertTrue(call.args, f"{mod}: t() without a key")
+            if isinstance(call.args[0], (ast.Name, ast.Subscript)):
+                continue                       # key picked from a table of keys: tables are checked when they run
+            keys = self.keys_of(call.args[0])
+            given = {k.arg for k in call.keywords}
+            for k in keys:
+                used += 1
+                if k not in self.S.MESSAGES:
+                    bad.append(f"{mod}:{call.lineno}: unknown key {k}")
+                elif given != self.fields(k):
+                    bad.append(f"{mod}:{call.lineno}: {k} needs {sorted(self.fields(k))}, gets {sorted(given)}")
+        self.assertEqual(bad, [])
+        self.assertGreater(used, 150)
+
+    def keys_of(self, node):
+        """Keys in t()'s first argument: a constant, or either side of `a if cond else b`."""
+        if isinstance(node, self.ast.Constant):
+            return [node.value]
+        if isinstance(node, self.ast.IfExp):
+            return self.keys_of(node.body) + self.keys_of(node.orelse)
+        self.fail(f"t() key is not a constant: {self.ast.unparse(node)}")
+
+    def test_every_key_is_used(self):
+        ast, found = self.ast, set()
+        for tree in self.trees.values():
+            found |= {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        self.assertEqual(sorted(set(self.S.MESSAGES) - found), [])
+
+    def test_no_message_left_inline(self):
+        """No text with a space, and no f-string, as an argument of a message call (outside t())."""
+        ast, bad = self.ast, []
+
+        def inline(node, where):
+            if isinstance(node, ast.Call):
+                return                         # t(), or a call checked on its own (strftime formats and such)
+            if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                                                   and " " in node.value):
+                bad.append(f"{where}:{node.lineno}: {ast.unparse(node)[:70]}")
+                return
+            for c in ast.iter_child_nodes(node):
+                inline(c, where)
+
+        for mod, tree in self.trees.items():
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.Module)) or f"{mod}.{getattr(fn, 'name', '')}" in self.NOT_MESSAGES:
+                    continue
+                body = fn.body if isinstance(fn, ast.FunctionDef) else [s for s in fn.body if not isinstance(
+                    s, (ast.FunctionDef, ast.ClassDef))]
+                for stmt in body:
+                    for n in ast.walk(stmt):
+                        if isinstance(n, ast.Call):
+                            name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                            on = getattr(getattr(n.func, "value", None), "id", "")
+                            if name in self.MESSAGE_CALLS and on not in self.NOT_MESSAGE_LISTS:
+                                for a in n.args:
+                                    inline(a, f"{mod}.{getattr(fn, 'name', '')}")
+        self.assertEqual(sorted(set(bad)), [])
+
+    def test_every_message_formats(self):
+        for k in self.S.MESSAGES:
+            text = self.S.t(k, **{f: "X" for f in self.fields(k)})
+            self.assertNotIn("{", text, k)
+            self.assertEqual(text, text.strip(), k)
+
+    def test_unknown_key_or_missing_field_raises(self):
+        with self.assertRaises(KeyError):
+            self.S.t("no.such_key")
+        with self.assertRaises(KeyError):
+            self.S.t("launch.stop_set")
+        self.assertEqual(self.S.t("import.too_long", key="name", limit=80), '"name" is too long (over 80 characters).')
+
+    def test_a_translation_reaches_the_window(self):
+        """Swapping a message changes what the app says, with no code change (how a translation would work)."""
+        from o2gapp import doctor
+        old = dict(self.S.MESSAGES)
+        try:
+            self.S.MESSAGES["doctor.sum_ok"] = "Prêt : tout est en place."
+            self.S.MESSAGES["doctor.sum_errors_n_warn"] = "{warnings} à vérifier, {errors} problèmes à corriger."
+            self.assertEqual(doctor.summary([{"state": "ok"}]), ("ok", "Prêt : tout est en place."))
+            rows = [{"state": "error"}] * 2 + [{"state": "warn"}]
+            self.assertEqual(doctor.summary(rows)[1], "1 à vérifier, 2 problèmes à corriger.")
+        finally:
+            self.S.MESSAGES.clear()
+            self.S.MESSAGES.update(old)
+
+    def test_key_tables(self):
+        from o2gapp import doctor, profile_io
+        self.assertTrue(set(profile_io.TYPE_NAMES.values()) <= set(self.S.MESSAGES))
+        for e in (1, 2):
+            for w in (0, 1):
+                rows = [{"state": "error"}] * e + [{"state": "warn"}] * w
+                self.assertNotIn("{", doctor.summary(rows)[1])
+
+    def test_exact_texts_kept(self):
+        from o2gapp import profiles, procs
+        self.assertEqual(profiles.PACER_NOTES["ema"], "Smoother, but may be covered by a third-party patent. "
+                         "Not reviewed by a lawyer. Use at your own risk.")
+        self.assertIn("docs/app-windows.md", procs.NOT_ON_WINDOWS)
+
+
 class TestHomeGuard(unittest.TestCase):
     """The guard that fails the run when a test writes into the real app folders."""
 

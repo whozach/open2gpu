@@ -13,10 +13,11 @@ import os
 from pathlib import Path
 
 from . import checks, doctor, profiles
+from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
 PAUSED = "paused"
-NOT_MEASURED = "not measured"
+NOT_MEASURED = t("guide.not_measured")
 GEN = {"2.5": 1, "5.0": 2, "5": 2, "8.0": 3, "8": 3, "16.0": 4, "16": 4, "32.0": 5, "32": 5, "64.0": 6, "64": 6}
 NARROW = 8                      # a link narrower than x8 gets a note (frame copies cross it)
 
@@ -81,76 +82,66 @@ def steps(s=None, sys_pci=None, sys_module=None):
     unbound = [g["pci"] for g in gpus if not g["driver"]]
     drivers = sorted({g["driver"] for g in gpus if g["driver"]})
     if not gpus:
-        out.append(_step("driver", "GPU driver", ERROR, "No graphics card found in sysfs.",
-                         "Install the GPU driver (NVIDIA: the nvidia package) and reboot."))
+        out.append(_step("driver", t("doctor.title_driver"), ERROR, t("guide.no_cards"), t("guide.fix_no_cards")))
     elif unbound:
-        out.append(_step("driver", "GPU driver", ERROR, "No driver bound to " + ", ".join(unbound) + ".",
-                         "Install or load the driver for every card (NVIDIA: the nvidia package)."))
+        out.append(_step("driver", t("doctor.title_driver"), ERROR, t("doctor.no_driver", cards=", ".join(unbound)),
+                         t("guide.fix_unbound")))
     else:
-        ver = f"NVIDIA driver {nv}" if nv else "Driver"
-        out.append(_step("driver", "GPU driver", OK, f"{ver} loaded; every card uses {', '.join(drivers)}."))
+        text = (t("guide.driver_nvidia", version=nv, drivers=", ".join(drivers)) if nv
+                else t("guide.driver_other", drivers=", ".join(drivers)))
+        out.append(_step("driver", t("doctor.title_driver"), OK, text))
 
     # 2. two GPUs
     names = ", ".join(f"{g['pci']} {g['vendor']}" for g in gpus)
     if len(gpus) >= 2:
-        out.append(_step("gpus", "Two GPUs seen", OK, f"{len(gpus)} cards: {names}."))
+        out.append(_step("gpus", t("guide.title_gpus"), OK, t("guide.gpus_ok", count=len(gpus), names=names)))
     else:
-        out.append(_step("gpus", "Two GPUs seen", ERROR,
-                         f"{len(gpus)} card{'s' if len(gpus) != 1 else ''} seen" + (f": {names}." if gpus else "."),
-                         "Open2GPU needs two GPUs. Check both cards are seated and powered and the second one "
-                         "is enabled in the firmware setup."))
+        out.append(_step("gpus", t("guide.title_gpus"), ERROR,
+                         t("guide.gpus_one", names=names) if gpus else t("guide.gpus_zero"),
+                         t("guide.fix_gpus")))
 
     # 3. PCIe link, from the ports (never while GPU_STOP is set)
     if paused:
-        out.append(_step("link", "GPU links (PCIe)", PAUSED,
-                         "Not read while GPU_STOP is set: GPU work is paused until it is removed."))
+        out.append(_step("link", t("guide.title_link"), PAUSED, t("guide.link_paused")))
     elif gpus:
         parts, narrow, unknown = [], [], 0
         for i, g in enumerate(gpus):
             ln = link_of(sys_pci, g["pci"])
             if ln["max_gen"] is None and ln["now_gen"] is None:
                 unknown += 1
-                parts.append(f"GPU{i}: {NOT_MEASURED}")
+                parts.append(t("guide.link_unknown", gpu=i))
                 continue
-            parts.append(f"GPU{i}: slot up to {_fmt(ln['max_gen'], ln['max_width'])}, "
-                         f"now {_fmt(ln['now_gen'], ln['now_width'])}")
+            parts.append(t("guide.link_gpu", gpu=i, max=_fmt(ln["max_gen"], ln["max_width"]),
+                           now=_fmt(ln["now_gen"], ln["now_width"])))
             w = ln["max_width"] or ln["now_width"]
             if w is not None and w < NARROW:
-                narrow.append(f"GPU{i} (x{w})")
-        text = "; ".join(parts) + ". Cards slow the link down when idle, so 'now' is often lower than 'up to'."
+                narrow.append(t("guide.link_narrow_card", gpu=i, width=w))
+        text = t("guide.link_text", links="; ".join(parts))
         if narrow:
-            text += " " + ", ".join(narrow) + " sits on a narrow link: frames copied between the cards cross it."
+            text += " " + t("guide.link_narrow", cards=", ".join(narrow))
         state = INFO if unknown == len(gpus) else OK
-        out.append(_step("link", "GPU links (PCIe)", state, text))
+        out.append(_step("link", t("guide.title_link"), state, text))
 
     # 4-5. render build and Wine
     c = sc["dxvk_dlls"]
-    out.append(_step("fork", "Open2GPU render build", c["state"], c["text"],
-                     "Build it (docs/dxvk-build.md) and set its out/win64/bin folder in Settings.", "settings"))
+    out.append(_step("fork", t("doctor.title_dlls"), c["state"], c["text"], t("guide.fix_dlls"), "settings"))
     c = sc["wine"]
-    out.append(_step("wine", "Wine or Proton (Windows games)", c["state"], c["text"],
-                     "Install Wine, or set a Proton build's files/bin/wine in Settings.", "settings"))
+    out.append(_step("wine", t("guide.title_wine"), c["state"], c["text"], t("guide.fix_wine"), "settings"))
 
     # 6. safety
     if paused:
-        out.append(_step("stop", "GPU work", PAUSED, "Paused: GPU_STOP is set, so no run starts. "
-                         "Only the person in charge of this machine removes it, after the cause is fixed."))
+        out.append(_step("stop", t("guide.title_work"), PAUSED, t("guide.paused")))
     else:
         g = sc["gpu_guard"]
-        out.append(_step("stop", "GPU guard", g["state"], g["text"],
-                         "Set Settings → GPU guard to the testers' health-check script.", "settings"))
+        out.append(_step("stop", t("doctor.title_guard"), g["state"], g["text"], t("guide.fix_guard"), "settings"))
 
     # 7. what this page cannot know
-    out.append(_step("unknown", "Not measured here", INFO,
-                     "Whether the cards copy frames to each other quickly, how fast a game runs on two GPUs, and "
-                     "whether a given game works: not measured. They need a run on the GPUs (the smoke test or "
-                     "the bench runner)."))
+    out.append(_step("unknown", t("guide.title_unknown"), INFO, t("guide.unknown")))
 
     # 8. first game
     n = len(profiles.load_profiles())
-    out.append(_step("games", "Add a game", OK if n else INFO,
-                     f"{n} game profile{'s' if n != 1 else ''}." if n else
-                     "No game profiles yet: add a Windows game, a Linux command or the smoke test.", "", "games"))
+    text = t("guide.games_n", count=n) if n > 1 else t("guide.games_one") if n else t("guide.games_none")
+    out.append(_step("games", t("guide.title_games"), OK if n else INFO, text, "", "games"))
 
     states = [x["state"] for x in out]
     overall = ERROR if ERROR in states else PAUSED if paused else WARN if WARN in states else OK

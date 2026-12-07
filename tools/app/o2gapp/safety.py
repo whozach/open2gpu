@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 
+from .strings import t
+
 # Folder or file names that mark an anti-cheat game (checked in the game folder and two levels up).
 ANTICHEAT_MARKERS = (
     "easyanticheat", "easyanticheat_eos", "battleye", "beclient.dll", "beclient_x64.dll",
@@ -52,41 +54,41 @@ def check_fields(profile, settings, wine_bin):
         if not p.exe.strip():
             pass                                   # profiles.problems() already says "choose the .exe"
         elif in_steam(exe):
-            out.append(("exe", "This game is inside a Steam library. The app never launches or changes Steam games."))
+            out.append(("exe", t("safety.steam_game")))
         elif not exe.is_file():
-            out.append(("exe", f"The game file does not exist: {exe}"))
+            out.append(("exe", t("safety.no_exe", path=exe)))
         else:
             m = anticheat_marker(exe.parent)
             if m:
-                out.append(("exe", f"Anti-cheat found next to the game ({m}). Open2GPU never launches anti-cheat games."))
+                out.append(("exe", t("safety.anticheat", marker=m)))
         if p.prefix and in_steam(p.prefix):
-            out.append(("prefix", "The Wine prefix is inside Steam's folders. Pick another prefix."))
+            out.append(("prefix", t("safety.steam_prefix")))
     if p.kind in ("wine", "test"):
         key = "wine" if p.wine else "settings"
         if not wine_bin:
-            out.append(("settings", "No Wine binary set (Settings, or this profile)."))
+            out.append(("settings", t("safety.no_wine")))
         elif not Path(wine_bin).expanduser().is_file():
-            out.append((key, f"Wine binary not found: {wine_bin}"))
+            out.append((key, t("safety.wine_missing", path=wine_bin)))
         if p.enabled or p.kind == "test":
             dl = Path(s.dxvk_dlls).expanduser() if s.dxvk_dlls else None
             if not dl or not (dl / "d3d11.dll").is_file() or not (dl / "dxgi.dll").is_file():
-                out.append(("settings", "The DXVK build folder (Settings) must contain d3d11.dll and dxgi.dll."))
+                out.append(("settings", t("safety.no_dlls")))
     if p.kind == "test":
         if not s.smoke_exe or not Path(s.smoke_exe).expanduser().is_file():
-            out.append(("settings", "Set the d3d11smoke.exe path in Settings to run the test."))
+            out.append(("settings", t("safety.no_smoke")))
     if p.kind == "native":
         low = p.command.lower()
         if "steam" in low.split("/")[-1:] or any(w in ("steam", "steam-runtime") for w in low.split()):
-            out.append(("command", "The app never starts Steam."))
+            out.append(("command", t("safety.steam_command")))
         if any(m in low for m in ("overwatch",)):
-            out.append(("command", "Open2GPU never launches anti-cheat games."))
+            out.append(("command", t("safety.anticheat_command")))
         if p.workdir and not Path(p.workdir).expanduser().is_dir():
-            out.append(("workdir", f"Working folder not found: {p.workdir}"))
+            out.append(("workdir", t("safety.no_workdir", path=p.workdir)))
     if p.hidden or p.kind == "test":
         gs = s.gamescope or "gamescope"
         from shutil import which
         if not (Path(gs).is_file() or which(gs)):
-            out.append(("settings", "gamescope is needed for hidden runs and was not found."))
+            out.append(("settings", t("safety.no_gamescope")))
     return out
 
 

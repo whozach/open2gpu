@@ -12,6 +12,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from .strings import t
+
 CHUNK = 64 * 1024
 TEMP_MAX_AGE_S = 3600
 
@@ -95,7 +97,7 @@ def read_text_safe(path, limit=1 << 20):
     p = Path(path)
     try:
         if p.is_dir():
-            raise Unreadable("it is a folder, not a file")
+            raise Unreadable(t("file.folder"))
         with open(p, "rb") as f:
             data = f.read(limit + 1)
     except Unreadable:
@@ -103,10 +105,10 @@ def read_text_safe(path, limit=1 << 20):
     except FileNotFoundError:
         raise
     except OSError as e:
-        raise Unreadable(f"cannot be read ({e.strerror or e})")
+        raise Unreadable(t("file.cannot_read", reason=e.strerror or e))
     if len(data) > limit:
-        raise Unreadable(f"it is larger than {limit // 1024} KiB")
+        raise Unreadable(t("file.too_big", kib=limit // 1024))
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise Unreadable("it is not UTF-8 text")
+        raise Unreadable(t("file.not_utf8"))
