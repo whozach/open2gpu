@@ -29,7 +29,7 @@ MUTANTS = [  # name, original (must occur exactly once), replacement
     ("pairs per cost", "PAIRS = 5 ", "PAIRS = 4 "),
     ("sign test level", 'p <= PREREG_NUMBERS["alpha"] and', "p <= 0.2 and"),
     ("one replacement too many", "if r > PAIRS + MAX_REPLACE:", "if r > PAIRS + MAX_REPLACE + 1:"),
-    ("guard rc 2 accepted", "if g >= 2:", "if g >= 3:"),
+    ("guard rc 2 accepted", "if g is not None and g >= 2:", "if g is not None and g >= 3:"),
     ("config mismatch accepted", "if str(cfg.get(k)) != str(v):", "if False:"),
     ("a failed guard rail does not stop the claim", "rows.append((cost, nm, ok and rail_ok,", "rows.append((cost, nm, ok,"),
     ("a missing run is not a missing pair", "if r not in ra or r not in rb:", "if False:"),
@@ -39,7 +39,25 @@ MUTANTS = [  # name, original (must occur exactly once), replacement
     ("a missing exit code accepted", 'return "exit code not recorded"', "pass"),
     ("lenient config check", '"config_check": "strict",', '"config_check": "lenient",'),
     ("tick rate not checked", 'if thz is None or abs(thz - float(PREREG_RULES["fixed_tick_hz"])) > 1e-9:', "if False:"),
-    ("split arms may differ in pacer", "            if pa != pb:", "            if False:"),
+    # amendment 2 (L1-L4); the old "split arms may differ in pacer" is now also caught by the pinned split_pacer
+    # and by pair_config, so that check is kept but has no mutant of its own
+    ("display rate read from the first run", 'hz = float(PREREG_RULES["fixed_tick_hz"])\n',
+     'hz = 165.0\n        for run in list(groups.get((cost, b_arm), {}).values())[:1]:\n'
+     '            cfg = load(os.path.join(run, "app", "summary.json")).get("config", {})\n'
+     '            if cfg.get("pacer") == "tick" and cfg.get("tick_hz") not in (None, "null"):\n'
+     '                hz = float(cfg["tick_hz"])\n'),
+    ("a missing guard.rc accepted", 'return "guard.rc missing or unreadable"', "pass"),
+    ("app exit code ignored", "for who, rc in codes:", "for who, rc in codes[:1]:"),
+    ("hash_every not pinned", '("hash_every", PREREG_RULES["fixed_hash_every"]), ', ""),
+    ("warmup not pinned", '("warmup", PREREG_RULES["fixed_warmup"]),', ""),
+    ("ramp not pinned", '("ramp_s", PREREG_RULES["fixed_ramp_s"]), ', ""),
+    ("transport not pinned", ', ("transport", PREREG_RULES["fixed_transport"])', ""),
+    ("pair config not compared", "why = pair_config_differs(ra[r], rb[r], kind)", 'why = ""'),
+    ("split pacer not pinned", 'sp = {"pacer": PREREG_RULES["split_pacer"]}', "sp = {}"),
+    ("latency at or before submit accepted", "bad = [fr for fr in counted if by[fr] <= 0]", "bad = []"),
+    ("latency of exactly 0 accepted", "bad = [fr for fr in counted if by[fr] <= 0]", "bad = [fr for fr in counted if by[fr] < 0]"),
+    ("duplicate counted frames accepted", "if len(set(counted)) != len(counted) and", "if False and"),
+    ("duplicate detail rows accepted", "if fr in seen and PREREG_RULES", "if False and PREREG_RULES"),
     ("counted frames without latency tolerated", "if missing or not counted:", "if not counted:"),
     ("tick runt margin", '(y - x) / 1e6 < per - PREREG_NUMBERS["runt_margin_ms"]', "(y - x) / 1e6 < per"),
 ]

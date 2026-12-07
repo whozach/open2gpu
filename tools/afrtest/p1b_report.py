@@ -539,15 +539,26 @@ PREREG_RULES = {
     "lat99_source": "app/frames-detail.csv",   # latency p99 from present_ns - submit_ns of the counted frames
     "config_check": "strict",                  # the arm's pacer and split plus the series' fixed settings below
     "exit_code_missing": "invalid",            # a run whose exit code is not recorded is invalid
+    "exit_codes": "bench and app, any non-zero invalid",  # amendment 2: both are read, either non-zero = invalid
+    "guard_rc_missing": "invalid",             # amendment 2: no readable guard.rc = invalid
     "fixed_mode": "afr",
     "fixed_gpu_list": "gpu0,gpu1",
     "fixed_inflight": "2",
-    "fixed_tick_hz": "165",                    # the tick arm's tick rate (refresh / divisor)
+    "fixed_tick_hz": "165",                    # the tick rate (refresh / divisor); also the display model's rate
+    "fixed_hash_every": "0",                   # amendment 2: no hashed (read-back) run in a claim series
+    "fixed_warmup": "30",
+    "fixed_ramp_s": "1.5",
+    "fixed_transport": "link-*",               # the pinned host ring (link-syncfd or link-cpuwait), never cpu-memcpy
+    "split_pacer": "tick",                     # the pacer both arms of the split series share
+    "pair_config": "equal except the arm's keys",  # A and B of a pair: every other config key equal
+    "latency_nonpositive": "no verdict",       # a counted frame with present_ns <= submit_ns
+    "duplicate_frames": "no verdict",          # a frame number twice in frames.csv or frames-detail.csv
     "cost_steps_frames": "6ms 291/900, 12ms 584/600, 24ms 1169/300",
 }
 COST_SETTINGS = {c: tuple(int(x) for x in sf.split("/"))
                  for c, sf in (part.split() for part in PREREG_RULES["cost_steps_frames"].split(", "))}
 assert tuple(COST_SETTINGS) == COSTS, "cost_steps_frames must name the costs in COSTS"
+ARM_KEYS = {"pacer": ("pacer", "tick_hz", "tick_div", "tick_phase"), "split": ("split",)}  # pair_config: may differ
 
 
 def sign_p(k, n):
@@ -565,21 +576,23 @@ def run_invalid(run, want, cost=None):
         return f"summary missing or unreadable ({type(e).__name__})"
     if not ALLOW_SIM[0] and simulated_reasons(run, os.path.dirname(run)):
         return "simulated"
-    rc = (s.get("run") or {}).get("exit_code")
-    if rc is None:
-        rc = (a.get("run") or {}).get("exit_code")
-    if rc is None:
+    codes = [(who, (d.get("run") or {}).get("exit_code") if isinstance(d.get("run"), dict) else None)
+             for who, d in (("bench", s), ("app", a))]
+    if all(rc is None for _, rc in codes):
         if PREREG_RULES["exit_code_missing"] == "invalid":
             return "exit code not recorded"
-    elif not isinstance(rc, (int, float)) or isinstance(rc, bool) or rc != 0:
-        return f"exit code {rc}"
+    for who, rc in codes:   # exit_codes: both are read; either one non-zero makes the run invalid
+        if rc is not None and (not isinstance(rc, (int, float)) or isinstance(rc, bool) or rc != 0):
+            return f"exit code {rc}" + ("" if who == "bench" else " (app)")
     try:
         with open(os.path.join(run, "guard.rc")) as f:
             g = int(f.read().split("=")[-1])
-        if g >= 2:
-            return f"guard rc={g}"
     except (OSError, ValueError):
-        pass
+        g = None
+        if PREREG_RULES["guard_rc_missing"] == "invalid":
+            return "guard.rc missing or unreadable"
+    if g is not None and g >= 2:
+        return f"guard rc={g}"
     try:
         meta_disturbed = bool(load(os.path.join(run, "run-meta.json")).get("disturbed"))
     except (OSError, BadInput):
@@ -593,11 +606,19 @@ def run_invalid(run, want, cost=None):
     if cost is not None and PREREG_RULES["config_check"] == "strict":
         steps, frames = COST_SETTINGS[cost]
         fixed = (("mode", PREREG_RULES["fixed_mode"]), ("gpu_list", PREREG_RULES["fixed_gpu_list"]),
-                 ("inflight", PREREG_RULES["fixed_inflight"]), ("steps", steps), ("frames", frames))
+                 ("inflight", PREREG_RULES["fixed_inflight"]), ("steps", steps), ("frames", frames),
+                 ("hash_every", PREREG_RULES["fixed_hash_every"]), ("warmup", PREREG_RULES["fixed_warmup"]),
+                 ("ramp_s", PREREG_RULES["fixed_ramp_s"]), ("transport", PREREG_RULES["fixed_transport"]))
+        numeric = ("inflight", "hash_every", "warmup", "ramp_s")
         for k, v in fixed:
             have = cfg.get(k)
             try:
-                same = float(have) == float(v) if isinstance(v, int) or k == "inflight" else str(have) == str(v)
+                if isinstance(v, int) or k in numeric:
+                    same = float(have) == float(v)
+                elif str(v).endswith("*"):
+                    same = isinstance(have, str) and have.startswith(str(v)[:-1])
+                else:
+                    same = str(have) == str(v)
             except (TypeError, ValueError):
                 same = False
             if not same:
@@ -672,16 +693,29 @@ def latency_p99(run):
     _reading[0] = p
     with open(p, newline="", encoding="utf-8", errors="replace") as f:
         counted = [int(r["frame"]) for r in csv.DictReader(f)]
-    by = {}
+    if len(set(counted)) != len(counted) and PREREG_RULES["duplicate_frames"] == "no verdict":
+        raise BadInput(f"{p}: a frame number appears twice")
+    by, seen = {}, set()
     for r in detail(run):
         try:
-            by[int(r["frame"])] = (int(r["present_ns"]) - int(r["submit_ns"])) / 1e6
+            fr = int(r["frame"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if fr in seen and PREREG_RULES["duplicate_frames"] == "no verdict":
+            raise BadInput(f"{run}: frame {fr} appears twice in frames-detail.csv")
+        seen.add(fr)
+        try:
+            by[fr] = (int(r["present_ns"]) - int(r["submit_ns"])) / 1e6
         except (KeyError, TypeError, ValueError):
             continue
     missing = [fr for fr in counted if fr not in by]
     if missing or not counted:
         raise BadInput(f"{run}: frames-detail.csv has no submit/present time for {len(missing) or 'any'} counted "
                        f"frame(s) (first {missing[0] if missing else '-'}); latency is never taken from a summary")
+    bad = [fr for fr in counted if by[fr] <= 0]
+    if bad and PREREG_RULES["latency_nonpositive"] == "no verdict":
+        raise BadInput(f"{run}: {len(bad)} counted frame(s) shown at or before their submit (first {bad[0]}): "
+                       f"a clock error, no verdict")
     v = sorted(by[fr] for fr in counted)
     k = (len(v) - 1) * 0.99
     lo, hi = math.floor(k), math.ceil(k)
@@ -698,7 +732,17 @@ def metrics(run, hz):
             "dcv": dcv, "dlow1": dlow}
 
 
-def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=False):
+def pair_config_differs(ra, rb, kind):
+    """pair_config: the first config key (not one of the arm's ARM_KEYS) on which A and B differ, or ''."""
+    ca = load(os.path.join(ra, "app", "summary.json")).get("config") or {}
+    cb = load(os.path.join(rb, "app", "summary.json")).get("config") or {}
+    for k in sorted(set(ca) | set(cb)):
+        if k not in ARM_KEYS[kind] and str(ca.get(k)) != str(cb.get(k)):
+            return f"config {k} differs between the arms ({ca.get(k)} vs {cb.get(k)})"
+    return ""
+
+
+def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=False, kind=None):
     """The first PAIRS valid (a, b) pairs of one cost in repeat order; invalid pairs are listed, not used."""
     ra, rb = groups.get((cost, arm_a), {}), groups.get((cost, arm_b), {})
     got, dropped = [], 0
@@ -718,6 +762,8 @@ def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=
             pb = (load(os.path.join(rb[r], "app", "summary.json")).get("config") or {}).get("pacer")
             if pa != pb:
                 why = f"pacer differs between the arms ({pa} vs {pb})"
+        if not why and kind and PREREG_RULES["config_check"] == "strict":
+            why = pair_config_differs(ra[r], rb[r], kind)
         if why:
             notes.append(f"{cost} r{r}: pair dropped ({why})")
             dropped += 1
@@ -773,17 +819,13 @@ def report_claims(kind, outdir):
     else:
         a_arm, b_arm, title = "1-1", "2-3", "split 2:3 (B) vs 1:1 (A), same pacer"
     for cost in COSTS:
-        want_a = {"pacer": "ema", "split": "2:3"} if kind == "pacer" else {"split": "1:1"}
-        want_b = {"pacer": "tick", "split": "2:3"} if kind == "pacer" else {"split": "2:3"}
-        # the display rate: the tick arm's tick rate (the refresh / divisor), else 165 Hz
-        hz = 165.0
-        for run in list(groups.get((cost, b_arm), {}).values())[:1]:
-            cfg = load(os.path.join(run, "app", "summary.json")).get("config", {})
-            if cfg.get("pacer") == "tick" and cfg.get("tick_hz") not in (None, "null"):
-                div = cfg.get("tick_div")
-                hz = float(cfg["tick_hz"]) / (float(div) if div not in (None, "null") else 1.0)
+        sp = {"pacer": PREREG_RULES["split_pacer"]}   # the split series' shared pacer, pinned
+        want_a = {"pacer": "ema", "split": "2:3"} if kind == "pacer" else {"split": "1:1", **sp}
+        want_b = {"pacer": "tick", "split": "2:3"} if kind == "pacer" else {"split": "2:3", **sp}
+        # the display rate and the latency rail's tick period: the pre-registered tick rate, never read from a run
+        hz = float(PREREG_RULES["fixed_tick_hz"])
         tick_ms = PREREG_NUMBERS["lat99_ticks"] * 1000.0 / hz
-        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz, same_pacer=kind == "split")
+        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz, same_pacer=kind == "split", kind=kind)
         if len(pairs) < PAIRS:
             incomplete.append(f"{cost}: {len(pairs)} valid pairs (need {PAIRS})")
             continue

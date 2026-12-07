@@ -15,7 +15,7 @@ Rules for the rules:
 - A change to any number or rule after the first GPU run of a series is a new
   version (`PREREG-2`), committed before the first run of the series it
   applies to. A series is judged only by the version committed before its
-  first run. Before any GPU run of either series, PREREG-1 was amended once
+  first run. Before any GPU run of either series, PREREG-1 was amended twice
   (see "Amendments"); the criteria fingerprint every verdict prints tells the
   states apart.
 - Only the claims below can be made from these series. A finding outside
@@ -51,15 +51,23 @@ Rules for the rules:
    exist.
 3. **Validity, decided before any metric is read.** A run is invalid if:
    - its exit code is not 0, or is not recorded (neither the bench's nor the
-     app's `summary.json` has `run.exit_code`);
-   - the GPU guard after it returned 2 or more (`guard.rc`);
+     app's `summary.json` has `run.exit_code`); both are read, and either one
+     not 0 makes the run invalid (a bench exit 0 with an app exit 137 is
+     invalid);
+   - the GPU guard after it returned 2 or more (`guard.rc`), or `guard.rc` is
+     missing or unreadable;
    - its folder is marked `DISTURBED` (someone used the desktop, a note in
      the session log);
    - its configuration differs from the arm's (pacer, split) or from the
      series' fixed settings (strict check): AFR (`mode` afr) on `gpu0,gpu1`,
-     2 frames in flight, the cost's scene steps and frames, a tick rate of
-     165 Hz (refresh / divisor) in a tick run; in the split series a pair
-     whose two arms use different pacers is dropped;
+     2 frames in flight, the cost's scene steps and frames, no hashing
+     (`hash_every` 0), a warmup of 30 frames, a load ramp of 1.5 s, the
+     pinned host ring as transport (`link-syncfd` or `link-cpuwait`, never
+     `cpu-memcpy`), a tick rate of 165 Hz (refresh / divisor) in a tick run;
+     the split series runs tick in both arms;
+   - a pair whose A and B runs differ in any configuration key other than the
+     arm's own (pacer series: the pacer and its tick settings; split series:
+     the split) is dropped;
    - it has fewer than **95%** of its configured frames counted;
    - it is an AFR run with frames from one GPU only;
    - it is simulated.
@@ -88,7 +96,8 @@ Rules for the rules:
 tick shows frames only on its tick grid; ema shows them when they are ready.
 A raw interval CV would compare the pacer's grid with free-running
 timestamps, which the display then rounds anyway. Both arms are therefore
-compared on what a FIFO display at the tick rate would show: each frame
+compared on what a FIFO display at the pre-registered tick rate (165 Hz,
+`fixed_tick_hz`; never read from a run) would show: each frame
 appears on the first refresh at or after its present time, and at least one
 refresh after the previous frame. For a tick run this changes nothing. From
 those shown times, over the counted frames: the interval CV (`dcv`) and the
@@ -98,8 +107,10 @@ intervals, at least one: the bench's definition; 899 intervals give 9).
 **Latency p99** is recomputed for every run from `app/frames-detail.csv`:
 `present_ns - submit_ns` of each counted frame (the frames of
 `app/frames.csv`), linear-interpolated 99th percentile. It is never read from
-a `summary.json`; a counted frame without both times makes the series give no
-verdict.
+a `summary.json`; a counted frame without both times, a counted frame shown
+at or before its submit (`present_ns <= submit_ns`, a clock error), or a frame
+number that appears twice in `frames.csv` or `frames-detail.csv` makes the
+series give no verdict. The latency rail's tick period is 1000 / 165 ms.
 
 A **tick runt** is a frame shown for less than one tick period minus **0.5**
 ms. The bench's generic runt (an interval under half the median) is not used
@@ -164,6 +175,16 @@ Decided before any GPU data, checked against the code by the docs test:
 | `fixed_inflight` | 2 |
 | `fixed_tick_hz` | 165 |
 | `cost_steps_frames` | 6ms 291/900, 12ms 584/600, 24ms 1169/300 |
+| `exit_codes` | bench and app, any non-zero invalid |
+| `guard_rc_missing` | invalid |
+| `fixed_hash_every` | 0 |
+| `fixed_warmup` | 30 |
+| `fixed_ramp_s` | 1.5 |
+| `fixed_transport` | link-* |
+| `split_pacer` | tick |
+| `pair_config` | equal except the arm's keys |
+| `latency_nonpositive` | no verdict |
+| `duplicate_frames` | no verdict |
 
 ## Amendments
 
@@ -174,6 +195,17 @@ Decided before any GPU data, checked against the code by the docs test:
   `frames-detail.csv`, never a summary; the configuration check is strict
   (no lenient mode for a verdict); a missing exit code makes a run invalid.
   The numbers did not change.
+- 2026-12-07 (amendment 2), before any GPU run of either series, after the
+  test lead's loophole review of the first amendment, decided by the lead
+  project manager: the display model and the latency rail use the
+  pre-registered 165 Hz, never a rate read from a run; a missing or
+  unreadable `guard.rc` makes a run invalid, and both the bench's and the
+  app's exit code are read (either one not 0 = invalid); the strict check
+  also pins no hashing, the warmup, the load ramp and the transport, the
+  split series runs tick in both arms, and the two runs of a pair must agree
+  on every configuration key except the arm's own; a counted frame shown at
+  or before its submit, or a frame number twice in a frame log, gives no
+  verdict. The numbers did not change.
 
 ## What the report prints
 

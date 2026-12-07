@@ -113,7 +113,7 @@ for name, kw, want_rc, needles in cases:
 CLAIM_COSTS = {"6ms": (291, 900), "12ms": (584, 600), "24ms": (1169, 300)}  # steps, frames (the series' fixed settings)
 
 
-def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=None, hz=165.0, guard=None,
+def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=None, hz=165.0, guard=0,
         exit_code=0, inflight=2, steps=None, detail=True):
     """One run of a claim series: bench summary numbers as given, frames.csv on the tick grid
     (ticks = the pattern of whole ticks between frames) or free-running at fps with +-jitter, and
@@ -131,7 +131,8 @@ def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, 
     tick = pacer == "tick"
     cfg = {"pacer": pacer, "tick_hz": str(hz) if tick else "null", "tick_div": "1" if tick else "null",
            "warmup": "30", "frames": str(frames), "mode": "afr", "split": split, "gpu_list": "gpu0,gpu1",
-           "inflight": inflight, "steps": steps}
+           "inflight": inflight, "steps": steps, "hash_every": "0", "ramp_s": "1.500000", "transport": "link-syncfd",
+           "resolution": "2560x1440"}
     with open(os.path.join(run, "app", "summary.json"), "w") as f:
         json.dump({"config": cfg, "latency_ms_p50": lat99 - 2, "latency_ms_p99": lat99}, f)
     if guard is not None:
@@ -164,7 +165,7 @@ def build_pacer_claims(root, repeats=5, against=None, guard=None, rail_fail=None
                 tk = [x * ticks[0] for x in (1, 3)]
             mkc(f"{root}/repeat/{cost}-afr-2-3-tick-r{r}", "tick", "1:1" if mismatch == (cost, r) else "2:3",
                 ftick, ftick * 0.9, 0.0, 30.0 if rail_fail == cost else 20.0, ticks=tk, seed=r,
-                guard=(guard or {}).get((cost, r)))
+                guard=(guard or {}).get((cost, r), 0))
             if opposite:  # ema exactly on the grid (2 ticks... as steady as it gets): the opposite claim holds
                 mkc(f"{root}/repeat/{cost}-afr-2-3-ema-r{r}", "ema", "2:3", ftick, ftick * 0.9, 0.0, 20.0,
                     ticks=ticks, seed=100 + r)
@@ -300,6 +301,58 @@ def detail_short(root):
         f.writelines(lines[:-1])
 
 
+def tick_hz_first_run(root):  # the first tick run of 24 ms at 144 Hz: invalid; the display rate stays 165 Hz
+    set_cfg("repeat/24ms-afr-2-3-tick-r1", tick_hz="144.0")(root)
+
+
+def no_guard_rc(root):
+    os.unlink(f"{root}/repeat/12ms-afr-2-3-ema-r2/guard.rc")
+
+
+def bad_guard_rc(root):
+    with open(f"{root}/repeat/6ms-afr-2-3-tick-r3/guard.rc", "w") as f:
+        f.write("guard rc=\n")
+
+
+def app_exit(code, rel="repeat/12ms-afr-2-3-tick-r4"):
+    return lambda root: patch_json(f"{root}/{rel}/app/summary.json", lambda d: d.update(run={"exit_code": code}))
+
+
+def bench_exit_missing_app_ok(root):
+    patch_json(f"{root}/repeat/12ms-afr-2-3-ema-r2/summary.json", lambda d: d.pop("run"))
+    app_exit(0, "repeat/12ms-afr-2-3-ema-r2")(root)
+
+
+def edit_csv(rel, name, fn):
+    def go(root):
+        p = f"{root}/{rel}/app/{name}"
+        with open(p) as f:
+            lines = f.readlines()
+        with open(p, "w") as f:
+            f.writelines(fn(lines))
+    return go
+
+
+def submit_after_present(lines):  # counted frame 100: submitted 1 ms after it was shown
+    out = []
+    for ln in lines:
+        c = ln.rstrip("\n").split(",")
+        if c[0] == "130":
+            c[3] = str(int(c[1]) + 1_000_000)
+        out.append(",".join(c) + "\n")
+    return out
+
+
+def submit_equals_present(lines):  # counted frame 100: latency exactly 0
+    out = []
+    for ln in lines:
+        c = ln.rstrip("\n").split(",")
+        if c[0] == "130":
+            c[3] = c[1]
+        out.append(",".join(c) + "\n")
+    return out
+
+
 def split_pacers_differ(root):
     set_cfg("split/12ms-afr-1-1-r3", pacer="ema", tick_hz="null", tick_div="null")(root)
 
@@ -350,11 +403,53 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
     ("verdict: strict config, tick at 144 Hz", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-tick-r4", tick_hz="144.0")),
      {}, [], 2, ["- 12ms r4: pair dropped (tick rate 144.0 (the series fixes 165 Hz))"], [VERDICT_OK]),
     ("verdict: strict config, split arms with different pacers", with_extra(build_split_claims, split_pacers_differ), {}, [], 2,
-     ["- 12ms r3: pair dropped (pacer differs between the arms (ema vs tick))"], [VERDICT_OK]),
+     ["- 12ms r3: pair dropped (config pacer=ema (want tick))"], [VERDICT_OK]),
     ("verdict: latency p99 from the raw frames, not the summary", with_extra(build_pacer_claims, summary_latency_ignored), {}, [], 0,
      ["| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00", VERDICT_OK], []),
     ("verdict: a counted frame without a detail row", with_extra(build_pacer_claims, detail_short), {}, [], 2,
      ["latency is never taken from a summary"], [VERDICT_OK]),
+    # amendment 2 (the test lead's loophole review): L1 to L4
+    ("verdict: the display rate is the pre-registered 165 Hz, never the first run's", with_extra(build_pacer_claims, tick_hz_first_run),
+     {"repeats": 6}, [], 0, ["- 24ms r1: pair dropped (tick rate 144.0 (the series fixes 165 Hz))",
+                             "| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00 (need <= +6.06)", VERDICT_OK], []),
+    ("verdict: a missing guard.rc makes the run invalid", with_extra(build_pacer_claims, no_guard_rc), {}, [], 2,
+     ["- 12ms r2: pair dropped (guard.rc missing or unreadable)", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: an unreadable guard.rc makes the run invalid", with_extra(build_pacer_claims, bad_guard_rc), {}, [], 2,
+     ["- 6ms r3: pair dropped (guard.rc missing or unreadable)"], [VERDICT_OK]),
+    ("verdict: bench exit 0 but app exit 137", with_extra(build_pacer_claims, app_exit(137)), {}, [], 2,
+     ["- 12ms r4: pair dropped (exit code 137 (app))"], [VERDICT_OK]),
+    ("verdict: app exit 0 recorded with bench exit 0", with_extra(build_pacer_claims, app_exit(0)), {}, [], 0, [VERDICT_OK], []),
+    ("verdict: bench exit code missing, app exit 0", with_extra(build_pacer_claims, bench_exit_missing_app_ok), {}, [], 0,
+     [VERDICT_OK], ["dropped"]),
+    ("verdict: strict config, a hashed run", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-ema-r3", hash_every="1")),
+     {}, [], 2, ["- 12ms r3: pair dropped (config hash_every=1 (the series fixes 0))"], [VERDICT_OK]),
+    ("verdict: strict config, warmup", with_extra(build_pacer_claims, set_cfg("repeat/6ms-afr-2-3-tick-r2", warmup="60")),
+     {}, [], 2, ["- 6ms r2: pair dropped (config warmup=60 (the series fixes 30))"], [VERDICT_OK]),
+    ("verdict: strict config, no ramp", with_extra(build_pacer_claims, set_cfg("repeat/24ms-afr-2-3-ema-r4", ramp_s="0.000000")),
+     {}, [], 2, ["- 24ms r4: pair dropped (config ramp_s=0.000000 (the series fixes 1.5))"], [VERDICT_OK]),
+    ("verdict: strict config, CPU transport", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-tick-r5", transport="cpu-memcpy")),
+     {}, [], 2, ["- 12ms r5: pair dropped (config transport=cpu-memcpy (the series fixes link-*))"], [VERDICT_OK]),
+    ("verdict: a pair whose arms use different link sync", with_extra(build_pacer_claims,
+                                                                       set_cfg("repeat/12ms-afr-2-3-ema-r1", transport="link-cpuwait")),
+     {}, [], 2, ["- 12ms r1: pair dropped (config transport differs between the arms (link-cpuwait vs link-syncfd))"], [VERDICT_OK]),
+    ("verdict: a pair that differs in another config key", with_extra(build_pacer_claims,
+                                                                       set_cfg("repeat/6ms-afr-2-3-tick-r5", resolution="1920x1080")),
+     {}, [], 2, ["- 6ms r5: pair dropped (config resolution differs between the arms (2560x1440 vs 1920x1080))"], [VERDICT_OK]),
+    ("verdict: split series on ema in both arms (the shared pacer is pinned)", with_extra(build_split_claims, lambda root: [
+        set_cfg(f"split/24ms-afr-{a}-r2", pacer="ema", tick_hz="null", tick_div="null")(root) for a in ("1-1", "2-3")]),
+     {}, [], 2, ["- 24ms r2: pair dropped (config pacer=ema (want tick))"], [VERDICT_OK]),
+    ("verdict: a counted frame shown before its submit", with_extra(build_pacer_claims, edit_csv(
+        "repeat/12ms-afr-2-3-tick-r2", "frames-detail.csv", submit_after_present)), {}, [], 2,
+     ["shown at or before their submit (first 130)", "broken input, no verdict"], [VERDICT_OK]),
+    ("verdict: a counted frame with a latency of exactly 0", with_extra(build_pacer_claims, edit_csv(
+        "repeat/24ms-afr-2-3-ema-r5", "frames-detail.csv", submit_equals_present)), {}, [], 2,
+     ["shown at or before their submit (first 130)", "broken input, no verdict"], [VERDICT_OK]),
+    ("verdict: a counted frame twice in frames.csv", with_extra(build_pacer_claims, edit_csv(
+        "repeat/24ms-afr-2-3-ema-r3", "frames.csv", lambda ls: ls[:50] + [ls[49]] + ls[50:])), {}, [], 2,
+     ["a frame number appears twice", "broken input, no verdict"], [VERDICT_OK]),
+    ("verdict: a frame twice in frames-detail.csv", with_extra(build_pacer_claims, edit_csv(
+        "repeat/6ms-afr-2-3-ema-r1", "frames-detail.csv", lambda ls: ls[:80] + [ls[79]] + ls[80:])), {}, [], 2,
+     ["appears twice in frames-detail.csv", "broken input, no verdict"], [VERDICT_OK]),
     ("verdict: simulated input is refused", with_extra(build_pacer_claims, simulated), {}, [], 7,
      ["Verdict: REFUSED - simulated input"], [VERDICT_OK]),
     ("verdict: simulated with --allow-simulated is never a verdict", with_extra(build_pacer_claims, simulated), {},
