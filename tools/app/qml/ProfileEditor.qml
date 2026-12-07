@@ -194,10 +194,10 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s16
-                        Row {
+                        Flow {                      // the kind choice goes under the title when both do not fit in one line
                             width: parent.width
                             spacing: Theme.s16
-                            SectionTitle { text: qsTr("Launch"); anchors.verticalCenter: parent.verticalCenter; width: 120 }
+                            SectionTitle { text: qsTr("Launch"); width: 120; height: Theme.control; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
                             Seg {
                                 label: qsTr("Launch kind")
                                 options: [{ value: "wine", label: qsTr("Windows") }, { value: "native", label: qsTr("Linux") }, { value: "test", label: qsTr("Smoke test") }]

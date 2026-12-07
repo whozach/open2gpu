@@ -52,8 +52,10 @@ Item {
             id: head
             x: Theme.s24; y: Theme.s24
             width: listPane.width - 2 * Theme.s24
-            height: Theme.control
-            Txt { text: qsTr("Games"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            height: Math.max(Theme.control, gamesTitle.height)
+            // the title wraps beside the Add button when a language or a wide default font makes it long
+            Txt { id: gamesTitle; text: qsTr("Games"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width - addBtn.width - Theme.s12; wrapMode: Text.Wrap }
             Btn {
                 id: addBtn
                 text: qsTr("Add")
@@ -84,7 +86,7 @@ Item {
                         required property int index
                         order: index; replay: page.replay
                         width: col.width
-                        height: 64
+                        height: Math.max(64, rowCol.height + 28)      // grows when the subtitle wraps
                         readonly property bool sel: page.selected === modelData.id
                         readonly property bool o2gControl: true
                         activeFocusOnTab: true
@@ -105,6 +107,7 @@ Item {
                         }
                         MouseArea { id: rma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: page.select(row.modelData.id) }
                         Column {
+                            id: rowCol
                             x: Theme.s24; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             width: parent.width - x - 36 - Theme.s24 - Theme.s12
                             spacing: Theme.s4
@@ -119,7 +122,7 @@ Item {
                             }
                             Txt {
                                 id: rowSub
-                                width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                                width: parent.width; wrapMode: Text.Wrap
                                 font.pixelSize: Theme.fs12; color: Theme.muted
                                 text: Theme.kindLabel(row.modelData.kind)
                                       + (row.modelData.enabled ? qsTr(" · split %1").arg(row.modelData.split) : qsTr(" · off"))

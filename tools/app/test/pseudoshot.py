@@ -214,7 +214,7 @@ def check(page):
         x0, y0, x1, y1 = t["rect"]
         if x0 < -1 or x1 > W2 + 1:
             found_cut.append(f"{where} reaches out of the window ({x0:.0f}..{x1:.0f} of {W2})")
-        hidden, box_done = False, False
+        hidden = False
         for a in t["anc"]:                     # wholly outside a clipping parent: hidden (a closed section), not cut
             px0, py0, px1, py1 = a["rect"]
             if a["clip"] and (x0 >= px1 or x1 <= px0 or y0 >= py1 or y1 <= py0):
@@ -223,6 +223,12 @@ def check(page):
         if hidden:
             n -= 1
             continue
+        ink = list(t["ink"])                   # the part that is drawn: cut by every clipping parent (a text
+        for a in t["anc"]:                     # half scrolled under a footer is not drawn over the footer)
+            if a["clip"]:
+                px0, py0, px1, py1 = a["rect"]
+                ink = [max(ink[0], px0), max(ink[1], py0), min(ink[2], px1), min(ink[3], py1)]
+        t["ink"] = ink
         texts.append(t)
         scrolled = False                       # inside a scrolling area: being cut at its top or bottom is scrolling
         for a in t["anc"]:
@@ -233,11 +239,12 @@ def check(page):
             if a["clip"] and (side or (vert and not scrolled)):
                 found_cut.append(f"{where} reaches out of a clipping {a['type']}")
                 break
-            if not box_done and a["type"].startswith(BOXES):
-                box_done = True
-                if side or (vert and not scrolled):
-                    found_cut.append(f"{where} reaches out of its {a['type']} ({x0:.0f},{y0:.0f}..{x1:.0f},{y1:.0f} "
-                                     f"in {px0:.0f},{py0:.0f}..{px1:.0f},{py1:.0f})")
+            # every box with a background around it (a chip in a card: both), so a control that runs out of its
+            # card is caught too, not only a text out of its own button
+            if a["type"].startswith(BOXES) and (side or (vert and not scrolled)):
+                found_cut.append(f"{where} reaches out of its {a['type']} ({x0:.0f},{y0:.0f}..{x1:.0f},{y1:.0f} "
+                                 f"in {px0:.0f},{py0:.0f}..{px1:.0f},{py1:.0f})")
+                break
         if not t["mono"] and untranslated(text):
             found_raw.append(where)
     # two texts drawn over each other (a label running into its neighbour), within one layer (a dialog over a

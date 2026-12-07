@@ -52,7 +52,7 @@ Item {
                         required property var modelData
                         required property int index
                         order: index; replay: rp.replay
-                        width: col.width; height: 60
+                        width: col.width; height: Math.max(60, runCol.height + 24)      // grows when the subtitle wraps
                         readonly property bool on: rp.sel === modelData.id
                         readonly property bool o2gControl: true
                         activeFocusOnTab: true
@@ -77,13 +77,14 @@ Item {
                             color: row.modelData.state === "running" ? Theme.green : ((row.modelData.guard_rc || 0) < 3 && (row.modelData.exit_code === 0 || row.modelData.state === "stopped") ? Theme.muted : Theme.red)
                         }
                         Column {
+                            id: runCol
                             x: Theme.s24 + 20; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             width: parent.width - x - Theme.s24
                             spacing: Theme.s4
                             Txt { text: row.modelData.profile_name; font.weight: Font.Medium; width: parent.width; elide: Text.ElideRight }
                             Txt {
                                 id: runSub
-                                width: parent.width; elide: Text.ElideRight
+                                width: parent.width; wrapMode: Text.Wrap
                                 color: Theme.muted; font.pixelSize: Theme.fs12
                                 text: row.modelData.when + " · " + row.modelData.duration + " · "
                                       + (row.modelData.state === "running" ? qsTr("running") : row.modelData.state === "stopped" ? qsTr("stopped") : row.modelData.state === "refused" ? qsTr("not started") : qsTr("exit %1").arg(row.modelData.exit_code))

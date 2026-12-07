@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +40,20 @@ needs_qt = unittest.skipUnless(HAVE_QT, f"PySide6 cannot load: {QT_ERROR}")
 
 def qt_app():
     return QGuiApplication.instance() or QGuiApplication([])
+
+
+@contextmanager
+def quiet_qt():
+    """Collect Qt's own log lines (a QML load error) and Python's stderr instead of printing them: for tests
+    that break QML on purpose, so the test log shows no error that is not one. Yields the Qt lines."""
+    from PySide6.QtCore import qInstallMessageHandler
+    got = []
+    old = qInstallMessageHandler(lambda mode, ctx, msg: got.append(msg))
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            yield got
+    finally:
+        qInstallMessageHandler(old)
 
 
 @needs_qt
@@ -916,8 +931,9 @@ class TestQuitPath(Base):
         from o2gapp import main
         bad = self.root / "Broken.qml"
         bad.write_text("import QtQuick\nWindow { this is not QML }\n")
-        with contextlib.redirect_stderr(io.StringIO()):
+        with quiet_qt() as qt:
             w = main.build_window("games", qml_file=bad)
+        self.assertIn("failed to load component", "\n".join(qt))        # expected: the file is broken on purpose
         self.assertEqual(w["kind"], "error")
         self.assertEqual(main.close_window(self.qapp, w), ["window", "engine", "backend"])
 
@@ -1006,8 +1022,9 @@ class TestCrashWindow(Base):
     def test_main_window_that_does_not_load(self):
         bad = self.root / "Broken.qml"
         bad.write_text("import QtQuick\nWindow { this is not QML }\n")
-        with contextlib.redirect_stderr(io.StringIO()):
+        with quiet_qt() as qt:
             w = self.build(qml_file=bad)
+        self.assertIn("failed to load component", "\n".join(qt))        # expected: the file is broken on purpose
         self.assertEqual(w["kind"], "error")
         self.assertEqual(w["title"], "The main window could not be loaded")
         self.assertIn("Broken.qml", w["details"])

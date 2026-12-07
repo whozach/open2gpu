@@ -639,6 +639,32 @@ class TestGpuState(Base):
         s2._emit([{"index": 0}])
         self.assertEqual(got, [])
 
+    def test_stop_waits_for_a_sample_being_handed_over(self):
+        """The sampler thread checks "stopped?" and then hands the rows over; stop() in between used to return
+        at once and the test deleted the backend under the emit (a segfault). stop() now waits for it."""
+        import threading
+        from o2gapp import live
+        inside, release, log = threading.Event(), threading.Event(), []
+
+        def slow(rows):
+            inside.set()
+            release.wait(5)
+            log.append("emit done")
+        s = live.GpuSampler(slow, nvml_factory=self.Fake)
+        t = threading.Thread(target=s._emit, args=([{"index": 0}],))
+        t.start()
+        self.assertTrue(inside.wait(5))
+        stopper = threading.Thread(target=lambda: (s.stop(), log.append("stop returned")))
+        stopper.start()
+        stopper.join(0.2)
+        self.assertTrue(stopper.is_alive())           # still waiting for the hand-over
+        release.set()
+        stopper.join(5)
+        t.join(5)
+        self.assertEqual(log, ["emit done", "stop returned"])
+        s._emit([{"index": 0}])                       # after stop: never called
+        self.assertEqual(log, ["emit done", "stop returned"])
+
     def sampler(self, stop_file=""):
         from o2gapp import live
         s = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: stop_file,

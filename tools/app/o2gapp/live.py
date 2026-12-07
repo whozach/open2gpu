@@ -71,6 +71,7 @@ class GpuSampler:
         self._busy_since = None
         self.busy_gpu = None
         self._stop = threading.Event()
+        self._emitting = threading.RLock()  # held while a sample is handed over; stop() waits for it
         self._t = None
         self.nv = None
         self._next = {}    # GPU index -> monotonic time of its next NVML sample (GPUs other than GPU0)
@@ -100,18 +101,20 @@ class GpuSampler:
             self._t.start()
 
     def stop(self):
+        """After this returns, on_sample is not running and will not be called again, so its receiver can be
+        deleted at once. (on_sample is a queued signal's emit: it only posts an event, never waits for the
+        caller's thread, so waiting for it here cannot hang.)"""
         self._stop.set()
+        with self._emitting:
+            pass
 
     def _emit(self, rows):
         """Hand rows to on_sample, unless the sampler was stopped: its receiver (the app's backend) may be
         deleted right after stop(), while this thread still finishes its last read."""
-        if self._stop.is_set():
-            return
-        try:
+        with self._emitting:                 # checked and handed over in one step: stop() cannot slip in between
+            if self._stop.is_set():
+                return
             self.on_sample(rows)
-        except RuntimeError:
-            if not self._stop.is_set():
-                raise
 
     def _call(self, fn, *a):
         self._busy_since = time.monotonic()
