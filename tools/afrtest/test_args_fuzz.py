@@ -50,6 +50,7 @@ OPTS = {
     "--max-fps": (["0", "60", "10000"], ["", "-1", "10001", "inf", "nan", "60fps"]),
     "--spin-us": (["0", "200", "5000"], ["", "5001", "-1", "1e3"]),
     "--submit-thread": (None, None),
+    "--trace-submit": (None, None),
     "--transport": (["link", "cpu"], ["", "LINK", "pcie", "link "]),
     "--link-sync": (["syncfd", "cpu"], ["", "fence", "SYNCFD"]),
     "--pacer": (["tick", "ema", "off"], ["", "on", "EMA", "tick ", "ring", "x"]),

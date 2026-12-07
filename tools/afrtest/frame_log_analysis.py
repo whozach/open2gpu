@@ -13,9 +13,17 @@
                            late each present was against its planned show time,
                            the worst ones, and the runts.
 
-DETAIL.csv = an afrtest frames-detail.csv. Usage:
+  trace TRACE.csv          (afrtest --trace-submit) per call: count, median, p99
+                           and max; every call more than THR ms over its
+                           call's median, with its frame, device and the
+                           running queue-submission count on that device and
+                           queue; per device, the submission numbers of the
+                           slow submissions and the gaps between them.
+
+DETAIL.csv = an afrtest frames-detail.csv; TRACE.csv = its submit-trace.csv. Usage:
   tools/afrtest/frame_log_analysis.py submits RUN/app/frames-detail.csv ...
   tools/afrtest/frame_log_analysis.py late RUN/app/frames-detail.csv [--warmup N]
+  tools/afrtest/frame_log_analysis.py trace RUN/app/submit-trace.csv
 SPDX-License-Identifier: MIT
 """
 import csv
@@ -184,13 +192,85 @@ def late(path, warmup):
                   f"after its planned time (interval before it {iv[i - 1] if i else float('nan'):.3f} ms)")
 
 
+TRACE_COLS = ("frame", "gpu", "thread", "call", "device", "queue", "device_submits", "queue_submits", "start_ns", "dur_ns")
+
+
+def trace(path, thr_ms):
+    try:
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            rd = csv.DictReader(f)
+            miss = [c for c in TRACE_COLS if c not in (rd.fieldnames or [])]
+            if miss:
+                raise BadLog(f"{path}: not a submit trace (missing {', '.join(miss)})")
+            ev, skipped = [], 0
+
+            def opt(v):
+                return int(v) if v not in (None, "") else None
+            for r in rd:
+                try:
+                    e = {k: opt(r[k]) for k in TRACE_COLS if k != "call"}
+                    e["call"] = (r["call"] or "").strip()
+                    if e["dur_ns"] is None or e["start_ns"] is None or not e["call"]:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                ev.append(e)
+    except csv.Error as e:
+        raise BadLog(f"{path}: not a readable CSV ({e})") from None
+    except OSError as e:
+        raise BadLog(f"{path}: {e.strerror or e}") from None
+    if skipped:
+        print(f"{path}: {skipped} broken row(s) skipped")
+    if not ev:
+        print(f"{path}: no calls")
+        return
+    by_call = {}
+    for e in ev:
+        by_call.setdefault(e["call"], []).append(e["dur_ns"])
+    med = {c: statistics.median(v) for c, v in by_call.items()}
+    print(f"{path}: {len(ev)} calls; per call (ms): count | median | p99 | max")
+    for c in sorted(by_call, key=lambda c: -max(by_call[c])):
+        v = sorted(by_call[c])
+        print(f"  {c:16} {len(v):8} | {med[c] / 1e6:7.3f} | {v[min(len(v) - 1, int(0.99 * len(v)))] / 1e6:7.3f} | {v[-1] / 1e6:7.3f}")
+    slow = [e for e in ev if (e["dur_ns"] - med[e["call"]]) / 1e6 > thr_ms]
+    print(f"calls more than {thr_ms:g} ms over their call's median: {len(slow)}")
+    if not slow:
+        return
+    def s(v):
+        return "-" if v is None else str(v)
+    print("  frame | GPU | thread | call | device | queue | device submission | queue submission | ms")
+    for e in slow[:200]:
+        print(f"  {s(e['frame'])} | {s(e['gpu'])} | {s(e['thread'])} | {e['call']} | {s(e['device'])} | {s(e['queue'])} | "
+              f"{s(e['device_submits'])} | {s(e['queue_submits'])} | {e['dur_ns'] / 1e6:.3f}")
+    if len(slow) > 200:
+        print(f"  ... {len(slow) - 200} more")
+    dev = {}
+    for e in slow:
+        if e["device_submits"] is not None and e["device"] is not None:
+            dev.setdefault(e["device"], []).append(e["device_submits"])
+    for d in sorted(dev):
+        n = dev[d]
+        gaps = [b - a for a, b in zip(n, n[1:])]
+        g = (f"; gaps {', '.join(str(x) for x in gaps[:20])}" + (" ..." if len(gaps) > 20 else "")
+             + (f" (median {statistics.median(gaps):g})" if gaps else "")) if gaps else ""
+        print(f"device {d}: slow submissions at submission {', '.join(str(x) for x in n[:20])}"
+              + (" ..." if len(n) > 20 else "") + g)
+    other = sorted({e["call"] for e in slow if e["device_submits"] is None})
+    if other:
+        print("slow calls that are not queue submissions: " + ", ".join(
+            f"{c} x{sum(1 for e in slow if e['call'] == c)}" for c in other))
+
+
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("submits", "late"):
+    if len(argv) < 2 or argv[0] not in ("submits", "late", "trace"):
         print(__doc__)
         return 2
     try:
         if argv[0] == "submits":
             submits(argv[1:], float(os.environ.get("THR", "1.0")))
+        elif argv[0] == "trace":
+            trace(argv[1], float(os.environ.get("THR", "1.0")))
         else:
             warm = int(argv[argv.index("--warmup") + 1]) if "--warmup" in argv else 0
             late(argv[1], warm)

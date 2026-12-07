@@ -18,7 +18,7 @@ on a GPU yet. Commands are relative to the repository root.
 - The test lead has started this slot; the GPU lock is held for the whole series;
   the idle-pair flag exists; the stop file does not exist.
 - Build and CPU tests: `cmake --build build/afrtest`, then
-  `ctest --test-dir build/afrtest` passes (11 tests; list in `docs/testing.md`).
+  `ctest --test-dir build/afrtest` passes (14 tests; list in `docs/testing.md`).
   All CPU only; the command-line tests run with no Vulkan driver.
 - Environment for every runner below:
 
@@ -125,11 +125,24 @@ about 2 ms longer at roughly every 1,020th queue submission on a GPU, on both
 GPUs, independent of time, cost and split. What is unknown is which call holds
 the time.
 
-Needs a small afrtest change first (CPU side, not written yet): a
-`--trace-submit` option that times each Vulkan call of the submit path
-(command buffer reset and record, `vkQueueSubmit2`, sync-fd export and import)
-and writes the longest per frame to frames-detail.csv. Checked on the CPU with
-`--print-config` and the argument fuzz like every option.
+The afrtest side is built and CPU-tested, not yet run on a GPU: `--trace-submit`
+times each call of the submit path (render command buffer reset and record,
+`vkQueueSubmit2` of the render, the display GPU's queue lock, the link's slot
+wait, copy-out record and submit, sync-fd export and import, copy-in record and
+submit, the readback's submit) and writes one line per call to
+`<out>/submit-trace.csv` with its frame, GPU, thread, device, queue and the
+running queue-submission count on that device and queue (counted from the start
+of the trace; frames-detail.csv is unchanged). Read it with
+`tools/afrtest/frame_log_analysis.py trace <out>/submit-trace.csv`: the slow
+calls, which call they were, and the gaps in submissions between them.
+Checked on the CPU: `--print-config` and the argument fuzz; a fake queue that
+stalls at every 1,021st submission per device and at every 700th sync-fd export,
+where the trace and the analysis name exactly those calls and the 1,021 gap
+(`o2g_submit_trace_tests`, `afrtest_submit_trace`); the analysis on broken
+files (`afrtest_reader_fuzz`); the pacer firewall (no pacing code reads the
+trace). Cost when on: two clock reads and a short lock per call (about 11 calls
+per AFR frame); off: one atomic load per call. `--transport cpu` copies are not
+traced (runs A-C use the link).
 
 | Run | Command (plus the usual guard, idle gap and ramp) | Frames | Expect |
 |---|---|---|---|

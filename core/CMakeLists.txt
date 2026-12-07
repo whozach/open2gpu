@@ -30,7 +30,8 @@ add_library(o2g_core STATIC
   afr/cpu_transport.cpp
   metrics/dist.cpp
   metrics/frame_log.cpp
-  metrics/frame_ring.cpp)
+  metrics/frame_ring.cpp
+  metrics/submit_trace.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads)
@@ -57,6 +58,10 @@ if(O2G_CORE_TESTS)
   target_link_libraries(o2g_frame_ring_tests PRIVATE o2g_core)
   target_compile_options(o2g_frame_ring_tests PRIVATE -Wall -Wextra)
   add_test(NAME o2g_frame_ring_tests COMMAND o2g_frame_ring_tests)
+  add_executable(o2g_submit_trace_tests tests/submit_trace_tests.cpp)
+  target_link_libraries(o2g_submit_trace_tests PRIVATE o2g_core)
+  target_compile_options(o2g_submit_trace_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_submit_trace_tests COMMAND o2g_submit_trace_tests)
   # writes rings for the Python reader's test (tools/framefeed)
   add_executable(o2g_frame_ring_tool tests/frame_ring_tool.cpp)
   target_link_libraries(o2g_frame_ring_tool PRIVATE o2g_core)

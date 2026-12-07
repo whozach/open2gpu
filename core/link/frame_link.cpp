@@ -1,6 +1,7 @@
 // Open2GPU core/link: GPU1 -> GPU0 frame transfer. SPDX-License-Identifier: MIT
 #include "link/frame_link.h"
 
+#include "metrics/submit_trace.h"
 #include "vk/check.h"
 #include "vk/clock.h"
 
@@ -37,6 +38,7 @@ struct FrameLink::Slot {
     VkSemaphore dstWait = VK_NULL_HANDLE;
     uint64_t dstWaitValue = 0;
     int64_t submitted = 0;
+    int64_t traceRecordStart = 0;  // submit trace (diagnostics): when recording the copy-out began
 };
 
 namespace {
@@ -273,6 +275,7 @@ FrameLink::Slot& FrameLink::acquire(uint64_t id) {
     }
     Slot& s = *slots_[(id - 1) % slots_.size()];
     if (s.lastId) {
+        core::SubmitTrace::Call trace(core::SubmitCall::LinkSlotWait, core::traceKey(dst_.handle()));
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &dstTl_, &s.lastId};
         VkResult r = vkWaitSemaphores(dst_.handle(), &wi, 5'000'000'000ull);
         if (r != VK_SUCCESS) throw std::runtime_error("FrameLink: slot still busy after 5 s (transfer " + std::to_string(s.lastId) + ")");
@@ -315,6 +318,8 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
                VK_ACCESS_2_HOST_READ_BIT);
     if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, srcQp_, 2 * s.index + 1);
     O2G_CHECK(vkEndCommandBuffer(cb));
+    if (core::SubmitTrace* tr = core::SubmitTrace::active(); tr && s.traceRecordStart)
+        tr->record(core::SubmitCall::LinkRecordSrc, s.traceRecordStart, tr->now(), core::traceKey(src_.handle()), 0);
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, srcWait, srcWaitValue,
                                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0};
@@ -329,17 +334,28 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
     si.pCommandBufferInfos = &cbi;
     si.signalSemaphoreInfoCount = cfg_.sync == SyncMode::SyncFd ? 2 : 1;
     si.pSignalSemaphoreInfos = sig;
-    O2G_CHECK(vkQueueSubmit2(src_.transfer().queue, 1, &si, VK_NULL_HANDLE));
+    {
+        core::SubmitTrace::Call trace(core::SubmitCall::LinkSubmitSrc, core::traceKey(src_.handle()),
+                                      core::traceKey(src_.transfer().queue));
+        O2G_CHECK(vkQueueSubmit2(src_.transfer().queue, 1, &si, VK_NULL_HANDLE));
+    }
 
     if (cfg_.sync == SyncMode::SyncFd) {
         int fd = -1;
         VkSemaphoreGetFdInfoKHR gi{VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, nullptr, s.srcBin,
                                    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
-        O2G_CHECK(getSemFd_(src_.handle(), &gi, &fd));
+        {
+            core::SubmitTrace::Call trace(core::SubmitCall::SemFdExport, core::traceKey(src_.handle()));
+            O2G_CHECK(getSemFd_(src_.handle(), &gi, &fd));
+        }
         // fd == -1 means "already signaled"; importing -1 is valid for sync_fd.
         VkImportSemaphoreFdInfoKHR ii{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, s.dstBin,
                                       VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, fd};
-        VkResult r = importSemFd_(dst_.handle(), &ii);
+        VkResult r;
+        {
+            core::SubmitTrace::Call trace(core::SubmitCall::SemFdImport, core::traceKey(dst_.handle()));
+            r = importSemFd_(dst_.handle(), &ii);
+        }
         if (r != VK_SUCCESS) {
             if (fd >= 0) close(fd);
             O2G_CHECK(r);
@@ -356,6 +372,8 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
 
 void FrameLink::submitDst(Slot& s, uint64_t id) {
     VkCommandBuffer cb = s.dstCb;
+    core::SubmitTrace* tr = core::SubmitTrace::active();
+    const int64_t rec0 = tr ? tr->now() : 0;
     begin(cb);
     if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstQp_, 2 * s.index);
     if (s.isImage) {
@@ -375,6 +393,7 @@ void FrameLink::submitDst(Slot& s, uint64_t id) {
     }
     if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dstQp_, 2 * s.index + 1);
     O2G_CHECK(vkEndCommandBuffer(cb));
+    if (tr) tr->record(core::SubmitCall::LinkRecordDst, rec0, tr->now(), core::traceKey(dst_.handle()), 0);
 
     VkSemaphoreSubmitInfo waits[2];
     uint32_t nw = 0;
@@ -393,6 +412,8 @@ void FrameLink::submitDst(Slot& s, uint64_t id) {
     si.pCommandBufferInfos = &cbi;
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &sig;
+    core::SubmitTrace::Call trace(core::SubmitCall::LinkSubmitDst, core::traceKey(dst_.handle()),
+                                  core::traceKey(dst_.transfer().queue));
     O2G_CHECK(vkQueueSubmit2(dst_.transfer().queue, 1, &si, VK_NULL_HANDLE));
 }
 
@@ -432,6 +453,8 @@ Ticket FrameLink::send(VkImage srcImage, VkImageLayout srcLayout, VkSemaphore sr
     s.dstWait = dstWait;
     s.dstWaitValue = dstWaitValue;
     VkCommandBuffer cb = s.srcCb;
+    core::SubmitTrace* tr = core::SubmitTrace::active();
+    s.traceRecordStart = tr ? tr->now() : 0;
     begin(cb);
     if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
     VkBufferImageCopy r{};
@@ -456,6 +479,8 @@ Ticket FrameLink::sendBuffer(VkBuffer srcBuffer, VkDeviceSize srcOffset, VkSemap
     s.dstWait = dstWait;
     s.dstWaitValue = dstWaitValue;
     VkCommandBuffer cb = s.srcCb;
+    core::SubmitTrace* tr = core::SubmitTrace::active();
+    s.traceRecordStart = tr ? tr->now() : 0;
     begin(cb);
     if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
     VkBufferCopy c{srcOffset, s.offset, bytes};

@@ -14,7 +14,7 @@ Readers and what counts as a crash:
   bench runner frame reader (read_frames)          any exception other than ValueError
   frame feed CSV fallback (tools/framefeed CsvTail, FrameFeed)  any exception
   p1b_report.py (all 6 modes, as a program)        a traceback, or an exit code other than 0/1/2
-  frame_log_analysis.py (as a program)             a traceback
+  frame_log_analysis.py submits / late / trace (as a program)  a traceback (trace: on broken submit-trace.csv files)
 Usage: tools/afrtest/test_reader_fuzz.py [--cases N] [--seed S]   SPDX-License-Identifier: MIT
 """
 import io
@@ -59,6 +59,21 @@ def valid_csv(n=300, detail=False):
                        + ("2600000" if g else ""))
         else:
             out.append(f"{f},{t},{g}," + ("2600000" if g else ""))
+    return "\n".join(out) + "\n"
+
+
+def valid_trace(n=200):
+    out = ["frame,gpu,thread,call,device,queue,device_submits,queue_submits,start_ns,dur_ns"]
+    t, sub = 10**12, [0, 0]
+    for f in range(n):
+        g = 0 if f % 5 in (0, 2) else 1
+        for call in ("cmd_reset", "cmd_record", "queue_submit"):
+            t += 20_000
+            if call == "queue_submit":
+                sub[g] += 1
+                out.append(f"{f},{g},0,{call},{g},{g},{sub[g]},{sub[g]},{t},{2_000_000 if sub[g] % 50 == 0 else 30_000}")
+            else:
+                out.append(f"{f},{g},0,{call},{g},,,,{t},5000")
     return "\n".join(out) + "\n"
 
 
@@ -257,6 +272,14 @@ def fuzz_reports(d, cases):
             err = p.stderr.decode(errors="replace")
             if "Traceback" in err:
                 crash(f"frame_log_analysis {sub}", f"case {c}", err.strip().splitlines()[-1])
+        runs += 1
+        tp = os.path.join(out, "submit-trace.csv")
+        with open(tp, "wb") as f:
+            f.write(mutate(valid_trace()))
+        p = subprocess.run([sys.executable, analysis, "trace", tp], capture_output=True, timeout=60)
+        err = p.stderr.decode(errors="replace")
+        if "Traceback" in err or p.returncode not in (0, 2):
+            crash("frame_log_analysis trace", f"case {c}", err.strip().splitlines()[-1] if err.strip() else f"rc {p.returncode}")
         shutil.rmtree(out)
 
 

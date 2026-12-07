@@ -16,6 +16,7 @@
 #include "afr/transport.h"
 #include "link_transport.h"
 #include "metrics/frame_log.h"
+#include "metrics/submit_trace.h"
 #include "scene.h"
 #include "vk/check.h"
 #include "vk/clock.h"
@@ -78,6 +79,7 @@ struct Args {
     int64_t dumpFrame = -1;
     std::string out = "afrtest-out";
     std::string feed;                       // live frame ring file (docs/frame-feed.md), empty = none
+    bool traceSubmit = false;               // time each submit-path call into submit-trace.csv (GPU-PLAN.md section 5)
     uint64_t vramCapMiB = 1024;
     bool validation = false;
 };
@@ -127,6 +129,9 @@ void usage() {
         "  --out DIR              output folder (default ./afrtest-out)\n"
         "  --feed FILE            also publish every shown frame to a live frame ring (memory-mapped\n"
         "                         file, docs/frame-feed.md) for the app's overlay panel\n"
+        "  --trace-submit         time every call of the submit path (command buffer reset and record,\n"
+        "                         queue submissions, link slot wait, sync-fd export and import) with the\n"
+        "                         running submission count per device and queue, into --out/submit-trace.csv\n"
         "  --vram-cap-mib N       VRAM cap per GPU (default 1024)\n"
         "  --validation           enable the Khronos validation layer if installed\n"
         "Env O2G_GPU0 / O2G_GPU1 = PCI address remaps the gpu0/gpu1 aliases.\n");
@@ -210,6 +215,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
         else if (k == "--max-fps") { if (!dbl(0.0, 10000.0, a.maxFps)) return false; }
         else if (k == "--spin-us") { if (!u32(0, 5000, a.spinUs)) return false; }
         else if (k == "--submit-thread") a.submitThread = true;
+        else if (k == "--trace-submit") a.traceSubmit = true;
         else if (k == "--transport") a.transport = val();
         else if (k == "--link-sync") a.linkSync = val();
         else if (k == "--pacer") {
@@ -462,7 +468,10 @@ public:
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
         O2G_CHECK(vkResetFences(d_.handle(), 1, &fence_));
-        O2G_CHECK(vkQueueSubmit2(d_.graphics().queue, 1, &si, fence_));
+        {
+            SubmitTrace::Call t(SubmitCall::ReadbackSubmit, traceKey(d_.handle()), traceKey(d_.graphics().queue));
+            O2G_CHECK(vkQueueSubmit2(d_.graphics().queue, 1, &si, fence_));
+        }
         const VkResult r = vkWaitForFences(d_.handle(), 1, &fence_, VK_TRUE, 5'000'000'000ull);
         if (r == VK_TIMEOUT) throw std::runtime_error("readback timed out");
         O2G_CHECK(r);
@@ -538,12 +547,14 @@ int main(int argc, char** argv) {
     else
         std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
     if (a.printConfig) {
-        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d\n",
+        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d trace_submit %d\n",
                     pacerName(pacerMode), a.tickHz, a.tickPhaseFirst ? "first" : "clock", a.gpus.size(), a.tickDiv,
-                    a.unshown, a.latestReady ? 1 : 0);
+                    a.unshown, a.latestReady ? 1 : 0, a.traceSubmit ? 1 : 0);
         return 0;
     }
     try {
+        // Declared first so it outlives the link (its worker thread may still record) and the scenes.
+        std::unique_ptr<SubmitTrace> trace;
         Instance inst({a.validation, "o2g-afrtest"});
         if (a.list) {
             for (const auto& g : inst.gpus())
@@ -655,6 +666,12 @@ int main(int argc, char** argv) {
         FrameLog log;  // streams the CSVs; memory stays flat for long runs
         log.open(a.out + "/frames.csv", a.out + "/frames-detail.csv", rampNs > 0 ? ~0ull : uint64_t(a.warmup));
         if (!a.feed.empty()) log.openFeed(a.feed);  // display only: nothing in the frame loop reads it
+        if (a.traceSubmit) {  // diagnostics only: nothing in the frame loop reads it
+            const double expect = (double(a.warmup) + a.frames + a.rampS * 2000.0) * 12.0;
+            trace = std::make_unique<SubmitTrace>(size_t(std::clamp(expect, 4096.0, double(1 << 21))));
+            for (auto& g : gpus) trace->addDevice(traceKey(g.dev->handle()));  // device index = GPU index here
+            SubmitTrace::setActive(trace.get());
+        }
         bool logRangeSet = rampNs <= 0;
         std::deque<InFlight> q;
         Dist copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;  // fixed-size per-frame stats
@@ -717,8 +734,13 @@ int main(int argc, char** argv) {
         };
         // Records + submits a reserved frame (outside 'mu').
         auto submitFrame = [&](InFlight& x) {
+            SubmitTrace::Context traceCtx(x.frame, int32_t(x.gpu));
             if (x.gpu == 0) {
-                std::lock_guard<std::mutex> lk(gfx0Mu);
+                std::unique_lock<std::mutex> lk(gfx0Mu, std::defer_lock);
+                {
+                    SubmitTrace::Call t(SubmitCall::QueueLock, traceKey(gpus[0].dev->handle()));
+                    lk.lock();
+                }
                 gpus[0].scene->submit(x.frame, x.steps);
                 x.done = {gpus[0].scene->timeline(), x.frame + 1};
             } else {
@@ -877,6 +899,7 @@ int main(int argc, char** argv) {
                                              (a.dumpFrame >= 0 && f == uint64_t(a.dumpFrame)));
             if (doHash) {
                 const VkImage img = x.gpu == 0 ? gr.scene->image(f) : dstImages[size_t(x.dst)].image;
+                SubmitTrace::Context traceCtx(f, int32_t(x.gpu));
                 const uint8_t* px = readback->read(img, x.done.sem, x.done.value, gfx0Mu);
                 rec.hash = fnv1a(px, size_t(a.width) * a.height * kBpp);
                 ++hashed;
@@ -944,7 +967,8 @@ int main(int argc, char** argv) {
             {"unshown", std::to_string(a.unshown)}, {"latest_ready", a.latestReady ? "true" : "false"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
-            {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"}};
+            {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"},
+            {"trace_submit", a.traceSubmit ? "true" : "false"}};
         FrameTransport::Stats ts;
         if (transport) ts = transport->stats();
         char extra[2048];
@@ -1005,6 +1029,22 @@ int main(int argc, char** argv) {
 
         transport.reset();  // drains copies before the images go away
         for (auto& img : dstImages) destroy(disp, img);
+        if (trace) {
+            SubmitTrace::setActive(nullptr);
+            const std::string tp = a.out + "/submit-trace.csv";
+            trace->writeCsv(tp);
+            const auto ev = trace->events();
+            const auto worst = std::max_element(ev.begin(), ev.end(), [](const SubmitTraceEvent& x, const SubmitTraceEvent& y) {
+                return x.durNs < y.durNs;
+            });
+            std::printf("        submit trace: %zu calls (%llu dropped) -> %s", ev.size(),
+                        (unsigned long long)trace->dropped(), tp.c_str());
+            if (worst != ev.end())
+                std::printf("; longest %s %.3f ms (frame %lld, device %d, submission %llu)", submitCallName(worst->call),
+                            worst->durNs / 1e6, worst->frame == ~0ull ? -1LL : (long long)worst->frame, worst->device,
+                            (unsigned long long)worst->deviceSubmits);
+            std::printf("\n");
+        }
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "afrtest: error: %s\n", e.what());

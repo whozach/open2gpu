@@ -1,6 +1,7 @@
 // Open2GPU afrtest: synthetic GPU-bound scene. SPDX-License-Identifier: MIT
 #include "scene.h"
 
+#include "metrics/submit_trace.h"
 #include "vk/check.h"
 
 #include <stdexcept>
@@ -141,7 +142,16 @@ void SyntheticScene::submit(uint64_t frame, uint32_t steps) {
     }
 
     VkCommandBuffer cb = s.cmd;
-    O2G_CHECK(vkResetCommandBuffer(cb, 0));
+    using o2g::core::SubmitCall;
+    using o2g::core::SubmitTrace;
+    using o2g::core::traceKey;
+    const uint64_t devKey = traceKey(dev_.handle());
+    {
+        SubmitTrace::Call t(SubmitCall::CmdReset, devKey);
+        O2G_CHECK(vkResetCommandBuffer(cb, 0));
+    }
+    SubmitTrace* tr = SubmitTrace::active();
+    const int64_t rec0 = tr ? tr->now() : 0;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     O2G_CHECK(vkBeginCommandBuffer(cb, &bi));
@@ -184,6 +194,7 @@ void SyntheticScene::submit(uint64_t frame, uint32_t steps) {
                  VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                  VK_ACCESS_2_TRANSFER_READ_BIT);
     O2G_CHECK(vkEndCommandBuffer(cb));
+    if (tr) tr->record(SubmitCall::CmdRecord, rec0, tr->now(), devKey, 0);
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = cb;
@@ -196,6 +207,7 @@ void SyntheticScene::submit(uint64_t frame, uint32_t steps) {
     sub.pCommandBufferInfos = &cbi;
     sub.signalSemaphoreInfoCount = 1;
     sub.pSignalSemaphoreInfos = &sig;
+    SubmitTrace::Call t(SubmitCall::QueueSubmit, devKey, traceKey(dev_.graphics().queue));
     O2G_CHECK(vkQueueSubmit2(dev_.graphics().queue, 1, &sub, VK_NULL_HANDLE));
 }
 

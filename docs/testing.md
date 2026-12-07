@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 11 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python)
+ctest --test-dir build/afrtest          # 14 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python), reader fuzz, submit trace (C++ and Python)
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -25,6 +25,8 @@ ctest --test-dir build/afrtest          # 11 tests: core, edge, soak, firewall, 
 | `afrtest_frame_columns` | `tools/afrtest/test_frame_columns.py` | <1 s | frame CSV format: older columns keep their names and positions, `copy_ns` appended; the overlay model, the app's live tail and run summary, the bench reader and `csv.DictReader` read the new and the old format (docs/frame-feed.md) |
 | `o2g_frame_ring_tests` | `core/tests/frame_ring_tests.cpp` | <1 s | live frame ring: order, wrap, slow reader, torn and half-written slots, writer restart, invalid files, writer and reader threads at full speed, frame log publishing (docs/frame-feed.md) |
 | `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, and the CSV fallback |
+| `o2g_submit_trace_tests` | `core/tests/submit_trace_tests.cpp` | <1 s | `--trace-submit`'s core: a fake queue (2:3 AFR submit path, a 2 ms stall at every 1,021st submission per device, a 1.5 ms stall at every 700th sync-fd export); the slow calls in the trace are exactly the injected ones, with frame, device and submission number; submission counts per device and queue; off = no clock read; capacity and dropped count; 4 threads at once; the CSV |
+| `afrtest_submit_trace` | `tools/afrtest/test_submit_trace.py` | <1 s | the fake run's `submit-trace.csv` through `frame_log_analysis.py trace`: every stall named, gaps of 1,021, export stalls told apart; broken trace files |
 | `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
@@ -144,7 +146,7 @@ list, binary, empty).
 | bench reader (`read_frames`) | no exception other than `ValueError` (its documented "not a frame log") |
 | frame feed (`CsvTail`, `FrameFeed`, `RingReader` on a CSV) | no exception |
 | `p1b_report.py`, all 6 modes | no traceback; exit 0, 1 or 2 (broken input = 2, "INCOMPLETE", naming the file) |
-| `frame_log_analysis.py submits` and `late` | no traceback (broken rows are skipped and counted; a missing column exits 2) |
+| `frame_log_analysis.py submits`, `late` and `trace` (`trace` on broken `submit-trace.csv` files) | no traceback (broken rows are skipped and counted; a missing column exits 2) |
 
 `--cases N --seed S` for longer runs; 300 cases and seeds 1-4 at 200 cases
 pass. Crashes this found (fixed in the same commit): a GPU index of 10^39 made
