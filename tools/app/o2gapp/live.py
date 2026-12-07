@@ -143,7 +143,7 @@ class GpuSampler:
     def _loop(self):
         try:
             os.nice(10)
-        except OSError:
+        except (OSError, AttributeError):      # Windows has no os.nice: the thread runs at normal priority
             pass
         while not self._stop.is_set():
             t0 = time.monotonic()
@@ -266,7 +266,7 @@ def frame_summary(path, limit=2_000_000):
 def _summary_from_file(path, limit):
     import array
     try:
-        f = open(path, "r", errors="replace")
+        f = open(path, "r", encoding="utf-8", errors="replace")
     except OSError:
         return {}
     iv, counts = array.array("d"), collections.Counter()

@@ -25,6 +25,8 @@ Item {
                                      : d.kind === "native" ? ["name", "command", "args", "workdir"] : ["name"]
     readonly property var otherProblems: Object.keys(fp).filter(k => k !== "settings" && shownKeys.indexOf(k) < 0).map(k => fp[k])
     readonly property var envRows: has ? app.previewEnv(d) : []
+    readonly property var refusals: has ? app.refusals(d) : []      // why this game never starts (anti-cheat, Steam)
+    readonly property var titles: has ? app.titleFor(d) : []         // its title profile entries (one per graphics API)
     readonly property bool running: has && app.live.run && app.live.run.state === "running" && app.runs.length > 0
                                     && app.runs[0].profile_id === d.id && app.runs[0].state === "running"
     property var launchErrors: []
@@ -69,7 +71,7 @@ Item {
     }
 
     function strip(p) {
-        const o = Object.assign({}, p); delete o.last_run; delete o.last_ok; return o
+        const o = Object.assign({}, p); delete o.last_run; delete o.last_ok; delete o.refusals; delete o.title_entries; return o
     }
     function loadMap(p) { d = strip(p); orig = p.id ? JSON.stringify(d) : ""; launchErrors = []; touched = ({}); tried = false; dryOpen = false; bump++ }
     function loadId(id) {
@@ -181,6 +183,45 @@ Item {
                 }
             }
 
+            // ---------- why this game is refused ----------
+            FadeIn {
+                order: 0; replay: ed.replay + ed.bump
+                visible: ed.refusals.length > 0
+                width: body.width; height: visible ? refCard.height : 0
+                Card {
+                    id: refCard
+                    objectName: "refusalCard"
+                    width: parent.width
+                    height: refCol.height + 2 * Theme.s16
+                    border.color: Theme.red
+                    Column {
+                        id: refCol
+                        x: Theme.s16; y: Theme.s16
+                        width: parent.width - 2 * Theme.s16
+                        spacing: Theme.s8
+                        Txt {
+                            width: parent.width; wrapMode: Text.Wrap
+                            text: qsTr("Open2GPU will not start this game"); color: Theme.red; font.weight: Font.DemiBold
+                        }
+                        Repeater {
+                            model: ed.refusals
+                            delegate: Column {
+                                required property var modelData
+                                width: refCol.width
+                                spacing: Theme.s4
+                                Txt { width: parent.width; wrapMode: Text.Wrap; text: modelData.text }
+                                Txt {
+                                    visible: !!modelData.warning
+                                    objectName: "anticheatWarning"
+                                    width: parent.width; wrapMode: Text.Wrap
+                                    text: modelData.warning; color: Theme.sub; font.pixelSize: Theme.fs12
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---------- launch ----------
             FadeIn {
                 order: 1; replay: ed.replay + ed.bump
@@ -203,6 +244,31 @@ Item {
                                 options: [{ value: "wine", label: qsTr("Windows") }, { value: "native", label: qsTr("Linux") }, { value: "test", label: qsTr("Smoke test") }]
                                 value: ed.has ? ed.d.kind : "wine"
                                 onPicked: v => { ed.set("kind", v); if (v === "test") ed.set("hidden", true) }
+                            }
+                        }
+                        Repeater {                  // what the render build's title profiles say about this game
+                            model: ed.titles
+                            delegate: Row {
+                                id: tRow
+                                required property var modelData
+                                required property int index
+                                width: launchCol.width; spacing: Theme.s8
+                                Rectangle { y: 5; width: 8; height: 8; radius: 4; color: Theme.titleTint(tRow.modelData.afr) }
+                                Column {
+                                    width: parent.width - 16; spacing: 2
+                                    Txt {
+                                        width: parent.width; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
+                                        color: tRow.modelData.afr === "refused" ? Theme.amber : Theme.sub
+                                        text: qsTr("Title profile %1: %2").arg(tRow.modelData.name).arg(Theme.titleWord(tRow.modelData.afr))
+                                              + (tRow.modelData.afr === "refused" ? ". " + tRow.modelData.reason : "")
+                                    }
+                                    Txt {
+                                        width: parent.width; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12; color: Theme.muted
+                                        text: (tRow.modelData.afr === "allowed" ? qsTr("With Open2GPU on, the render build may split it across both GPUs.")
+                                               : qsTr("It starts on one GPU, even with Open2GPU on. There is no override."))
+                                              + " " + Theme.titleDetails(tRow.modelData)
+                                    }
+                                }
                             }
                         }
                         // wine
@@ -401,7 +467,7 @@ Item {
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s8
                         SectionTitle { text: qsTr("What a launch sets") }
-                        Txt { visible: ed.envRows.length === 0; text: qsTr("Nothing: Open2GPU is off and the game starts as usual."); color: Theme.muted; font.pixelSize: Theme.fs12 }
+                        Txt { visible: ed.envRows.length === 0; width: parent.width; wrapMode: Text.Wrap; text: qsTr("Nothing: Open2GPU is off and the game starts as usual."); color: Theme.muted; font.pixelSize: Theme.fs12 }
                         Repeater {
                             model: ed.envRows
                             delegate: Row {

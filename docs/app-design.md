@@ -19,13 +19,14 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
 
 ## 2. Screens
 
-A narrow rail on the left switches between six screens.
+A narrow rail on the left switches between seven screens.
 
 | Screen | Shows | Actions |
 |---|---|---|
-| **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result. Selecting a row opens the profile editor on the right. | Add (or import from a file), edit, delete, export, switch on/off, Launch, Test hidden |
+| **Games** | One row per profile: name, how it launches (Wine/Proton, Linux, built-in test), on/off switch, split ratio, last run result, a red "Refused: anti-cheat" (or Steam library) line for a game the app never starts, and an amber "One GPU only" line with the reason when its title profile refuses two-GPU rendering. Selecting a row opens the profile editor on the right; for a refused game it starts with a red card that says why, with the README's anti-cheat warning for an anti-cheat game. | Add (or import from a file), edit, delete, export, switch on/off, Launch, Test hidden |
 | **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). Below, the overlay view: the compact out-of-game panel (docs/overlay-design.md) fed by the run's growing frame log; it says "No new frames" when the log stops growing and "GPU readings paused" under `GPU_STOP`. | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live, Export report |
+| **Titles** | The title profiles from the render build (section 3, Title profiles): one row per game and API with its decision as a dot and words (Two GPUs allowed, Two GPUs refused, Untested), the `.exe` it matches, the graphics API, for an allowed title the copy budget, rules and the detection run (frames, MiB copied per frame), the date it was tested, the reason for a refusal ("Starts on one GPU: …") and notes; above, the counts per decision. Read-only. | Import (check a file, then replace the list on Replace), Export |
 | **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
 | **Health check** | Is this machine ready? One row per check with a green, amber, red or grey dot, and for every warning or failure a plain "What to do". Checks: render build DLLs, Wine, gamescope, smoke test program, two display GPUs (sysfs PCI class files only, no NVML), a driver bound to each, the second-GPU address, GPU guard, `GPU_STOP`, free space for run folders (warn under 2 GiB, fail under 200 MiB), PySide6. Read-only (`doctor.py`): nothing is started and no GPU or driver call is made. Same from the command line: `open2gpu doctor [--json]` (exit 1 = something to fix). | Check again, Open Settings |
 | **Setup guide** | Opens by itself on first start (no settings file yet). The steps to get going, each with what the app sees now and a "What to do": GPU driver (`/sys/module/nvidia/version` and each card's driver link), two GPUs seen (PCI class files), each card's PCIe link ("slot up to GenX xN, now GenY xM", read from the PCI port the card hangs off, never from the card; cards slow the link when idle; a link narrower than x8 gets a note), the render build, Wine or Proton, the GPU guard, a "Not measured here" step (frame copy speed between the cards, two-GPU speed in a game and whether a game works need a run on the GPUs) and the first game profile. With `GPU_STOP` set an amber "GPU work paused" card shows, the link step and the guard step say "Paused", and no link file is read. Read-only (`guide.py`): files and sysfs, nothing started, no NVML. | Check again, Health check, Open Settings, Go to Games |
@@ -87,7 +88,7 @@ Keyboard shortcuts, also in the app's Help (F1, Ctrl+/ or "Help and shortcuts" a
 
 | Where | Keys | What it does |
 |---|---|---|
-| Anywhere | Ctrl+1 … Ctrl+6 | Go to Games, Live, Runs, Settings, Health check, Setup guide |
+| Anywhere | Ctrl+1 … Ctrl+7 | Go to Games, Live, Runs, Titles, Settings, Health check, Setup guide |
 | Anywhere | F1 or Ctrl+/ | Show or hide Help (keyboard shortcuts, Save diagnostics) |
 | Anywhere | Tab or Shift+Tab | Next or previous control (a blue outline shows keyboard focus) |
 | Anywhere | Escape | Close a dialog, Help or the Add menu |
@@ -139,6 +140,33 @@ afrtest tool only), so profiles have none.
 Other app files: `settings.toml` next to the profiles; run folders (log, frame CSV, environment, run
 record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 `$XDG_DATA_HOME/open2gpu/prefixes/<id>/`; window size and position in `$XDG_STATE_HOME/open2gpu/`.
+
+### Title profiles
+
+The render build's per-title profiles (`o2gapp/titles.py`) say, per game and graphics API, whether it may
+split the game across both GPUs (`afr`: allowed, refused with a reason, or untested), its copy budget (MiB per
+displayed frame; `null` is the build default, 0), a rule per resource class, and the detection run the entry
+comes from. The format (`open2gpu-title-profiles`, version 1) belongs to the render core:
+`docs/title-profiles.md`; `core/profile/title_profile.cpp` is the reference loader. The app reads it with the
+same rules, so a file the build rejects is rejected here too: at most 1 MiB of a regular file, UTF-8 without a
+byte order mark, nothing after the document, no duplicate keys, no NaN or infinity, numbers of at most 32
+characters and integers within 64 bits, nesting depth 8, at most 2048 items in a list and 64 keys in an
+object, no lone surrogate, every key present and no other, exact types, ids `a-z0-9-`, a file name (no folder
+or wildcard) to match, no control, invisible or text-direction characters, real dates, an allowed title only
+with a real (not simulated) detection run of 100 frames or more that copies every class it saw within the
+budget, a reason for every refusal, and no run or rules for an untested title. The first problem of each entry
+is listed with its JSON path (up to 20). `test/test_titles.py` runs the core's shared cases
+(`core/profile/cases`: 8 files to accept, 62 to reject) when they are there.
+
+A good file replaces the app's copy (`title-profiles.json` in the settings folder), written again from the
+checked entries, only after Replace; nothing is started. Games match an entry by their `.exe` file name (ASCII
+case ignored; one entry per API), Linux games by the program of their command. "Refused" is a decision, not a
+launch refusal: the game still starts, on one GPU. The Games list shows an amber "One GPU only" line with the
+reason, the editor shows the entry and says there is no override, and the app offers none. A launch with
+Open2GPU on gets only the file's path, in `O2G_TITLE_PROFILES` (shown in the dry run), never values from it;
+the render build reads the file and splits only an allowed title. No entry, untested, refused or an invalid
+file all mean one GPU. A saved copy that cannot be read shows its reason on the page, counts as an empty list
+and is not passed to a launch.
 
 ## 4. How a launch works
 
@@ -203,7 +231,9 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
   other processes, no killing by name.
 - Never launch games with anti-cheat: the game folder (and two levels up) is checked for
   EasyAntiCheat, BattlEye, Vanguard, `start_protected_game.exe` and similar markers, and the launch is
-  refused. Online games with anti-cheat may ban players for a changed `d3d11.dll`.
+  refused. Online games with anti-cheat may ban players for a changed `d3d11.dll`. The Games list and
+  the editor say why a game is refused; for anti-cheat they show the README's warning (a warning, not a
+  way around it: the app never hides from, spoofs or bypasses anti-cheat).
 - Never need root, change system files, or install anything outside the user's own folders.
 - Never send data anywhere.
 
@@ -241,6 +271,14 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 - `TestKeyboard.test_every_control_has_a_screen_reader_name_and_role` walks every page, Help and
   the error panel offscreen and reads each control through Qt's accessibility interface, the same
   one AT-SPI uses.
+- Keyboard only (`TestKeyboard.test_keyboard_only_walkthrough`): each of the seven pages is opened with
+  its Ctrl+number shortcut and once from the rail with Tab and Enter; Tab goes round every control and
+  comes back to the first, Shift+Tab visits the same controls in reverse. Each control that gets focus
+  shows it (the focus ring, or the border of a text field or the run log), is scrolled into view, and has
+  a screen-reader name. Help (F1), the profile and title import dialogs and the dry run keep Tab inside
+  themselves: while one is open the rail and the page behind it are out of the Tab order, and Escape
+  closes it. The Runs page's log is reachable with Tab ("Run log"), so it can be read and scrolled with
+  the keyboard.
 - Contrast (`TestContrast`, WCAG 2.2): all text colours, including the green, amber and red states,
   the muted grey and the accent, reach 4.5:1 on every surface (background, rail, card, raised,
   hover). Outlines of fields, choices, steppers and switches (`Theme.lineInput`) reach 3:1. To get
@@ -302,7 +340,8 @@ has a Simulated row, so an exported report cannot pass for a measurement.
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
 | Diagnostics | `o2gapp/diagnostics.py` | The redacted bundle for issue reports, with a final leak check |
 | Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
-| Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files |
+| Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files; `refusals()`: why a game never starts, for the Games list and the editor |
+| Title profiles | `o2gapp/titles.py` | The render core's per-title profiles, format v1 (allowed, refused, untested; copy budget; rules; detection run): strict check, import, export, matching a game, the `O2G_TITLE_PROFILES` path for a launch |
 | Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |
 | Processes | `o2gapp/procs.py` | One interface for starting, identifying and ending a run's processes: Linux (`sh`, own session, `killpg`, `/proc/<pid>/stat` only), a refusing backend for Windows, and an in-memory fake for tests (`test/fakeprocs.py`) |
 | Live data | `o2gapp/live.py` | GPU sampler (NVML on its own thread, paused by `GPU_STOP`), GPU state, frame log reader |
@@ -313,11 +352,17 @@ has a Simulated row, so an exported report cannot pass for a measurement.
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
 | Messages | `o2gapp/strings.py` | Every message the Python code writes for people (window, command line and `--help`, dry run, report.md, diagnostics bundle), keyed, for a later translation. Not yet in it: QML labels (`qsTr` later), fixed tokens that tools read |
-| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Pages | `qml/*.qml` | Games, Live, Runs, Titles (`TitlesPage`, `TitlesImportDialog`), Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:
 
+- `test/test_titles.py`: title profiles, format v1: hostile files (broken JSON, not UTF-8, a byte order mark,
+  text after the document, duplicate keys, NaN, huge or long numbers, deep nesting, too large, a pipe or a
+  device instead of a file, too many titles or keys, unknown and missing keys, wrong types, out-of-range
+  budgets, paths and wildcards instead of file names, a right-to-left override, a lone surrogate, impossible
+  dates, a simulated run, inconsistent run counts, each rule per decision, duplicates), import and export, a
+  refused title still starting on one GPU with only the file's path passed, and the core's shared cases.
 - `test/test_app.py`: profiles, variables, safety, plans and dry run, runner and guard (fake guard
   scripts), GPU states (fake NVML), frame figures, health check (synthetic sysfs), run reports (synthetic
   run folders), overlay model (synthetic frames), following a growing frame log (half-written last line,
@@ -326,7 +371,8 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`), atomic
   writes (a child killed mid-save), broken settings and profile files, the error log, the Runner on a fake process table (stop order,
   hard kill, guard post-check, Wine services, pid reuse, adopted runs, refused on Windows), and that
-  every message quoted in `docs/app-faq.md` is still in the code. Every test
+  every message quoted in `docs/app-faq.md` is still in the code; `TestPortable`: text files are read and
+  written as UTF-8 and no module needs a Unix-only module to load. Every test
   uses a made-up sysfs tree (`test/fakegpu.py`), never the machine's.
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,

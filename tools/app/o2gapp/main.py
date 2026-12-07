@@ -350,7 +350,7 @@ def _geom_file():
 
 def _load_geometry():
     try:
-        d = json.loads(_geom_file().read_text())
+        d = json.loads(_geom_file().read_text(encoding="utf-8"))
         return {"w": max(1040, int(d.get("w", 1180))), "h": max(620, int(d.get("h", 760))),
                 "maximized": bool(d.get("maximized"))}
     except (OSError, ValueError, TypeError):

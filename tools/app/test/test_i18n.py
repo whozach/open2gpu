@@ -78,7 +78,7 @@ def literals(src):
 
 def raw_strings(path):
     """[(line, literal)] of user-visible literals in one QML file that are not inside qsTr()."""
-    src = path.read_text()
+    src = path.read_text(encoding="utf-8")
     lines = src.split("\n")
     bad = []
     for ln, lit, before in literals(src):
@@ -122,7 +122,7 @@ class TestQsTr(unittest.TestCase):
         """lupdate can only collect qsTr("literal"): never a variable or a sum of strings."""
         bad = []
         for f in sorted(QML.glob("*.qml")):
-            for ln, line in enumerate(f.read_text().split("\n"), 1):
+            for ln, line in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
                 for m in re.finditer(r"qsTr\(\s*(.)", line):
                     if m.group(1) != '"':
                         bad.append(f"{f.name}:{ln}")

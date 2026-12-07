@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fileio, paths, procs, profiles, safety
+from . import fileio, paths, procs, profiles, safety, titles
 from .strings import t
 
 EXIT_TAG = "open2gpu: exit="
@@ -56,6 +56,10 @@ def prefix_for(p):
 
 
 def clock_offset_ns():
+    """CLOCK_MONOTONIC minus CLOCK_MONOTONIC_RAW, for the render build's frame times. Windows has neither
+    clock (time.clock_gettime_ns does not exist there): "0"."""
+    if not hasattr(time, "clock_gettime_ns") or not hasattr(time, "CLOCK_MONOTONIC_RAW"):
+        return "0"
     return str(time.clock_gettime_ns(time.CLOCK_MONOTONIC) - time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW))
 
 
@@ -176,6 +180,8 @@ def plan(p, s, now=None, check=True, display_hz=0):
     shown.update(profiles.render_env(p, s, frames_csv or None, display_hz=display_hz))
     if p.kind == "test" and not p.enabled:
         shown["O2G_FRAMES_CSV"] = frames_csv     # the fork logs frames even with AFR off
+    if p.kind != "test":
+        shown.update(titles.env_for(p))          # only the path of the app's title profiles; the build reads it
     lines = ["#!/bin/sh", f"# Open2GPU: the program part of profile '{p.name}' ({p.kind}); run.sh starts it.", "set -u",
              # Stop sends SIGTERM to the whole group. This shell outlives it and waits for its program, so run.sh
              # (and the guard's post check) go on only once the program is gone, after a SIGKILL if it ignores
@@ -309,7 +315,7 @@ def alive(rec):
 
 def read_record(run_dir):
     try:
-        return json.loads((Path(run_dir) / "run.json").read_text())
+        return json.loads((Path(run_dir) / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 

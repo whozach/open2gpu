@@ -33,7 +33,7 @@ DISK_ERROR = 200 << 20       # and stop below 200 MiB (a run writes logs and a f
 
 def _rd(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except OSError:
         return ""

@@ -93,7 +93,7 @@ class Bundle:
     def write(self, name, text):
         f = self.dir / name
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(self.sc.text(text) if not name.endswith(".md") else self._md(text))
+        f.write_text(self.sc.text(text) if not name.endswith(".md") else self._md(text), encoding="utf-8", newline="\n")
         self.files.append(name)
 
     def _md(self, text):
@@ -207,7 +207,7 @@ def leaks(folder, home=None, user=None, host=None):
     for f in sorted(Path(folder).rglob("*")):
         if not f.is_file():
             continue
-        text = f.read_text(errors="replace")
+        text = f.read_text(encoding="utf-8", errors="replace")
         for label, rx in words:
             if rx.search(text):
                 out.append((str(f.relative_to(folder)), label))

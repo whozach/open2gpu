@@ -8,10 +8,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, safety, shortcuts
+from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, safety, shortcuts, titles
 from .strings import t
 
-PAGES = ("games", "live", "runs", "settings", "health", "guide")
+PAGES = ("games", "live", "runs", "titles", "settings", "health", "guide")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -19,7 +19,7 @@ def _run_env(run_dir):
     """Variables a run was started with (its env.txt), {} if none."""
     out = {}
     try:
-        for line in (Path(run_dir) / "env.txt").read_text().splitlines():
+        for line in (Path(run_dir) / "env.txt").read_text(encoding="utf-8", errors="replace").splitlines():
             k, sep, v = line.partition("=")
             if sep:
                 out[k] = v
@@ -35,6 +35,7 @@ def _fmt_dur(s):
 
 class Backend(QObject):
     profilesChanged = Signal()
+    titlesChanged = Signal()
     settingsChanged = Signal()
     runsChanged = Signal()
     gpusChanged = Signal()
@@ -67,7 +68,9 @@ class Backend(QObject):
         self._gpuSample.connect(self._on_gpu_sample)
         self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file)
         self._gpu_state = {"state": "ok", "text": ""}
+        self._titles = {"titles": [], "error": "", "file": "", "summary": {}}
         self._load_runs(adopt=True)
+        self._load_titles()
         self._load_profiles()
         self._frame_timer = QTimer(self, interval=250, timeout=self._poll_frames)
         self._frame_timer.start()
@@ -89,6 +92,7 @@ class Backend(QObject):
     def _get_overlay(self): return self._overlay
 
     profiles = Property("QVariantList", _get_profiles, notify=profilesChanged)
+    titles = Property("QVariantMap", lambda self: self._titles, notify=titlesChanged)
     settings = Property("QVariantMap", _get_settings, notify=settingsChanged)
     runs = Property("QVariantList", _get_runs, notify=runsChanged)
     gpus = Property("QVariantList", _get_gpus, notify=gpusChanged)
@@ -109,14 +113,75 @@ class Backend(QObject):
         for r in self._runs:
             last.setdefault(r.get("profile_id"), r)
         out = []
+        tl = self._titles["titles"]
         for p in profiles.load_profiles():
             d = p.to_dict()
             r = last.get(p.id)
             d["last_run"] = self._run_summary(r) if r else ""
             d["last_ok"] = bool(r and r.get("exit_code") == 0)
+            d["refusals"] = self._refusals(p)
+            d["title_entries"] = titles.for_profile(p, tl)
             out.append(d)
         self._profiles = out
         self.profilesChanged.emit()
+
+    @staticmethod
+    def _refusals(p):
+        try:
+            return safety.refusals(p)
+        except (OSError, ValueError):
+            return []
+
+    # ---------- title profiles (read-only list from the render build; titles.py) ----------
+    def _load_titles(self):
+        self._titles = titles.load()
+        self._titles["summary"] = titles.summary(self._titles["titles"])
+        self.titlesChanged.emit()
+
+    @Slot("QVariantMap", result="QVariantList")
+    def refusals(self, d):
+        """Why the editor's working copy is refused for good (anti-cheat, Steam)."""
+        return self._refusals(profiles.profile_from_dict(d))
+
+    @Slot("QVariantMap", result="QVariantList")
+    def titleFor(self, d):
+        """The title profile entries for the editor's working copy (one per graphics API), or []."""
+        return titles.for_profile(profiles.profile_from_dict(d), self._titles["titles"])
+
+    @Slot(str, result="QVariantMap")
+    def previewTitles(self, url):
+        return titles.preview(self._local(url))
+
+    @Slot(str, result="QVariantMap")
+    def importTitles(self, url):
+        try:
+            n, errs = titles.import_file(self._local(url))
+        except OSError as e:
+            return {"ok": False, "count": 0, "errors": [t("toast.write_failed", reason=e.strerror or e)]}
+        if not errs:
+            self._load_titles()
+            self._load_profiles()
+            self.toast.emit(t("toast.titles_imported", n=n), "info")
+        return {"ok": not errs, "count": n, "errors": errs}
+
+    @Slot(result=str)
+    def titlesExportSuggestion(self):
+        d = Path.home() / "Documents"
+        d = d if d.is_dir() else Path.home()
+        return QUrl.fromLocalFile(str(d / f"open2gpu{titles.SUFFIX}")).toString()
+
+    @Slot(str, result=str)
+    def exportTitles(self, url):
+        if not self._titles["titles"]:
+            self.toast.emit(t("toast.titles_empty"), "error")
+            return ""
+        try:
+            out = titles.export_file(self._local(url))
+        except OSError as e:
+            self.toast.emit(t("toast.write_failed", reason=e.strerror or e), "error")
+            return ""
+        self.toast.emit(t("toast.titles_exported", file=out.name), "info")
+        return str(out)
 
     @Slot(str, result="QVariantMap")
     def newProfile(self, kind):

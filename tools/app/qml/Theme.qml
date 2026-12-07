@@ -56,6 +56,29 @@ QtObject {
     function kindLabel(k) {
         return k === "wine" ? qsTr("Windows · Wine") : (k === "native" ? qsTr("Linux") : qsTr("Smoke test"))
     }
+    // the graphics API of a title profile (titles.py APIS)
+    function apiLabel(a) {
+        return a === "d3d9" ? qsTr("Direct3D 9") : a === "d3d10" ? qsTr("Direct3D 10") : a === "d3d11" ? qsTr("Direct3D 11")
+             : a === "d3d12" ? qsTr("Direct3D 12") : a === "vulkan" ? qsTr("Vulkan") : a === "opengl" ? qsTr("OpenGL") : a
+    }
+    // a title profile's "afr" decision (titles.py AFR). Refused is amber, not red: the game still starts, on one GPU.
+    function titleWord(st) {
+        return st === "allowed" ? qsTr("Two GPUs allowed") : st === "refused" ? qsTr("Two GPUs refused") : qsTr("Untested")
+    }
+    function titleTint(st) { return st === "allowed" ? green : st === "refused" ? amber : muted }
+    // one line about a title profile entry: API, copy budget, rules, the detection run behind it
+    function titleDetails(e) {
+        const parts = [apiLabel(e.api)]
+        if (e.afr === "allowed")
+            parts.push(e.copy_budget_mib === null || e.copy_budget_mib === undefined ? qsTr("copy budget: build default (0 MiB)")
+                       : qsTr("copy budget %1 MiB per frame").arg(e.copy_budget_mib))
+        const r = Object.keys(e.rules || {})
+        if (r.length) parts.push(qsTr("rules: %1").arg(r.map(k => k + " " + e.rules[k]).join(", ")))
+        if (e.evidence)
+            parts.push(qsTr("checked over %1 frames, %2 MiB copied per frame").arg(e.evidence.frames).arg(e.evidence.mib_per_frame))
+        parts.push(e.tested ? qsTr("tested %1").arg(e.tested) : qsTr("not tested yet"))
+        return parts.join(" · ")
+    }
     function fmtMib(m) {
         if (m === undefined || m < 0) return "—"
         return m >= 1024 ? qsTr("%1 GB").arg((m / 1024).toFixed(1)) : qsTr("%1 MB").arg(Math.round(m))

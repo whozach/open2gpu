@@ -31,6 +31,22 @@ def launcher_group(pgid):
     return out
 
 
+# Windows (docs/app-windows.md): these tests also run in Windows Python. Starting games there is refused until a
+# Windows process backend exists, so the Linux process tests skip; known gaps are expected failures there, so a
+# fix shows up as an unexpected success.
+ON_WINDOWS = os.name == "nt"
+LINUX_STARTS = "starts games through the Linux process backend; Windows refuses every start (docs/app-windows.md)"
+
+
+def linux_only(why):
+    return unittest.skipIf(ON_WINDOWS, why)
+
+
+def windows_gap(test):
+    """Known Windows gap, listed in docs/app-windows.md: an expected failure in Windows Python."""
+    return unittest.expectedFailure(test) if ON_WINDOWS else test
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -85,7 +101,7 @@ class TestProfiles(Base):
         self.assertEqual(q.name, 'Game "One"')
         self.assertEqual(q.command, "./run --x 'a b'")
         self.assertEqual((q.split, q.frames_in_flight, q.pacer, q.split_auto, q.cross), ("2:3", 2, "tick", False, "link"))
-        text = (profiles.paths.profiles_dir() / "game-one.toml").read_text()
+        text = (profiles.paths.profiles_dir() / "game-one.toml").read_text(encoding="utf-8")
         self.assertIn('split = "2:3"', text)
 
     def test_unique_ids_and_delete(self):
@@ -211,6 +227,7 @@ class TestPacer(Base):
         rec = launcher.list_runs()[0]
         self.assertIn("12 of 600 presents held", rec["pacer_result"])
 
+    @linux_only(LINUX_STARTS)
     def test_default_launch_path_never_sets_ema(self):
         from o2gapp import launcher, profiles
         saved = profiles.FORK_ENV
@@ -232,6 +249,7 @@ class TestPacer(Base):
 
 
 class TestSettingsChecks(Base):
+    @windows_gap                  # no executable bit on Windows: "not executable" cannot be seen
     def test_each_field(self):
         from o2gapp import checks, profiles
         sysd = self.root / "sys"
@@ -257,6 +275,7 @@ class TestSettingsChecks(Base):
         s.gpu1_pci = "0000:08:00.0"
         self.assertIn("No PCI device", checks.check_settings(s, sys_pci=str(sysd))["gpu1_pci"]["text"])
 
+    @windows_gap
     def test_guard_and_stop_file(self):
         from o2gapp import checks, profiles
         g = self.root / "testing/tools/guard.sh"
@@ -354,6 +373,7 @@ class TestSafety(Base):
         self.assertIn("d3d11smoke", joined)
 
 
+@linux_only(LINUX_STARTS)
 class TestPlan(Base):
     def test_test_kind_is_hidden_capped_and_timed(self):
         from o2gapp import launcher, profiles
@@ -412,6 +432,7 @@ class TestPlan(Base):
         self.assertEqual(pl.argv, [])
 
 
+@linux_only(LINUX_STARTS)
 class TestRunner(Base):
     def test_start_wait_and_exit_tag(self):
         from o2gapp import launcher, profiles
@@ -425,7 +446,7 @@ class TestRunner(Base):
         rec = launcher.read_record(rec["dir"])
         self.assertEqual(rec["state"], "ended")
         self.assertEqual(rec["exit_code"], 4)
-        self.assertIn("hi", (Path(rec["dir"]) / "log.txt").read_text())
+        self.assertIn("hi", (Path(rec["dir"]) / "log.txt").read_text(encoding="utf-8"))
 
     def test_stop_kills_only_its_own_group(self):
         from o2gapp import launcher, profiles
@@ -493,6 +514,7 @@ class TestRunner(Base):
         self.assertEqual(runs[0]["exit_code"], 0)
 
 
+@linux_only(LINUX_STARTS)
 class TestGuard(Base):
     """The GPU guard around every run, with fake guard scripts (no GPU, no driver call)."""
 
@@ -527,7 +549,7 @@ class TestGuard(Base):
         rec = self.run_native(profiles.Settings(gpu_guard=self.guard()))
         self.assertEqual(rec["exit_code"], 4)
         self.assertEqual((rec["guard_pre_rc"], rec["guard_rc"]), (0, 0))
-        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text().split(), ["pre", "post"])
+        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])
         self.assertTrue((Path(rec["dir"]) / "game.sh").is_file())
 
     def test_pre_refusal_starts_nothing(self):
@@ -536,14 +558,14 @@ class TestGuard(Base):
         self.assertEqual(rec["state"], "refused")
         self.assertEqual(rec["exit_code"], launcher.REFUSED_EXIT)
         self.assertFalse((Path(rec["dir"]) / "ran").exists())
-        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text().split(), ["pre"])
+        self.assertEqual((Path(rec["dir"]) / "guard.calls").read_text(encoding="utf-8").split(), ["pre"])
 
     def test_post_stop_rc_is_recorded(self):
         from o2gapp import profiles
         rec = self.run_native(profiles.Settings(gpu_guard=self.guard(post=3)), cmd="true")
         self.assertEqual(rec["exit_code"], 0)
         self.assertEqual(rec["guard_rc"], 3)
-        self.assertIn("STOP all GPU work", (Path(rec["dir"]) / "log.txt").read_text())
+        self.assertIn("STOP all GPU work", (Path(rec["dir"]) / "log.txt").read_text(encoding="utf-8"))
 
     def test_user_stop_still_runs_post(self):
         from o2gapp import profiles
@@ -789,7 +811,7 @@ class TestGpuNvmlPolicy(Base):
         self.assertGreater(calls["0"], 10)
         out = diagnostics.make(self.root / "diag", zip_it=False, home=self.root / "h", user="", host="",
                                sampling={"nvml_calls": calls, "gpu1_nvml_ms": s.gpu1_nvml_ms})
-        text = (out / "gpu-sampling.txt").read_text()
+        text = (out / "gpu-sampling.txt").read_text(encoding="utf-8")
         self.assertIn(f"GPU0 {calls['0']}, GPU1 0; not tied to a GPU: {calls['system']}", text)
         self.assertIn("GPU1 NVML sampling: off", text)
 
@@ -865,6 +887,7 @@ class TestDryRun(Base):
     def files_under(self, d):
         return sorted(str(x.relative_to(d)) for x in Path(d).rglob("*"))
 
+    @linux_only(LINUX_STARTS)
     def test_shows_scripts_and_writes_nothing(self):
         from o2gapp import launcher, paths, profiles
         s = self.fake_build()
@@ -882,6 +905,7 @@ class TestDryRun(Base):
         self.assertEqual(env["O2G_FRAMES_CSV"], f"{launcher.RUN_FOLDER}/frames.csv")
         self.assertIn("run.sh", d["files"])
 
+    @linux_only(LINUX_STARTS)
     def test_refused_launch_still_shows_what_it_would_run(self):
         from o2gapp import launcher, profiles
         stop = self.root / "GPU_STOP"
@@ -916,6 +940,7 @@ class TestDryRun(Base):
         self.assertEqual(d["command"], "")
         self.assertNotIn("## run.sh", launcher.dry_run_text(d))
 
+    @linux_only(LINUX_STARTS)
     def test_cli(self):
         from o2gapp import main, profiles
         p = profiles.Profile(name="Cli", kind="native", command="true", enabled=False)
@@ -1001,6 +1026,9 @@ class TestDoctor(Base):
         s.gpu_guard = str(g)
         Path(s.wine).chmod(0o755)
         rows = doctor.run(s, sys_pci=sp, free_bytes=50 << 30)
+        import importlib.util
+        if importlib.util.find_spec("PySide6") is None:          # a Python without Qt (O2G_REQUIRE_QT=0): its row warns
+            rows = [x for x in rows if x["id"] != "pyside6"]
         r = self.by_id(rows)
         self.assertEqual(r["gpus"]["state"], "ok")
         self.assertIn("0000:07:00.0 NVIDIA (nvidia)", r["gpus"]["text"])
@@ -1070,6 +1098,8 @@ def without_fixed_text(text):
     return text
 
 
+@linux_only("report.Scrubber does not know Windows paths yet; the leak check refuses instead "
+            "(docs/app-windows.md)")
 class TestReport(Base):
     """Run reports from synthetic run folders: honest gaps, no personal paths."""
 
@@ -1194,7 +1224,7 @@ class TestReport(Base):
         d = self.make_run()
         out = report.export(d)
         self.assertEqual(out, d / "report.md")
-        self.assertTrue(out.read_text().startswith("# Open2GPU run report"))
+        self.assertTrue(out.read_text(encoding="utf-8").startswith("# Open2GPU run report"))
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(main.main(["report", d.name, "--stdout"]), 0)
@@ -1398,17 +1428,17 @@ class TestProfileFile(Base):
         f = self.write(self.doc(split="1:1"))
         self.assertEqual(self.io.import_file(f)[1], [])
         mine = self.pr.paths.profiles_dir() / "demo-game.toml"
-        before = mine.read_text()
+        before = mine.read_text(encoding="utf-8")
         pid, errs = self.io.import_file(self.write(self.doc(split="3:1"), "b.json"))
         self.assertEqual(pid, "")
         self.assertIn("exists", errs[0])
-        self.assertEqual(mine.read_text(), before)
+        self.assertEqual(mine.read_text(encoding="utf-8"), before)
         pv = self.io.preview(self.root / "b.json")
         self.assertTrue(pv["exists"])
         self.assertEqual(pv["existing_name"], "Demo Game")
         pid, errs = self.io.import_file(self.root / "b.json", "copy")
         self.assertEqual((pid, errs), ("demo-game-2", []))
-        self.assertEqual(mine.read_text(), before)
+        self.assertEqual(mine.read_text(encoding="utf-8"), before)
         pid, errs = self.io.import_file(self.root / "b.json", "replace")
         self.assertEqual((pid, errs), ("demo-game", []))
         self.assertEqual(self.pr.get_profile("demo-game").split, "3:1")
@@ -1478,6 +1508,8 @@ class TestProfileFile(Base):
         self.assertIn('"profile" must be a JSON object', self.errors(d))
         # not regular files: a folder, a pipe (must not block), a link to a device
         self.assertIn("Not a regular file", " ".join(self.io.preview(self.root)["errors"]))
+        if ON_WINDOWS:
+            return                                          # no FIFO or /dev/zero there
         fifo = self.root / "pipe.json"
         os.mkfifo(fifo)
         self.assertIn("Not a regular file", " ".join(self.io.preview(fifo)["errors"]))
@@ -1609,6 +1641,7 @@ class TestDiagnostics(Base):
         for want in ("versions.txt", "profiles.txt", "gpu-stop.txt", "errors.txt", "README.txt"):
             self.assertIn(want, names)
 
+    @windows_gap
     def test_bundle_contents_and_redaction(self):
         import re
         z = self.make()
@@ -1784,9 +1817,10 @@ class TestAtomicWrites(Base):
         f = self.root / "a" / "x.toml"
         fileio.atomic_write(f, "one\n")
         fileio.atomic_write(f, "two\n")
-        self.assertEqual(f.read_text(), "two\n")
+        self.assertEqual(f.read_text(encoding="utf-8"), "two\n")
         self.assertEqual(sorted(p.name for p in f.parent.iterdir()), ["x.toml"])
-        self.assertEqual(f.stat().st_mode & 0o777, 0o644)
+        if not ON_WINDOWS:                                  # Windows: the folder's permissions apply
+            self.assertEqual(f.stat().st_mode & 0o777, 0o644)
         fileio.atomic_write(f, b"\x00" * 200000)                 # several chunks
         self.assertEqual(f.stat().st_size, 200000)
 
@@ -1798,7 +1832,7 @@ class TestAtomicWrites(Base):
         with mock.patch.object(fileio.os, "fsync", side_effect=OSError(28, "No space left on device")):
             with self.assertRaises(OSError):
                 fileio.atomic_write(f, "new\n")
-        self.assertEqual(f.read_text(), "old\n")
+        self.assertEqual(f.read_text(encoding="utf-8"), "old\n")
         self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith(".tmp")], [])
 
     def kill_mid_write(self, what):
@@ -1814,6 +1848,7 @@ class TestAtomicWrites(Base):
             proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, -9)
 
+    @linux_only("kills a child with SIGKILL")
     def test_kill_while_saving_a_profile(self):
         from o2gapp import fileio, paths, profiles
         self.assertEqual(profiles.save_profile(profiles.Profile(id="game", name="First", kind="native",
@@ -1829,6 +1864,7 @@ class TestAtomicWrites(Base):
         self.assertEqual(fileio.clean_temp(paths.profiles_dir(), max_age_s=-1), 1)
         self.assertEqual(sorted(p.name for p in paths.profiles_dir().iterdir()), ["game.toml"])
 
+    @linux_only("kills a child with SIGKILL")
     def test_kill_while_saving_new_settings(self):
         from o2gapp import paths, profiles
         self.assertFalse(paths.settings_file().exists())
@@ -1909,7 +1945,7 @@ class TestBrokenFiles(Base):
         (self.pd / "a.toml").write_text("= y\n")
         r = profiles.repair(stamp="T")
         self.assertEqual(r[0]["kept_as"], "a.toml.broken-T-2")
-        self.assertEqual((self.pd / "a.toml.broken-T").read_text(), "= x\n")
+        self.assertEqual((self.pd / "a.toml.broken-T").read_text(encoding="utf-8"), "= x\n")
 
     def test_old_temp_files_are_removed_at_start(self):
         from o2gapp import paths, profiles
@@ -1941,7 +1977,7 @@ class TestErrorLog(Base):
         for i in range(400):
             e.log("python", f"entry {i}\n" + "x" * 1000)
         self.assertLess(e.log_file().stat().st_size, e.LOG_MAX + 4096)
-        self.assertTrue(e.log_file().read_text().startswith("=== "))  # cut at an entry
+        self.assertTrue(e.log_file().read_text(encoding="utf-8").startswith("=== "))  # cut at an entry
         self.assertIn("entry 399", e.tail())
 
     def test_errors_before_the_window_are_shown_later(self):
@@ -1985,6 +2021,7 @@ class TestErrorLog(Base):
         self.assertEqual(len(self.shown), 1)
 
 
+@linux_only(LINUX_STARTS)
 class TestProcessBackend(Base):
     """The Runner through the process interface (o2gapp/procs.py), with the in-memory fake
     (test/fakeprocs.py): no process is started, so stop, kill and leftover handling are exact."""
@@ -2163,8 +2200,8 @@ class TestFaq(unittest.TestCase):
         app = Path(__file__).resolve().parent.parent
         src = ""
         for f in sorted(app.glob("o2gapp/*.py")) + sorted(app.glob("qml/*.qml")):
-            src += re.sub(r'"\s*\n\s*(?:f?")', "", f.read_text())    # join "a " "b" split over lines
-        faq = (app.parent.parent / "docs" / "app-faq.md").read_text()
+            src += re.sub(r'"\s*\n\s*(?:f?")', "", f.read_text(encoding="utf-8"))    # join "a " "b" split over lines
+        faq = (app.parent.parent / "docs" / "app-faq.md").read_text(encoding="utf-8")
         heads = re.findall(r'^### "(.+)"$', faq, re.M)
         self.assertGreater(len(heads), 30)
         self.assertEqual(len(heads), len(set(heads)))
@@ -2177,6 +2214,66 @@ class TestFaq(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class TestPortable(unittest.TestCase):
+    """The app's Python runs on Windows too (docs/app-windows.md): found by running these tests in Windows Python.
+    Every text file is read and written as UTF-8 (Windows would use its ANSI code page), and no module needs a
+    Unix-only module or call just to load or to run its everyday code."""
+
+    APP = Path(__file__).resolve().parent.parent / "o2gapp"
+    UNIX_MODULES = {"pwd", "grp", "fcntl", "termios", "resource", "posix"}
+
+    def trees(self):
+        import ast
+        for f in sorted(self.APP.glob("*.py")):
+            yield f.name, ast.parse(f.read_text(encoding="utf-8"))
+
+    def test_text_files_say_their_encoding(self):
+        import ast
+        bad = []
+        for name, tree in self.trees():
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                fn = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                kw = {k.arg for k in n.keywords}
+                if fn in ("read_text", "write_text") and "encoding" not in kw:
+                    bad.append(f"{name}:{n.lineno} {fn}()")
+                elif fn == "open" and isinstance(n.func, ast.Name):
+                    mode = n.args[1] if len(n.args) > 1 else next((k.value for k in n.keywords if k.arg == "mode"), None)
+                    m = mode.value if isinstance(mode, ast.Constant) else "r"
+                    if "b" not in m and "encoding" not in kw and not (isinstance(n.args[0], ast.JoinedStr)
+                                                                      and "/proc/" in ast.unparse(n.args[0])):
+                        bad.append(f"{name}:{n.lineno} open(..., {m!r})")
+        self.assertEqual(bad, [])
+
+    def test_no_unix_only_module_at_load(self):
+        import ast
+        bad = []
+        for name, tree in self.trees():
+            for n in tree.body:                          # module level only: a function may import one late
+                mods = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                    [n.module] if isinstance(n, ast.ImportFrom) and n.module else []
+                bad += [f"{name}:{n.lineno} import {m}" for m in mods if m.split(".")[0] in self.UNIX_MODULES]
+        self.assertEqual(bad, [])
+
+    def test_clock_offset_without_linux_clocks(self):
+        from unittest import mock
+        from o2gapp import launcher
+        with mock.patch.object(launcher.time, "clock_gettime_ns", None, create=True), \
+                mock.patch.object(launcher, "time", mock.Mock(spec=["monotonic", "time"])):
+            self.assertEqual(launcher.clock_offset_ns(), "0")
+        self.assertRegex(launcher.clock_offset_ns(), r"^-?\d+$")
+
+    def test_sampler_thread_survives_without_os_nice(self):
+        from unittest import mock
+        from o2gapp import live
+        got = []
+        s = live.GpuSampler(got.append, interval=0.01, nvml_factory=lambda: (_ for _ in ()).throw(OSError("no NVML")))
+        with mock.patch.object(live.os, "nice", side_effect=AttributeError("nice"), create=True):
+            s._stop.set()
+            s._loop()                                    # returns: no AttributeError out of the thread
+
+
 class TestStrings(unittest.TestCase):
     """Every message the app shows or writes for people is in o2gapp/strings.py (window, command line,
     report.md, diagnostics bundle): keys and fields match the code, nothing is left inline."""
@@ -2185,7 +2282,7 @@ class TestStrings(unittest.TestCase):
     MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable", "print",
                      "write", "Leak", "FileNotFoundError", "row"}
     MODULES = ("backend", "checks", "diagnostics", "doctor", "fileio", "guide", "launcher", "live", "main", "procs",
-               "profile_io", "profiles", "report", "safety")
+               "profile_io", "profiles", "report", "safety", "titles")
     # Not messages: TOML text, the run log viewer's text, the error log, shell scripts.
     NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "launcher.plan", "launcher.write_record"}
     NOT_MESSAGE_LISTS = set()
@@ -2197,7 +2294,7 @@ class TestStrings(unittest.TestCase):
         from o2gapp import strings
         cls.ast, cls.S = ast, strings
         app = Path(__file__).resolve().parent.parent
-        cls.trees = {m: ast.parse((app / "o2gapp" / f"{m}.py").read_text()) for m in cls.MODULES}
+        cls.trees = {m: ast.parse((app / "o2gapp" / f"{m}.py").read_text(encoding="utf-8")) for m in cls.MODULES}
 
     def fields(self, key):
         import string
@@ -2357,6 +2454,9 @@ class TestHomeGuard(unittest.TestCase):
 
     def test_real_home_is_not_the_test_home(self):
         import homeguard
+        if ON_WINDOWS:                                       # %APPDATA% and %LOCALAPPDATA% from the shell
+            self.assertEqual([p.name for p in homeguard.watched()], ["open2gpu"] * 2)
+            return
         self.assertNotEqual(homeguard.real_home(), Path(tempfile.gettempdir()))
         self.assertEqual([p.name for p in homeguard.watched()], ["open2gpu"] * 3)
 

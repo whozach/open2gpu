@@ -176,12 +176,18 @@ Item {
             height: parent.height - y - Theme.s24
             radius: Theme.radius
             color: Theme.surface
-            border.width: 1; border.color: Theme.line
+            border.width: 1; border.color: logArea.activeFocus ? Theme.accent : Theme.line     // keyboard focus shows here
             ScrollView {
                 id: logView
                 anchors.fill: parent
                 anchors.margins: 1
                 TextArea {
+                    id: logArea
+                    // reachable with Tab, so the log can be read and scrolled with the keyboard (arrows, Page Up/Down)
+                    readonly property bool o2gControl: true
+                    readonly property bool o2gOwnFocusBorder: true
+                    Accessible.name: qsTr("Run log")
+                    Accessible.description: qsTr("Read-only. Arrow keys and Page Up or Page Down scroll it.")
                     readOnly: true
                     text: rp.logText
                     // long lines (paths) wrap: nothing is cut off at the right edge

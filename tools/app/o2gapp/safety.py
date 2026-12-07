@@ -92,6 +92,39 @@ def check_fields(profile, settings, wine_bin):
     return out
 
 
+def refusals(profile):
+    """Why this game is refused for good, whatever the settings: [{kind, short, text, warning}], kind = steam or
+    anticheat. Missing files and settings are not here (the editor shows them under their fields), nor is a title
+    profile that refuses two-GPU rendering (that game still starts, on one GPU).
+    For anti-cheat, `warning` is the README's anti-cheat warning: a warning only. The app does not look for
+    ways around anti-cheat; it does not start the game."""
+    p, out = profile, []
+
+    def add(kind, text):
+        out.append({"kind": kind, "short": t(REFUSAL_LABELS[kind]), "text": text,
+                    "warning": t("refusal.anticheat_warning") if kind == "anticheat" else ""})
+    if p.kind == "wine" and p.exe.strip():
+        exe = Path(p.exe).expanduser()
+        if in_steam(exe):
+            add("steam", t("safety.steam_game"))
+        elif exe.is_file():
+            m = anticheat_marker(exe.parent)
+            if m:
+                add("anticheat", t("safety.anticheat", marker=m))
+        if p.prefix and in_steam(p.prefix):
+            add("steam", t("safety.steam_prefix"))
+    if p.kind == "native":
+        low = p.command.lower()
+        if "steam" in low.split("/")[-1:] or any(w in ("steam", "steam-runtime") for w in low.split()):
+            add("steam", t("safety.steam_command"))
+        if "overwatch" in low:
+            add("anticheat", t("safety.anticheat_command"))
+    return out
+
+
+REFUSAL_LABELS = {"steam": "refusal.steam", "anticheat": "refusal.anticheat"}
+
+
 def check(profile, settings, wine_bin):
     """Problems that block a launch (empty list = OK)."""
     return [m for _, m in check_fields(profile, settings, wine_bin)]

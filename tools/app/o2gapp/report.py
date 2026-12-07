@@ -92,7 +92,7 @@ class Scrubber:
 def _read_env(run_dir):
     out = []
     try:
-        for line in (Path(run_dir) / "env.txt").read_text().splitlines():
+        for line in (Path(run_dir) / "env.txt").read_text(encoding="utf-8", errors="replace").splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
                 out.append((k, v))

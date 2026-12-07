@@ -24,7 +24,7 @@ NARROW = 8                      # a link narrower than x8 gets a note (frame cop
 
 def _rd(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read(256).strip()
     except OSError:
         return ""

@@ -1,7 +1,8 @@
 # The app on Windows: readiness note
 
-Status: design note only. Nothing in this note has been run on Windows. The app (tools/app) is
-built and tested on Linux. This note lists what assumes Linux, what each part would show on
+Status: design note. The app's Python code (not its window) has been run in Windows Python under
+Wine (section 6); nothing has been run on a real Windows machine. The app (tools/app) is built and
+tested on Linux. This note lists what assumes Linux, what each part would show on
 Windows today, how the app could be packaged there, and what the Windows side of the render work
 has to provide before the app can start games on Windows.
 
@@ -113,3 +114,48 @@ The app needs these answers or files before it can start games on Windows:
   tests the Runner's start, stop, hard kill, guard post-check, Wine services and pid reuse. Windows
   gets `UnsupportedProcesses` (every start refused) until a Job Object backend is written, once
   section 4 is answered.
+
+## 6. Tested in Windows Python (CPU only, under Wine)
+
+`tools/ci/app-tests-wine.sh` runs `test_app`, `test_titles` and the `qsTr` / pseudo-locale checks of
+`test_i18n` in python.org's Windows embeddable Python (3.13, 64-bit), under Wine, with the ANSI code
+page (cp1252, no UTF-8 mode). It needs a Wine binary and the unpacked embeddable package, and runs in a
+bubblewrap sandbox that cannot reach a GPU or a display: a `/dev` without GPU nodes, no X11 or Wayland
+socket, empty `/sys/bus/pci`, `/sys/class/drm` and `/proc/driver`, Wine's display, OpenGL, Vulkan,
+Direct3D, CUDA, NVAPI and NVML DLLs turned off, and its own PID namespace. No Qt is loaded.
+
+First run: 155 tests, 45 did not pass. Bugs it found and that are fixed now:
+
+| Bug on Windows | Effect | Fix |
+|---|---|---|
+| `time.clock_gettime_ns` does not exist there | the dry run and every launch plan crashed | `launcher.clock_offset_ns()` returns "0" without Linux clocks |
+| `os.nice` does not exist there | the GPU sampler thread died at its first line: no GPU data, ever | the thread starts without it |
+| text files opened without `encoding=` | cp1252 instead of UTF-8: env.txt, run.json, the error log, the diagnostics files and others would fail or garble on non-ASCII text | every text read and write says UTF-8 (`TestPortable` checks all of `o2gapp`) |
+| diagnostics files written in text mode | CRLF line ends in the bundle | written with `\n` |
+| the test home guard imported `pwd` | no test module could load | the guard watches `%APPDATA%` and `%LOCALAPPDATA%` (from the shell's known folders) |
+
+Now: 163 tests ran, 0 failed. 42 skipped: 30 start games through the Linux process backend (Windows
+refuses every start, section 2), 6 are run reports (the Scrubber gap below), 2 kill a child with SIGKILL,
+1 uses a FIFO, 1 needs the render build's source, 1 needs the render core's shared title profile cases
+(not in the tree yet), 1 needs a C++ compiler. 3 are expected failures, the
+known gaps below: when one is fixed, the script fails with "unexpected pass" until its mark is removed.
+
+Known gaps (expected failures or skips in Windows Python):
+
+- Run reports and the diagnostics bundle do not shorten Windows paths (`report.Scrubber`, section 2). The
+  final leak check then refuses the bundle instead of saving it.
+- Settings checks cannot see "not executable" (Windows has no executable bit): a GPU guard or Wine binary
+  that is not a program passes the check. Waits for the Windows guard contract (section 4, item 5).
+
+Not testable here (what this setup cannot show):
+
+- The window: QML pages, dialogs, keyboard focus and screen-reader names on Windows (UI Automation instead
+  of AT-SPI), high-DPI scaling on Windows. They need PySide6's Windows wheels and a Qt window under Wine;
+  a window is a display test, which the GPU rules allow only in a GPU slot and not while `GPU_STOP` is set.
+- Starting, stopping and watching a game: no Windows process backend yet (Job Object, section 2).
+- Live GPU data through `nvml.dll`: a driver call. NVML is turned off in the sandbox on purpose.
+- GPU list, driver version and PCIe links from DXGI or SetupAPI: not written yet (section 2).
+- Real NTFS behaviour: `os.replace` over a file another program has open, sharing violations, antivirus
+  locks, long paths over 260 characters. Wine maps files to the Linux file system.
+- The single-instance named pipe between two real Windows processes, the Start-menu entry and the icon.
+- Code signing and SmartScreen (section 3).

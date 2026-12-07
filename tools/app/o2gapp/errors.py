@@ -43,7 +43,7 @@ def log(kind, details):
 
 def tail(lines=200):
     try:
-        return "\n".join(log_file().read_text(errors="replace").splitlines()[-lines:])
+        return "\n".join(log_file().read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError:
         return ""
 

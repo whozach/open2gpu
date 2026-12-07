@@ -70,13 +70,36 @@ profiles.save_settings(profiles.Settings(dxvk_dlls=str(dl), wine=str(wine), smok
 exe = work / "Games/Demo Game/Demo.exe"
 exe.parent.mkdir(parents=True, exist_ok=True)
 exe.write_bytes(b"")
-NAMES = ["Demo Game", "Native Demo", "Quick smoke test"]
+ac_exe = work / "Games/Arena/bin/Arena.exe"                  # next to anti-cheat: refused, with the warning
+ac_exe.parent.mkdir(parents=True, exist_ok=True)
+(work / "Games/Arena/EasyAntiCheat").mkdir(exist_ok=True)
+ac_exe.write_bytes(b"")
+NAMES = ["Demo Game", "Native Demo", "Quick smoke test", "Arena Demo"]
 for p in (profiles.Profile(id="demo", name=NAMES[0], kind="wine", exe=str(exe)),
           profiles.Profile(id="native-demo", name=NAMES[1], kind="native", command="/bin/true", enabled=False),
-          profiles.Profile(id="smoke", name=NAMES[2], kind="test", hidden=True)):
+          profiles.Profile(id="smoke", name=NAMES[2], kind="test", hidden=True),
+          profiles.Profile(id="arena", name=NAMES[3], kind="wine", exe=str(ac_exe), enabled=False)):
     errs = profiles.save_profile(p)
     if errs:
         sys.exit(f"profile {p.name}: {errs}")
+# title profiles (example data, not measured): one per status
+from o2gapp import titles                                    # noqa: E402
+EVIDENCE = {"run": "runs/demo/r1-detect", "detector": "step-f-v1", "log_sha256": "0123456789abcdef" * 4,
+            "frames": 1200, "frames_with_cross": 1180, "resources": 1, "max_reads": 1, "mib_per_frame": 3.5,
+            "max_copy_mib": 3.75, "classes_seen": ["texture"], "uncleared_first_reads": None,
+            "mirrored_write_mib_per_frame": None, "simulated": False}
+TITLES = [{"id": "demo", "name": "Demo Game", "match": {"exe": "Demo.exe"}, "api": "d3d11", "afr": "allowed",
+           "reason": "", "copy_budget_mib": 16, "rules": {"texture": "copy"}, "evidence": EVIDENCE,
+           "tested": "2026-12-01", "notes": "Example entry."},
+          {"id": "native-demo", "name": "Native Demo", "match": {"exe": "true"}, "api": "vulkan", "afr": "refused",
+           "reason": "Example reason: a frame resource larger than the copy budget.", "copy_budget_mib": None,
+           "rules": {}, "evidence": None, "tested": "", "notes": ""},
+          {"id": "other", "name": "Other Example", "match": {"exe": "Other.exe"}, "api": "d3d12", "afr": "untested",
+           "reason": "", "copy_budget_mib": None, "rules": {}, "evidence": None, "tested": "", "notes": ""}]
+tfile = work / "example.title-profiles.json"
+tfile.write_text(json.dumps({"format": "open2gpu-title-profiles", "version": 1, "titles": TITLES}))
+if titles.import_file(tfile)[1]:
+    sys.exit("example titles do not import")
 RUN = "20260101-120000-demo"
 rd = paths.runs_dir() / RUN
 rd.mkdir(parents=True, exist_ok=True)
@@ -119,7 +142,9 @@ win, eng, backend = w["win"], w["engine"], w["backend"]
 qwin = win if isinstance(win, QQuickWindow) else shiboken6.wrapInstance(shiboken6.getCppPointer(win)[0], QQuickWindow)
 win.resize(W, H)
 GPU_NAMES = {FakeNvml().name(i) for i in range(2)}
-DATA = sorted(set(NAMES) | GPU_NAMES | {RUN, "Open2GPU"}, key=len, reverse=True)
+DATA = sorted(set(NAMES) | GPU_NAMES | {RUN, "Open2GPU", "easyanticheat"} | {e["name"] for e in TITLES}
+              | {e.get("notes", "") for e in TITLES} - {""} | {e.get("reason", "") for e in TITLES} - {""},
+              key=len, reverse=True)
 BOXES = ("Card", "Btn", "Chip", "Field", "Toast", "Seg", "Toggle")
 
 
@@ -285,8 +310,18 @@ def dry_run():
     js("dryOpen = true", win.findChild(QObject, "editor"))
 
 
+def titles_import():
+    js(f"show({json.dumps(tfile.as_uri())})", win.findChild(QObject, "titlesImportDialog"))
+
+
+def titles_import_closed():
+    js("open = false", win.findChild(QObject, "titlesImportDialog"))
+
+
 STEPS = [("games", go("games")), ("editor", go("games", "demo")), ("editor-dry-run", dry_run),
-         ("live", go("live")), ("runs", go("runs")), ("settings", go("settings")), ("health", go("health")),
+         ("editor-refused", go("games", "arena")), ("editor-one-gpu", go("games", "native-demo")),
+         ("live", go("live")), ("runs", go("runs")), ("titles", go("titles")), ("titles-import", titles_import),
+         ("settings", lambda: (titles_import_closed(), go("settings")())), ("health", go("health")),
          ("guide", go("guide")), ("help", show_help), ("error", show_error)]
 result = {"pages": 0, "texts": 0, "cut": [], "untranslated": [], "warnings": warnings, "size": None}
 queue = list(STEPS)

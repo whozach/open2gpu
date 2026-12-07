@@ -172,7 +172,7 @@ class TestEndToEnd(Base):
 
     def wait_frames(self, run_id, n=20, timeout=15):
         csv = Path(self.record(run_id)["frames_csv"])
-        self.assertTrue(self.pump_until(lambda: csv.exists() and csv.read_text().count("\n") > n, timeout),
+        self.assertTrue(self.pump_until(lambda: csv.exists() and csv.read_text(encoding="utf-8").count("\n") > n, timeout),
                         "the game wrote no frames")
 
     def files(self, run_id):
@@ -183,7 +183,7 @@ class TestEndToEnd(Base):
         r = self.b.exportReport(run_id)
         self.assertTrue(r["ok"], r)
         from o2gapp import paths
-        text = (paths.runs_dir() / run_id / "report.md").read_text()
+        text = (paths.runs_dir() / run_id / "report.md").read_text(encoding="utf-8")
         self.assertNotIn(str(self.root), text)            # no personal or temporary path in a shareable report
         self.assertNotIn(str(Path.home()), text)
         return text
@@ -195,12 +195,12 @@ class TestEndToEnd(Base):
         self.assertEqual((rec["state"], rec["exit_code"], rec["stopped_by_user"]), ("ended", 0, False), rec)
         self.assertEqual((rec["guard_pre_rc"], rec["guard_rc"]), (0, 0))
         d = Path(rec["dir"])
-        self.assertEqual((d / "guard.calls").read_text().split(), ["pre", "post"])
+        self.assertEqual((d / "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])
         want = {"run.sh", "game.sh", "env.txt", "argv.txt", "log.txt", "run.json", "guard.calls"}
         if frames:
             want.add("frames.csv")
         self.assertLessEqual(want, set(self.files(run_id)))
-        log = (d / "log.txt").read_text()
+        log = (d / "log.txt").read_text(encoding="utf-8")
         self.assertIn(f"{launcher.EXIT_TAG}0", log)
         self.assertIn(f"{launcher.GUARD_PRE_TAG}0", log)
         self.assertIn(f"{launcher.GUARD_TAG}0", log)
@@ -224,7 +224,7 @@ class TestEndToEnd(Base):
         return rec, d, rep
 
     def env_txt(self, d):
-        return dict(line.split("=", 1) for line in (d / "env.txt").read_text().splitlines() if "=" in line)
+        return dict(line.split("=", 1) for line in (d / "env.txt").read_text(encoding="utf-8").splitlines() if "=" in line)
 
     # ---------- every launch kind, start to end ----------
     def test_native(self):
@@ -234,7 +234,7 @@ class TestEndToEnd(Base):
         self.assertEqual((env["O2G_AFR"], env["O2G_SPLIT"]), ("afr", "2:3"))
         self.assertEqual(env["O2G_FRAMES_CSV"], str(d / "frames.csv"))
         self.assertNotIn("WINEPREFIX", env)
-        self.assertNotIn("gamescope", (d / "run.sh").read_text())
+        self.assertNotIn("gamescope", (d / "run.sh").read_text(encoding="utf-8"))
         self.assertIn(f"| {t_('rpt.kind')} | native |", rep)
 
     def test_wine(self):
@@ -247,11 +247,11 @@ class TestEndToEnd(Base):
         self.assertEqual(prefix.parent, paths.prefixes_dir())       # an app-made prefix, never Steam's
         self.assertEqual(env["WINEDLLOVERRIDES"].split(";")[0], "d3d11,dxgi=n")
         self.assertEqual(env["DXVK_LOG_PATH"], str(d))
-        wl = (prefix / "fakewine.log").read_text()
+        wl = (prefix / "fakewine.log").read_text(encoding="utf-8")
         self.assertIn(f"wineboot by {self.wine}", wl)
         self.assertIn(f"run by {self.wine}: {exe}", wl)
         self.assertTrue((prefix / "drive_c/windows/system32/d3d11.dll").is_file())   # the build's DLLs in the prefix
-        self.assertIn("-k", (prefix / "fakewineserver.log").read_text())   # wineserver ended after the game
+        self.assertIn("-k", (prefix / "fakewineserver.log").read_text(encoding="utf-8"))   # wineserver ended after the game
         self.assertIn(f"| {t_('rpt.kind')} | wine |", rep)
 
     def test_proton(self):
@@ -260,10 +260,10 @@ class TestEndToEnd(Base):
         self.profile(id="proton-game", name="Proton game", kind="wine", exe=str(exe), wine=str(self.proton))
         rec, d, rep = self.check_finished(self.launch("proton-game"), kind="wine")
         prefix = Path(self.env_txt(d)["WINEPREFIX"])
-        wl = (prefix / "fakewine.log").read_text()
+        wl = (prefix / "fakewine.log").read_text(encoding="utf-8")
         self.assertIn(f"run by {self.proton}: {exe}", wl)
         self.assertNotIn(str(self.wine), wl)                        # not the default Wine
-        self.assertIn(shlex.quote(str(self.proton)), (d / "game.sh").read_text())
+        self.assertIn(shlex.quote(str(self.proton)), (d / "game.sh").read_text(encoding="utf-8"))
         self.assertIn(str(self.proton.parent / "wineserver"), rec["wineserver"])
 
     def test_gamescope_hidden(self):
@@ -273,7 +273,7 @@ class TestEndToEnd(Base):
                      hidden_size="1280x720")
         rec, d, rep = self.check_finished(self.launch("hidden"))
         self.assertTrue(rec["hidden"])
-        gl = (d / "gamescope.log").read_text().splitlines()
+        gl = (d / "gamescope.log").read_text(encoding="utf-8").splitlines()
         self.assertEqual(gl[0], f"gamescope --backend headless -W 1280 -H 720 -- sh {d / 'game.sh'}")
         self.assertEqual(gl[1], "DISPLAY=unset WAYLAND_DISPLAY=unset")
         self.assertIn(t_("rpt.kind_hidden", kind="native"), rep)
@@ -284,9 +284,9 @@ class TestEndToEnd(Base):
         self.profile(id="smoke", name="Smoke", kind="test")
         rec, d, rep = self.check_finished(self.launch("smoke"), kind="test")
         self.assertTrue({"d3d11.dll", "dxgi.dll", "d3d11smoke.exe", "gamescope.log"} <= set(self.files(rec["id"])))
-        run_sh = (d / "run.sh").read_text()
+        run_sh = (d / "run.sh").read_text(encoding="utf-8")
         self.assertIn("timeout -k 5", run_sh)
-        self.assertIn("gamescope --backend headless", (d / "gamescope.log").read_text())
+        self.assertIn("gamescope --backend headless", (d / "gamescope.log").read_text(encoding="utf-8"))
         self.assertIn("dxvk.maxFrameRate", self.env_txt(d)["DXVK_CONFIG"])
 
     # ---------- stop, crash, hang ----------
@@ -300,8 +300,8 @@ class TestEndToEnd(Base):
         self.assertEqual((rec["state"], rec["stopped_by_user"]), ("stopped", True))
         self.assertEqual(launcher_group(pid), [])                  # the run's whole process group is gone
         d = Path(rec["dir"])
-        self.assertEqual((d / "guard.calls").read_text().split(), ["pre", "post"])   # post check after a stop
-        self.assertIn("open2gpu: stop requested", (d / "log.txt").read_text())
+        self.assertEqual((d / "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])   # post check after a stop
+        self.assertIn("open2gpu: stop requested", (d / "log.txt").read_text(encoding="utf-8"))
         self.assertGreater(rec["frame_summary"]["frames"], 20)
         self.assertIn(("info", t_("toast.stopped", name="Long game")), self.toasts)
         rep = self.report(run_id)
@@ -314,7 +314,7 @@ class TestEndToEnd(Base):
         run_id = self.launch("crash")
         rec = self.wait_end(run_id)
         self.assertEqual((rec["state"], rec["exit_code"], rec["stopped_by_user"]), ("ended", 128 + signal.SIGSEGV, False))
-        self.assertEqual(Path(rec["dir"], "guard.calls").read_text().split(), ["pre", "post"])
+        self.assertEqual(Path(rec["dir"], "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])
         self.assertGreater(rec["frame_summary"]["frames"], 10)     # the frames before the crash are kept
         self.assertIn(("error", t_("toast.ended_code", name="Crashing game", code=139)), self.toasts)
         rep = self.report(run_id)
@@ -333,12 +333,12 @@ class TestEndToEnd(Base):
         try:
             self.profile(id="hang", name="Hanging game", kind="native", command=self.native_cmd(1, "hang"))
             run_id = self.launch("hang")
-            self.assertTrue(self.pump_until(lambda: pids.exists() and pids.read_text().strip(), 20), "game never hung")
+            self.assertTrue(self.pump_until(lambda: pids.exists() and pids.read_text(encoding="utf-8").strip(), 20), "game never hung")
             self.assertTrue(self.pump_until(lambda: (self.root / "bystander.pids").exists(), 20))
             from o2gapp import launcher
-            game, child = (int(x) for x in pids.read_text().split())
+            game, child = (int(x) for x in pids.read_text(encoding="utf-8").split())
             procs = [(p, launcher._proc_start(p)) for p in (game, child)]
-            outside = [int(x) for x in (self.root / "bystander.pids").read_text().split()]
+            outside = [int(x) for x in (self.root / "bystander.pids").read_text(encoding="utf-8").split()]
             outside = [(p, launcher._proc_start(p)) for p in outside]
             self.assertTrue(all(running(p, s) for p, s in procs + outside))
             pid = self.record(run_id)["pid"]
@@ -354,14 +354,14 @@ class TestEndToEnd(Base):
             self.assertTrue(all(running(p, s) for p, s in outside))  # the same program outside the app: untouched
             self.assertIsNone(bystander.poll())
             # the post check ran after the game and its child were gone, not while they still held a GPU
-            self.assertEqual(Path(rec["dir"], "guard.calls").read_text().split("\n"), ["pre", "post", ""])
-            self.assertIn("open2gpu: stop requested", Path(rec["dir"], "log.txt").read_text())
+            self.assertEqual(Path(rec["dir"], "guard.calls").read_text(encoding="utf-8").split("\n"), ["pre", "post", ""])
+            self.assertIn("open2gpu: stop requested", Path(rec["dir"], "log.txt").read_text(encoding="utf-8"))
             self.report(run_id)
         finally:
             bp = self.root / "bystander.pids"
-            own = [int(p) for p in bp.read_text().split()] if bp.exists() else [bystander.pid]
+            own = [int(p) for p in bp.read_text(encoding="utf-8").split()] if bp.exists() else [bystander.pid]
             if pids.exists():                                 # the hung game, if a failed check left it
-                own += [int(p) for p in pids.read_text().split()]
+                own += [int(p) for p in pids.read_text(encoding="utf-8").split()]
             for p in own:                                     # this test's own processes, by pid
                 try:
                     os.kill(p, signal.SIGKILL)
@@ -397,7 +397,7 @@ class TestEndToEnd(Base):
         self.assertTrue(self.b.stopRun())
         rec = self.wait_end(run_id, 20)
         self.assertEqual((rec["state"], rec["stopped_by_user"]), ("stopped", True))
-        self.assertEqual(Path(rec["dir"], "guard.calls").read_text().split(), ["pre", "post"])
+        self.assertEqual(Path(rec["dir"], "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])
         self.assertEqual(calls(), before)
         rep = self.report(run_id)
         self.assertIn(t_("rpt.state_by_user", state="stopped"), rep)

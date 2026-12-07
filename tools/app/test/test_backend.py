@@ -5,6 +5,7 @@ Run from tools/app:  python3 -m unittest test.test_backend
 """
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -36,6 +37,10 @@ if not HAVE_QT and os.environ.get("O2G_REQUIRE_QT") == "1":
     raise ImportError(f"O2G_REQUIRE_QT=1 but PySide6 cannot load: {QT_ERROR}")
 
 needs_qt = unittest.skipUnless(HAVE_QT, f"PySide6 cannot load: {QT_ERROR}")
+
+
+# the rail's pages, in order (Main.qml pages)
+PAGE_KEYS = ("games", "live", "runs", "titles", "settings", "health", "guide")
 
 
 def qt_app():
@@ -350,10 +355,23 @@ class TestKeyboard(Base):
         FakeNvml.mode = "ok"
         s = self.fake_build()
         profiles.save_settings(s)
+        # a game next to anti-cheat (refused with the README's warning) and title profiles (one refused)
+        ac = self.root / "Shooter"
+        (ac / "EasyAntiCheat").mkdir(parents=True)
+        (ac / "bin").mkdir()
+        (ac / "bin/Shooter.exe").write_bytes(b"")
         for p in (profiles.Profile(name="Wine game", kind="wine", exe=str(self.root / "g.exe")),
                   profiles.Profile(name="Linux game", kind="native", command="true", enabled=False),
-                  profiles.Profile(name="Smoke", kind="test", hidden=True)):
+                  profiles.Profile(name="Smoke", kind="test", hidden=True),
+                  profiles.Profile(name="Shooter", kind="wine", exe=str(ac / "bin/Shooter.exe"), enabled=False)):
             self.assertEqual(profiles.save_profile(p), [])
+        from o2gapp import titles
+        from test_titles import doc, entry, refused
+        tf = self.root / "t.title-profiles.json"
+        tf.write_text(json.dumps(doc(entry(id="wine-game", name="Wine game", match={"exe": "g.exe"}),
+                                     refused(id="linux-game", name="Linux game", match={"exe": "true"}, api="vulkan",
+                                             reason="needs video decode on both GPUs"))))
+        self.assertEqual(titles.import_file(tf), (2, []))
         d = paths.runs_dir() / "20260101-000000-x"
         d.mkdir(parents=True)
         launcher.write_record({"id": d.name, "dir": str(d), "profile_name": "X", "kind": "native",
@@ -432,12 +450,12 @@ class TestKeyboard(Base):
         return ctrls, chain
 
     def test_every_page_every_control(self):
-        for i, name in enumerate(("games", "live", "runs", "settings", "health", "guide")):
+        for i, name in enumerate(PAGE_KEYS):
             ctrls, chain = self.check_page(i, name)
             rail = [c for c in ctrls if c.property("modelData") and "label" in (c.property("modelData") or {})]
-            self.assertEqual(len(rail), 6, name)
+            self.assertEqual(len(rail), len(PAGE_KEYS), name)
             # Tab order: the rail first, then the page
-            first = [c for c in chain if c in ctrls][:6]
+            first = [c for c in chain if c in ctrls][:len(PAGE_KEYS)]
             self.assertEqual(first, rail, name)
         self.assertEqual(self.warns, [])
 
@@ -611,7 +629,7 @@ class TestKeyboard(Base):
         out.parent.mkdir()
         got = self.b.exportProfile("wine-game", out.as_uri())
         self.assertTrue(got.endswith("wine-game.open2gpu.json"), got)
-        self.assertEqual(json.loads(Path(got).read_text())["profile"]["name"], "Wine game")
+        self.assertEqual(json.loads(Path(got).read_text(encoding="utf-8"))["profile"]["name"], "Wine game")
         self.assertEqual(self.b.exportProfile("nope", str(out)), "")
         self.assertTrue(self.b.exportSuggestion("wine-game").startswith("file:///"))
 
@@ -638,11 +656,239 @@ class TestKeyboard(Base):
         self.assertEqual(out, [], where)
         return len(self.controls())
 
+    # ---------- keyboard only ----------
+    def press(self, k, mod=None):
+        """One key, then just enough event processing for focus to move (reduced motion: nothing animates)."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        QTest.keyClick(self.win, k, mod if mod is not None else Qt.KeyboardModifier.NoModifier)
+        for _ in range(3):
+            self.qapp.processEvents()
+
+    # How the focused item shows focus: its own ring, or (a text field) the field's border.
+    SHOWS_FOCUS = """(function () {
+        if (this.o2gOwnFocusBorder === true) return "border";
+        for (let i = 0; i < children.length; i++) {
+            const c = children[i];
+            if (c.showRing !== undefined && c.target === this)
+                return c.showRing ? (c.visible ? "ring" : "") : "border";
+        }
+        return "";
+    }).call(this)"""
+
+    def tab_walk(self, back=False):
+        """Press Tab (Shift+Tab with back) until focus comes round to the first item again. Returns the items
+        that had focus, in order, and checks each one on the way: it shows focus, it is in the window (the page
+        scrolled to it), and a screen reader gets a name for it."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QAccessible
+        mod = Qt.KeyboardModifier.ShiftModifier if back else Qt.KeyboardModifier.NoModifier
+        seen, bad = [], []
+        for _ in range(400):
+            self.press(Qt.Key.Key_Tab, mod)
+            it = self.win.activeFocusItem()
+            if it is None or (seen and it == seen[0]):
+                break
+            seen.append(it)
+            what = f"{class_name(it)} {it.property('text') or ''}".strip()
+            if not self.js(it, self.SHOWS_FOCUS):
+                bad.append(f"{what}: no focus ring")
+            pos = it.mapToScene(it.boundingRect().center())
+            if not (0 <= pos.x() <= self.win.width() and 0 <= pos.y() <= self.win.height()):
+                bad.append(f"{what}: focused outside the window ({pos.x():.0f},{pos.y():.0f})")
+            name = self.accessible(it).text(QAccessible.Text.Name).strip()
+            if not name or name.endswith(":"):
+                bad.append(f"{what}: no accessible name")
+        self.assertEqual(bad, [])
+        return seen
+
+    def walk_view(self, where):
+        """Tab round the view that is shown, then Shift+Tab: every control on it is reached both ways."""
+        fwd = self.tab_walk()
+        ctrls = self.controls()
+        self.assertEqual([class_name(c) + " " + str(c.property("text") or "") for c in ctrls if c not in fwd], [],
+                         f"{where}: not reached with Tab")
+        self.assertEqual([class_name(c) for c in fwd if c not in ctrls], [], f"{where}: Tab stops on a non-control")
+        back = self.tab_walk(back=True)
+        self.assertEqual(back, list(reversed(fwd)), f"{where}: Shift+Tab is not Tab backwards")
+        return len(fwd)
+
+    def shown_texts(self, root, part):
+        """Texts under `root` that are visible and contain `part`."""
+        out = []
+
+        def walk(it):
+            for c in it.childItems():
+                if not c.isVisible():
+                    continue
+                t = c.property("text")
+                if isinstance(t, str) and part in t:
+                    out.append(t)
+                walk(c)
+        walk(root)
+        return out
+
+    def test_keyboard_only_walkthrough(self):
+        """The whole app with the keyboard only: each of the 7 rail pages opened with its Ctrl+number shortcut,
+        Tab round every control and back with Shift+Tab (each focused control shows focus, is scrolled into view
+        and has a name for screen readers), a page opened from the rail with Tab and Enter, and Help (F1), the 8th
+        view: Tab stays inside it and Escape closes it. The editor and the title import dialog keep Tab inside."""
+        from PySide6.QtCore import Qt
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        counts = {}
+        for i, name in enumerate(PAGE_KEYS):
+            self.press(Qt.Key(int(Qt.Key.Key_1) + i), ctrl)
+            self.pump(300)
+            self.assertEqual(self.js(self.win, "page"), i, name)
+            counts[name] = self.walk_view(name)
+        # the rail with Tab and Enter: from Games, Tab on to the Titles rail item
+        self.press(Qt.Key.Key_1, ctrl)
+        self.pump(300)
+        for _ in range(counts["games"]):
+            it = self.win.activeFocusItem()
+            if it is not None and (it.property("modelData") or {}).get("key") == "titles":
+                break
+            self.press(Qt.Key.Key_Tab)
+        self.assertEqual((self.win.activeFocusItem().property("modelData") or {}).get("key"), "titles")
+        self.press(Qt.Key.Key_Return)
+        self.pump(300)
+        self.assertEqual(self.js(self.win, "page"), PAGE_KEYS.index("titles"))
+        # Help: the 8th view
+        help_ = self.win.findChild(QObject_(), "help")
+        self.press(Qt.Key.Key_F1)
+        self.pump(300)
+        self.assertTrue(help_.property("open"))
+        counts["help"] = self.walk_view("help")
+        self.press(Qt.Key.Key_Escape)
+        self.pump(300)
+        self.assertFalse(help_.property("open"))
+        self.assertIsNotNone(self.win.activeFocusItem())             # focus is back on the page, not lost
+        # the title import dialog
+        good = self.root / "more.title-profiles.json"
+        good.write_text(json.dumps({"format": "open2gpu-title-profiles", "version": 1, "titles": []}))
+        dlg = self.win.findChild(QObject_(), "titlesImportDialog")
+        self.js(dlg, f"show({json.dumps(good.as_uri())})")
+        self.pump(300)
+        counts["titles import"] = self.walk_view("titles import")
+        self.assertEqual(counts["titles import"], 2)                 # Cancel and Replace; the page behind is out
+        self.press(Qt.Key.Key_Escape)
+        self.pump(300)
+        self.assertFalse(dlg.property("open"))
+        # the profile import dialog (a broken file: only Close) and the editor's dry run
+        self.press(Qt.Key.Key_1, ctrl)
+        self.pump(300)
+        broken = self.root / "broken.open2gpu.json"
+        broken.write_text("{")
+        imp = self.win.findChild(QObject_(), "importDialog")
+        self.js(imp, f"show({json.dumps(broken.as_uri())})")
+        self.pump(300)
+        self.assertEqual(self.walk_view("profile import"), 1)
+        self.press(Qt.Key.Key_Escape)
+        self.pump(300)
+        self.assertFalse(imp.property("open"))
+        ed = self.win.findChild(QObject_(), "editor")
+        self.js(ed, "dryOpen = true")
+        self.pump(300)
+        counts["dry run"] = self.walk_view("dry run")
+        rail = [c for c in self.controls() if (c.property("modelData") or {}).get("key") in PAGE_KEYS]
+        self.assertEqual(rail, [])                                    # the rail is out while it is open
+        self.press(Qt.Key.Key_Escape)
+        self.pump(300)
+        self.assertFalse(self.js(ed, "dryOpen"))
+        # every page has its rail (7) and something of its own, Live included
+        for name in PAGE_KEYS:
+            self.assertGreater(counts[name], len(PAGE_KEYS), name)
+        self.assertEqual(self.warns, [])
+
+    # ---------- title profiles and refusals in the window ----------
+    def test_titles_page_and_refusals(self):
+        from PySide6.QtGui import QAccessible
+        from test_titles import doc, untested
+        self.js(self.win, f"go({PAGE_KEYS.index('titles')})")
+        self.pump(400)
+        rows = [c for c in self.controls() if self.accessible(c).role() == QAccessible.Role.ListItem]
+        names = [self.accessible(r).text(QAccessible.Text.Name) for r in rows]
+        self.assertEqual(names, ["Wine game: Two GPUs allowed", "Linux game: Two GPUs refused"])
+        desc = self.accessible(rows[1]).text(QAccessible.Text.Description)
+        self.assertIn("needs video decode on both GPUs", desc)
+        self.assertNotIn("copy budget", desc)
+        allowed = self.accessible(rows[0]).text(QAccessible.Text.Description)
+        self.assertIn("copy budget 16 MiB per frame", allowed)
+        self.assertIn("rules: texture copy", allowed)
+        self.assertIn("checked over 1200 frames, 3.6875 MiB copied per frame", allowed)
+        self.assertEqual(len(self.shown_texts(self.win.contentItem(), "Starts on one GPU: needs video decode on both GPUs")), 1)
+        summary = self.win.findChild(QObject_(), "titlesSummary").property("text")
+        self.assertEqual(summary, "2 titles · 1 allowed · 1 refused · 0 untested")
+        # a bad file: the dialog lists why, and the list stays
+        bad = self.root / "bad.title-profiles.json"
+        bad.write_text('{"format": "open2gpu-title-profiles", "version": 1, "titles": [{"id": "X"}]}')
+        dlg = self.win.findChild(QObject_(), "titlesImportDialog")
+        self.js(dlg, f"show({json.dumps(bad.as_uri())})")
+        self.pump(300)
+        self.assertFalse(self.js(dlg, "pv.ok"))
+        self.assertEqual(self.js(dlg, "pv.errors"), ["$.titles[0].name: missing."])
+        self.assertFalse(self.win.findChild(QObject_(), "titlesImportOk").property("visible"))
+        self.js(dlg, "open = false")
+        # a good one replaces it only on Replace
+        good = self.root / "good.title-profiles.json"
+        good.write_text(json.dumps(doc(untested(id="x"))))
+        self.js(dlg, f"show({json.dumps(good.as_uri())})")
+        self.pump(300)
+        self.assertEqual(self.js(dlg, "pv.current"), 2)
+        self.assertEqual(self.win.findChild(QObject_(), "titlesImportOk").property("text"), "Replace")
+        self.assertEqual(len(self.b.titles["titles"]), 2)            # nothing changed before Replace
+        self.js(dlg, "finish()")
+        self.pump(300)
+        self.assertFalse(dlg.property("open"))
+        self.assertEqual([e["id"] for e in self.b.titles["titles"]], ["x"])
+        self.assertEqual(self.win.findChild(QObject_(), "titlesSummary").property("text"),
+                         "1 title · 0 allowed · 0 refused · 1 untested")
+        out = self.b.exportTitles((self.root / "out").as_uri())
+        self.assertTrue(out.endswith("out.title-profiles.json"))
+
+    def test_games_show_why_a_game_is_refused(self):
+        from PySide6.QtGui import QAccessible
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        rows = {self.accessible(c).text(QAccessible.Text.Name): self.accessible(c).text(QAccessible.Text.Description)
+                for c in self.controls() if self.accessible(c).role() == QAccessible.Role.ListItem}
+        self.assertIn("Refused: anti-cheat", rows["Shooter"])
+        self.assertIn("One GPU only: needs video decode on both GPUs", rows["Linux game"])
+        self.assertNotIn("Refused", rows["Linux game"])                 # a title decision, not a launch refusal
+        self.assertNotIn("Refused", rows["Wine game"])
+        self.assertNotIn("One GPU only", rows["Wine game"])
+        ed = self.win.findChild(QObject_(), "editor")
+        card = self.win.findChild(QObject_(), "refusalCard")
+        sh = next(p for p in self.b.profiles if p["name"] == "Shooter")
+        self.js(ed, f"loadId({json.dumps(sh['id'])})")
+        self.pump(300)
+        self.assertTrue(card.property("visible"))
+        warn = self.shown_texts(card, "your account may be banned")
+        self.assertEqual(len(warn), 1)
+        self.assertIn("does not hide from, spoof or bypass anti-cheat", warn[0])
+        self.assertEqual(len(self.shown_texts(card, "Anti-cheat found next to the game (easyanticheat)")), 1)
+        r = self.js(ed, "app.launch(d.id)")                          # refused: nothing starts
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("Anti-cheat found" in e for e in r["errors"]))
+        wg = next(p for p in self.b.profiles if p["name"] == "Wine game")
+        self.js(ed, f"loadId({json.dumps(wg['id'])})")
+        self.pump(300)
+        self.assertFalse(card.property("visible"))
+        self.assertEqual(self.shown_texts(ed, "Title profile "), ["Title profile Wine game: Two GPUs allowed"])
+        lg = next(p for p in self.b.profiles if p["name"] == "Linux game")
+        self.js(ed, f"loadId({json.dumps(lg['id'])})")
+        self.pump(300)
+        self.assertFalse(card.property("visible"))                    # still starts: no refusal card
+        self.assertEqual(self.shown_texts(ed, "Title profile "),
+                         ["Title profile Linux game: Two GPUs refused. needs video decode on both GPUs"])
+        self.assertEqual(len(self.shown_texts(ed, "It starts on one GPU, even with Open2GPU on. There is no override.")), 1)
+        self.assertEqual(self.warns, [])
+
     def test_every_control_has_a_screen_reader_name_and_role(self):
         from PySide6.QtGui import QAccessible
         R = QAccessible.Role
         n = 0
-        for i, name in enumerate(("games", "live", "runs", "settings", "health", "guide")):
+        for i, name in enumerate(PAGE_KEYS):
             self.js(self.win, f"go({i})")
             self.pump(400)
             n += self.check_names(name)
@@ -656,7 +902,7 @@ class TestKeyboard(Base):
             self.assertIn(r, roles, r)
         tabs = roles[R.PageTab]
         self.assertEqual([t.text(QAccessible.Text.Name) for t in tabs],
-                         ["Games", "Live", "Runs", "Settings", "Health check", "Setup guide"])
+                         ["Games", "Live", "Runs", "Titles", "Settings", "Health check", "Setup guide"])
         self.assertTrue(tabs[0].state().selected)
         self.assertFalse(tabs[1].state().selected)
         seg = next(a for a in roles[R.ComboBox] if a.text(QAccessible.Text.Name).startswith("Launch kind: "))
@@ -1085,7 +1331,7 @@ class TestContrast(unittest.TestCase):
     @staticmethod
     def colours(path):
         import re
-        return dict(re.findall(r'property color (\w+): "(#[0-9a-fA-F]{6})"', path.read_text()))
+        return dict(re.findall(r'property color (\w+): "(#[0-9a-fA-F]{6})"', path.read_text(encoding="utf-8")))
 
     @staticmethod
     def ratio(a, b):
@@ -1119,7 +1365,7 @@ class TestContrast(unittest.TestCase):
         from o2gapp import paths
         c = self.colours(paths.app_root() / "qml" / "ErrorWindow.qml")
         bg = "#0f1012"
-        self.assertIn('color: "#0f1012"', (paths.app_root() / "qml" / "ErrorWindow.qml").read_text())
+        self.assertIn('color: "#0f1012"', (paths.app_root() / "qml" / "ErrorWindow.qml").read_text(encoding="utf-8"))
         for fg in ("fg", "sub", "red", "accent"):
             for surf in (bg, c["box"]):
                 self.assertGreaterEqual(self.ratio(c[fg], surf), 4.5, f"{fg} on {surf}")
@@ -1208,7 +1454,7 @@ class TestBrandAndPackaging(unittest.TestCase):
 
     def test_ids_match_desktop_entry(self):
         from o2gapp import brand
-        desk = (self.pk / "open2gpu.desktop.in").read_text()
+        desk = (self.pk / "open2gpu.desktop.in").read_text(encoding="utf-8")
         self.assertIn(f"Icon={brand.APP_ID}\n", desk)
         self.assertIn(f"StartupWMClass={brand.APP_ID}\n", desk)
         self.assertIn(f"Name={brand.NAME}\n", desk)
@@ -1216,7 +1462,7 @@ class TestBrandAndPackaging(unittest.TestCase):
 
     def test_pkgbuild_version_and_syntax(self):
         from o2gapp import brand
-        text = (self.pk / "PKGBUILD").read_text()
+        text = (self.pk / "PKGBUILD").read_text(encoding="utf-8")
         self.assertIn(f"\npkgver={brand.VERSION} ", text)
         self.assertEqual(subprocess.run(["bash", "-n", str(self.pk / "PKGBUILD")]).returncode, 0)
         self.assertNotIn("source=(http", text)                 # draft builds from the checkout only
@@ -1227,7 +1473,7 @@ class TestBrandAndPackaging(unittest.TestCase):
         rows = {k for _, k, _ in shortcuts.SHORTCUTS}
         found = set()
         for f in (HERE.parent / "qml").glob("*.qml"):
-            t = f.read_text()
+            t = f.read_text(encoding="utf-8")
             found |= set(re.findall(r'\bsequence:\s*"([^"]+)"', t))
             for seqs in re.findall(r'\bsequences:\s*\[([^\]]*)\]', t):
                 found |= set(re.findall(r'"([^"]+)"', seqs))
@@ -1235,7 +1481,7 @@ class TestBrandAndPackaging(unittest.TestCase):
         self.assertEqual(sorted(found - set(shortcuts.SEQUENCES)), [], "QML shortcut missing from shortcuts.py")
         self.assertEqual(sorted(set(shortcuts.SEQUENCES) - found), [], "shortcuts.py lists a sequence no QML uses")
         self.assertTrue(set(shortcuts.SEQUENCES.values()) <= rows)
-        doc = (HERE.parent.parent.parent / "docs" / "app-design.md").read_text()
+        doc = (HERE.parent.parent.parent / "docs" / "app-design.md").read_text(encoding="utf-8")
         self.assertIn(shortcuts.markdown(), doc)
         self.assertTrue(all("|" not in k + w for _, k, w in shortcuts.SHORTCUTS))
 
@@ -1245,7 +1491,7 @@ class TestBrandAndPackaging(unittest.TestCase):
             self.skipTest("desktop-file-validate not installed")
         with tempfile.TemporaryDirectory() as t:
             f = Path(t) / "open2gpu.desktop"
-            f.write_text((self.pk / "open2gpu.desktop.in").read_text().replace("@EXEC@", "open2gpu"))
+            f.write_text((self.pk / "open2gpu.desktop.in").read_text(encoding="utf-8").replace("@EXEC@", "open2gpu"))
             r = subprocess.run([v, str(f)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -1348,7 +1594,7 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(self.files_in_home(), [".local/bin/open2gpu",
                                                 ".local/share/applications/open2gpu.desktop",
                                                 ".local/share/icons/hicolor/scalable/apps/open2gpu.svg"])
-        text = desk.read_text()
+        text = desk.read_text(encoding="utf-8")
         self.assertIn(f"\nName={brand.NAME}\n", text)
         self.assertIn(f"\nIcon={brand.APP_ID}\n", text)
         self.assertIn(f'\nExec="{self.app}/open2gpu"\n', text)
@@ -1387,14 +1633,14 @@ class TestInstall(unittest.TestCase):
         r = self.install()
         self.ran(r, 1)
         self.assertIn("not a link", r.stderr)
-        self.assertEqual((b / "open2gpu").read_text(), "#!/bin/sh\necho mine\n")
+        self.assertEqual((b / "open2gpu").read_text(encoding="utf-8"), "#!/bin/sh\necho mine\n")
         self.assertFalse(self.paths()[0].exists())
 
     def test_folder_with_spaces_and_symbols(self):
         app = self.copy_app(self.t / "My Games & 100% tools" / "app")
         r = self.install(app)
         self.ran(r)
-        text = self.paths()[0].read_text()
+        text = self.paths()[0].read_text(encoding="utf-8")
         self.assertIn(f'\nExec="{self.t}/My Games & 100%% tools/app/open2gpu"\n', text)
         v = shutil.which("desktop-file-validate")
         if v:
@@ -1425,7 +1671,7 @@ class TestInstall(unittest.TestCase):
         r = self.install(None, O2G_GPU_STOP_FILE=str(stop))
         self.ran(r)
         self.assertTrue(stop.exists())
-        self.assertNotIn("nvidia", (self.app / "install.sh").read_text().lower())
+        self.assertNotIn("nvidia", (self.app / "install.sh").read_text(encoding="utf-8").lower())
 
     def test_package_layout(self):
         """PKGBUILD's prepare() and package() into a temp pkgdir (no makepkg, nothing installed)."""
@@ -1451,7 +1697,7 @@ class TestInstall(unittest.TestCase):
             self.assertIn(want, got)
         self.assertFalse([g for g in got if "__pycache__" in g])
         self.assertEqual(os.readlink(pk / "usr/bin/open2gpu"), "/usr/lib/open2gpu/app/open2gpu")
-        self.assertIn("\nExec=open2gpu\n", (pk / "usr/share/applications/open2gpu.desktop").read_text())
+        self.assertIn("\nExec=open2gpu\n", (pk / "usr/share/applications/open2gpu.desktop").read_text(encoding="utf-8"))
         # the packaged copy runs from its own folder
         c = subprocess.run([str(pk / "usr/lib/open2gpu/app/open2gpu"), "list"], env=self.env(),
                            capture_output=True, text=True, timeout=60)
@@ -1508,7 +1754,7 @@ class TestAppImage(unittest.TestCase):
         self.assertEqual(top, [".DirIcon", "AppRun", "open2gpu.desktop", "open2gpu.svg", "usr"])
         self.assertTrue(os.access(d / "AppRun", os.X_OK))
         self.assertEqual(os.readlink(d / ".DirIcon"), "open2gpu.svg")
-        desk = (d / "open2gpu.desktop").read_text()
+        desk = (d / "open2gpu.desktop").read_text(encoding="utf-8")
         for line in (f"Name={brand.NAME}", f"Icon={brand.APP_ID}", "Exec=open2gpu", "Categories=Game;",
                      "Type=Application"):
             self.assertIn(f"\n{line}\n", desk)
@@ -1531,7 +1777,7 @@ class TestAppImage(unittest.TestCase):
         self.assertEqual([g for g in got if not g.startswith(allowed)], [])
         self.assertFalse([g for g in got if "__pycache__" in g or g.endswith(".pyc") or "/test" in g])
         self.assertEqual(os.readlink(d / "usr/bin/open2gpu"), "../lib/open2gpu/app/open2gpu")
-        info = dict(line.split("=", 1) for line in (d / lib / "build-info").read_text().splitlines())
+        info = dict(line.split("=", 1) for line in (d / lib / "build-info").read_text(encoding="utf-8").splitlines())
         self.assertEqual((info["name"], info["version"], info["python"]), (brand.NAME, brand.VERSION, "host"))
         self.assertRegex(info["commit"], r"^([0-9a-f]{12}(\+changes)?|unknown)$")
         # an AppDir is never written over
@@ -1620,7 +1866,7 @@ class TestAppImage(unittest.TestCase):
         r, d = self.build(out=out, APPIMAGETOOL=str(tool), APPIMAGE_RUNTIME=str(rt))
         self.ok(r)
         img = out / f"{brand.NAME}-{brand.VERSION}-x86_64.AppImage"
-        self.assertEqual(log.read_text().strip(),
+        self.assertEqual(log.read_text(encoding="utf-8").strip(),
                          f"ARCH=x86_64 VERSION={brand.VERSION} --no-appstream --runtime-file {rt} {d} {img}")
         self.assertTrue(img.exists())
 

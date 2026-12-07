@@ -94,8 +94,9 @@ def _short(s, n=40):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
-def read_file(path):
-    """Bytes of a profile file: a regular file of at most MAX_BYTES (no device, pipe or folder)."""
+def read_file(path, limit=MAX_BYTES, too_large="import.too_large_n"):
+    """Bytes of a profile file: a regular file of at most `limit` bytes (no device, pipe or folder).
+    titles.py reads title profile files through here too, with its own limit and message."""
     p = Path(path).expanduser()
     try:
         st = os.stat(p)
@@ -103,11 +104,11 @@ def read_file(path):
         raise ImportError_([t("import.cannot_read", reason=e.strerror or e)])
     if not stat.S_ISREG(st.st_mode):
         raise ImportError_([t("import.not_file")])
-    if st.st_size > MAX_BYTES:
-        raise ImportError_([t("import.too_large_n", size=st.st_size, kib=MAX_BYTES // 1024)])
+    if st.st_size > limit:
+        raise ImportError_([t(too_large, size=st.st_size, kib=limit // 1024)])
     with open(p, "rb") as f:
-        data = f.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
+        data = f.read(limit + 1)
+    if len(data) > limit:
         raise ImportError_([t("import.too_large")])
     return data
 

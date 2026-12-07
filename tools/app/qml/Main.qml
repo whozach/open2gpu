@@ -16,6 +16,7 @@ Window {
         { key: "games", label: qsTr("Games") },
         { key: "live", label: qsTr("Live") },
         { key: "runs", label: qsTr("Runs") },
+        { key: "titles", label: qsTr("Titles") },
         { key: "settings", label: qsTr("Settings") },
         { key: "health", label: qsTr("Health check") },
         { key: "guide", label: qsTr("Setup guide") }
@@ -33,13 +34,14 @@ Window {
     }
     function goKey(k) { const i = pages.findIndex(p => p.key === k); if (i >= 0) go(i) }
 
-    // Ctrl+1 … Ctrl+6: pages, in rail order
+    // Ctrl+1 … Ctrl+7: pages, in rail order
     Shortcut { sequence: "Ctrl+1"; onActivated: win.go(0) }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.go(1) }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.go(2) }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.go(3) }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.go(4) }
     Shortcut { sequence: "Ctrl+6"; onActivated: win.go(5) }
+    Shortcut { sequence: "Ctrl+7"; onActivated: win.go(6) }
     // F1 or Ctrl+/: keyboard shortcuts (HelpDialog.qml; the list is o2gapp/shortcuts.py)
     Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: if (!errorPanel.open) help.open = !help.open }
 
@@ -60,7 +62,7 @@ Window {
     // ---------- rail ----------
     Rectangle {
         id: rail
-        enabled: !help.open && !errorPanel.open
+        enabled: !help.open && !errorPanel.open && !games.modal && !titlesPage.modal     // Tab stays inside an open dialog
         width: 200
         height: parent.height
         color: Theme.rail
@@ -226,9 +228,10 @@ Window {
         GamesPage { id: games; anchors.fill: parent; visible: stage.shown === 0; replay: win.replay; active: stage.shown === 0; onLaunched: win.goKey("live") }
         LivePage { anchors.fill: parent; visible: stage.shown === 1; replay: win.replay; onStopRequested: app.stopRun() }
         RunsPage { anchors.fill: parent; visible: stage.shown === 2; replay: win.replay; onOpenLive: win.goKey("live") }
-        SettingsPage { anchors.fill: parent; visible: stage.shown === 3; replay: win.replay }
-        HealthPage { anchors.fill: parent; visible: stage.shown === 4; replay: win.replay; active: stage.shown === 4 }
-        GuidePage { anchors.fill: parent; visible: stage.shown === 5; replay: win.replay; active: stage.shown === 5 }
+        TitlesPage { id: titlesPage; anchors.fill: parent; visible: stage.shown === 3; replay: win.replay }
+        SettingsPage { anchors.fill: parent; visible: stage.shown === 4; replay: win.replay }
+        HealthPage { anchors.fill: parent; visible: stage.shown === 5; replay: win.replay; active: stage.shown === 5 }
+        GuidePage { anchors.fill: parent; visible: stage.shown === 6; replay: win.replay; active: stage.shown === 6 }
     }
 
     HelpDialog { id: help; anchors.fill: parent; enabled: !errorPanel.open }

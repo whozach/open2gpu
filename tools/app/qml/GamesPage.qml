@@ -10,6 +10,7 @@ Item {
     property string selected: ""
     property var draftNew: null          // an unsaved new profile
     readonly property bool dirty: editor.dirty || editor.isNew
+    readonly property bool modal: importDlg.open || editor.modal     // a dialog is open: the rail leaves the Tab order
     property alias addMenuOpen: addMenu.open
     signal launched()
 
@@ -92,7 +93,8 @@ Item {
                         activeFocusOnTab: true
                         Accessible.role: Accessible.ListItem
                         Accessible.name: modelData.name
-                        Accessible.description: rowSub.text
+                        Accessible.description: rowSub.text + (rowRefused.visible ? ". " + rowRefused.text : "")
+                                                + (rowOneGpu.visible ? ". " + rowOneGpu.text : "")
                         Accessible.selected: row.sel
                         Accessible.focusable: true
                         Accessible.onPressAction: page.select(row.modelData.id)
@@ -127,6 +129,23 @@ Item {
                                 text: Theme.kindLabel(row.modelData.kind)
                                       + (row.modelData.enabled ? qsTr(" · split %1").arg(row.modelData.split) : qsTr(" · off"))
                                       + (row.modelData.last_run ? " · " + row.modelData.last_run : "")
+                            }
+                            Txt {                       // why it never starts: anti-cheat, Steam
+                                id: rowRefused
+                                objectName: "rowRefused"
+                                visible: (row.modelData.refusals || []).length > 0
+                                width: parent.width; wrapMode: Text.Wrap
+                                font.pixelSize: Theme.fs12; color: Theme.red
+                                text: visible ? qsTr("Refused: %1").arg(row.modelData.refusals.map(r => r.short).filter((v, i, a) => a.indexOf(v) === i).join(", ")) : ""
+                            }
+                            Txt {                       // its title profile refuses two GPUs: it starts on one, no override
+                                id: rowOneGpu
+                                objectName: "rowOneGpu"
+                                readonly property var refused: (row.modelData.title_entries || []).filter(e => e.afr === "refused")
+                                visible: refused.length > 0
+                                width: parent.width; wrapMode: Text.Wrap
+                                font.pixelSize: Theme.fs12; color: Theme.amber
+                                text: visible ? qsTr("One GPU only: %1").arg(refused.map(e => e.reason).filter((v, i, a) => a.indexOf(v) === i).join("; ")) : ""
                             }
                         }
                         Toggle {
