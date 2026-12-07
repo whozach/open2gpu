@@ -54,16 +54,16 @@ QtObject {
     readonly property int slow: reduced ? 0 : 240
 
     function kindLabel(k) {
-        return k === "wine" ? "Windows · Wine" : (k === "native" ? "Linux" : "Smoke test")
+        return k === "wine" ? qsTr("Windows · Wine") : (k === "native" ? qsTr("Linux") : qsTr("Smoke test"))
     }
     function fmtMib(m) {
         if (m === undefined || m < 0) return "—"
-        return m >= 1024 ? (m / 1024).toFixed(1) + " GB" : Math.round(m) + " MB"
+        return m >= 1024 ? qsTr("%1 GB").arg((m / 1024).toFixed(1)) : qsTr("%1 MB").arg(Math.round(m))
     }
     function fmtRate(kbs) {
         if (kbs === undefined || kbs < 0) return "—"
-        if (kbs >= 1048576) return (kbs / 1048576).toFixed(1) + " GB/s"
-        if (kbs >= 1024) return (kbs / 1024).toFixed(0) + " MB/s"
-        return Math.round(kbs) + " KB/s"
+        if (kbs >= 1048576) return qsTr("%1 GB/s").arg((kbs / 1048576).toFixed(1))
+        if (kbs >= 1024) return qsTr("%1 MB/s").arg((kbs / 1024).toFixed(0))
+        return qsTr("%1 KB/s").arg(Math.round(kbs))
     }
 }

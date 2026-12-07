@@ -13,7 +13,7 @@ Item {
         return st === "ok" ? Theme.green : st === "error" ? Theme.red : st === "warn" || st === "paused" ? Theme.amber : Theme.muted
     }
     function word(st) {
-        return st === "ok" ? "Done" : st === "error" ? "To fix" : st === "warn" ? "To check" : st === "paused" ? "Paused" : "Info"
+        return st === "ok" ? qsTr("Done") : st === "error" ? qsTr("To fix") : st === "warn" ? qsTr("To check") : st === "paused" ? qsTr("Paused") : qsTr("Info")
     }
     onActiveChanged: if (active) refresh()
     Connections { target: app; function onSettingsChanged() { gp.refresh() } function onProfilesChanged() { gp.refresh() } }
@@ -39,10 +39,10 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - btns.width - Theme.s16
                         spacing: Theme.s4
-                        Txt { text: "Setup guide"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
+                        Txt { text: qsTr("Setup guide"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap
-                            text: "What Open2GPU needs, step by step. Read-only: files and sysfs, no GPU call."
+                            text: qsTr("What Open2GPU needs, step by step. Read-only: files and sysfs, no GPU call.")
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
                     }
@@ -50,8 +50,8 @@ Item {
                         id: btns
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.s8
-                        Btn { text: "Health check"; kind: "quiet"; onClicked: app.showPage("health") }
-                        Btn { objectName: "guideRefresh"; text: "Check again"; onClicked: gp.refresh() }
+                        Btn { text: qsTr("Health check"); kind: "quiet"; onClicked: app.showPage("health") }
+                        Btn { objectName: "guideRefresh"; text: qsTr("Check again"); onClicked: gp.refresh() }
                     }
                 }
             }
@@ -71,11 +71,11 @@ Item {
                         x: Theme.s16; y: Theme.s12
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s12
-                        Chip { text: "GPU work paused"; tint: Theme.amber; anchors.verticalCenter: parent.verticalCenter }
+                        Chip { text: qsTr("GPU work paused"); tint: Theme.amber; anchors.verticalCenter: parent.verticalCenter }
                         Txt {
                             width: parent.width - 150 - Theme.s12; wrapMode: Text.Wrap
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "GPU_STOP is set: no run starts and this page does not read the GPU links. The other steps still show."
+                            text: qsTr("GPU_STOP is set: no run starts and this page does not read the GPU links. The other steps still show.")
                             color: Theme.sub; font.pixelSize: Theme.fs12
                         }
                     }
@@ -119,7 +119,7 @@ Item {
                             Txt {
                                 visible: step.modelData.fix !== ""
                                 width: parent.width; wrapMode: Text.Wrap
-                                text: "What to do: " + step.modelData.fix
+                                text: qsTr("What to do: %1").arg(step.modelData.fix)
                                 color: step.modelData.state === "error" ? Theme.red : Theme.amber; font.pixelSize: Theme.fs12
                             }
                         }
@@ -128,7 +128,7 @@ Item {
                             visible: step.modelData.action !== "" && (step.modelData.state !== "ok" || step.modelData.action === "games")
                             anchors.right: parent.right; anchors.rightMargin: Theme.s16; y: Theme.s12
                             kind: "quiet"
-                            text: step.modelData.action === "games" ? "Go to Games" : "Open Settings"
+                            text: step.modelData.action === "games" ? qsTr("Go to Games") : qsTr("Open Settings")
                             onClicked: app.showPage(step.modelData.action)
                         }
                     }

@@ -37,7 +37,7 @@ Rectangle {
     Keys.onShortcutOverride: e => { e.accepted = ep.open && e.key === Qt.Key_Escape }
     Keys.onEscapePressed: ep.close()
     Accessible.role: Accessible.AlertMessage
-    Accessible.name: "Error: " + title
+    Accessible.name: qsTr("Error: %1").arg(title)
     color: "#b3000000"
     opacity: open ? 1 : 0
     visible: opacity > 0
@@ -65,14 +65,12 @@ Rectangle {
                 Row {
                     spacing: Theme.s8
                     Rectangle { width: 8; height: 8; radius: 4; color: Theme.red; anchors.verticalCenter: parent.verticalCenter }
-                    Txt { text: "Something went wrong"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold }
+                    Txt { text: qsTr("Something went wrong"); font.pixelSize: Theme.fs15; font.weight: Font.DemiBold }
                 }
                 Txt {
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.sub; font.pixelSize: Theme.fs12
-                    text: "Open2GPU hit an error it did not expect. Your saved profiles and settings are not affected: "
-                          + "they are written whole or not at all. You can keep using the app, or save diagnostics "
-                          + "and attach the zip to an issue."
+                    text: qsTr("Open2GPU hit an error it did not expect. Your saved profiles and settings are not affected: they are written whole or not at all. You can keep using the app, or save diagnostics and attach the zip to an issue.")
                 }
                 Rectangle {
                     width: parent.width; height: sumTxt.height + 2 * Theme.s8
@@ -82,15 +80,15 @@ Rectangle {
                         objectName: "errorTitle"
                         x: Theme.s12; y: Theme.s8; width: parent.width - 2 * Theme.s12
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                        text: ep.title + (ep.count > 1 ? "   (+" + (ep.count - 1) + " more)" : "")
+                        text: ep.title + (ep.count > 1 ? qsTr("   (+%1 more)").arg(ep.count - 1) : "")
                         font.family: Theme.mono; font.pixelSize: Theme.fs12
                     }
                 }
                 Btn {
                     objectName: "errorDetailsToggle"
                     kind: "quiet"
-                    text: ep.showDetails ? "Hide details" : "Show details"
-                    Accessible.description: "The full error text, as it is in the error log"
+                    text: ep.showDetails ? qsTr("Hide details") : qsTr("Show details")
+                    Accessible.description: qsTr("The full error text, as it is in the error log")
                     onClicked: ep.showDetails = !ep.showDetails
                 }
                 Rectangle {
@@ -115,23 +113,28 @@ Rectangle {
                     visible: ep.diag.ok === true || !!ep.diag.error
                     width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     color: ep.diag.error ? Theme.red : Theme.sub; font.pixelSize: Theme.fs12
-                    text: ep.diag.ok ? "Saved. Attach the zip to an issue: " + ep.diag.name
-                                     : "Not saved: " + (ep.diag.error || "")
+                    text: ep.diag.ok ? qsTr("Saved. Attach the zip to an issue: %1").arg(ep.diag.name)
+                                     : qsTr("Not saved: %1").arg(ep.diag.error || "")
                 }
                 Item {
-                    width: parent.width; height: Theme.control
+                    id: epButtons
+                    // Quit and Keep using go under the others when one row would run them into each other
+                    readonly property bool stacked: epLeft.width + epRight.width + Theme.s16 > width
+                    width: parent.width; height: stacked ? 2 * Theme.control + Theme.s8 : Theme.control
                     Row {
+                        id: epLeft
                         spacing: Theme.s8
-                        Btn { id: saveBtn; objectName: "errorSaveDiag"; text: "Save diagnostics"; kind: "primary"; onClicked: ep.diag = app.saveDiagnostics() }
-                        Btn { visible: ep.diag.ok === true; text: "Open folder"; kind: "quiet"; onClicked: app.openFolder(ep.diag.folder) }
-                        Btn { text: "Copy details"; onClicked: app.copyText(ep.title + "\n\n" + ep.details) }
+                        Btn { id: saveBtn; objectName: "errorSaveDiag"; text: qsTr("Save diagnostics"); kind: "primary"; onClicked: ep.diag = app.saveDiagnostics() }
+                        Btn { visible: ep.diag.ok === true; text: qsTr("Open folder"); kind: "quiet"; onClicked: app.openFolder(ep.diag.folder) }
+                        Btn { text: qsTr("Copy details"); onClicked: app.copyText(ep.title + "\n\n" + ep.details) }
                     }
                     Row {
-                        anchors.right: parent.right
+                        id: epRight
+                        anchors.right: parent.right; anchors.bottom: parent.bottom
                         spacing: Theme.s8
-                        Btn { objectName: "errorQuit"; text: "Quit"; kind: "quiet"; onClicked: Qt.quit() }
+                        Btn { objectName: "errorQuit"; text: qsTr("Quit"); kind: "quiet"; onClicked: Qt.quit() }
                         Btn {
-                            objectName: "errorKeep"; text: "Keep using"
+                            objectName: "errorKeep"; text: qsTr("Keep using")
                             onClicked: ep.close()
                         }
                     }

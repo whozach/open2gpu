@@ -57,7 +57,7 @@ def link_of(sys_pci, addr):
 
 def _fmt(gen, width):
     if gen is None and width is None:
-        return NOT_MEASURED
+        return t("common.not_measured")
     return f"Gen{gen if gen is not None else '?'} x{width if width is not None else '?'}"
 
 

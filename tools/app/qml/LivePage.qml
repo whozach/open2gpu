@@ -33,16 +33,19 @@ Item {
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.s4
-                    Txt { text: lp.hasRun ? lp.rn.name : "Live"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
+                    Txt { text: lp.hasRun ? lp.rn.name : qsTr("Live"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
                     Txt {
                         color: Theme.muted; font.pixelSize: Theme.fs12
-                        text: !lp.hasRun ? "No game has run yet. GPU data below is live."
-                              : (lp.running ? "Running " + lp.rn.elapsed : "Last run · " + lp.rn.elapsed + (lp.rn.state === "stopped" ? " · stopped" : " · exit " + lp.rn.exit_code))
-                                + (lp.hasRun ? (lp.rn.enabled ? " · Open2GPU on, split " + lp.rn.split : " · Open2GPU off") + (lp.rn.hidden ? " · hidden" : "") : "")
+                        text: !lp.hasRun ? qsTr("No game has run yet. GPU data below is live.")
+                              : (lp.running ? qsTr("Running %1").arg(lp.rn.elapsed)
+                                 : lp.rn.state === "stopped" ? qsTr("Last run · %1 · stopped").arg(lp.rn.elapsed)
+                                 : qsTr("Last run · %1 · exit %2").arg(lp.rn.elapsed).arg(lp.rn.exit_code))
+                                + (lp.rn.enabled ? qsTr(" · Open2GPU on, split %1").arg(lp.rn.split) : qsTr(" · Open2GPU off"))
+                                + (lp.rn.hidden ? qsTr(" · hidden") : "")
                     }
                     Txt {
                         visible: lp.hasRun && !!lp.rn.pacer
-                        text: lp.hasRun && lp.rn.pacer ? "Render build: " + lp.rn.pacer : ""
+                        text: lp.hasRun && lp.rn.pacer ? qsTr("Render build: %1").arg(lp.rn.pacer) : ""
                         color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono
                     }
                 }
@@ -52,10 +55,10 @@ Item {
                     Chip {
                         visible: lp.hasRun
                         anchors.verticalCenter: parent.verticalCenter
-                        text: lp.running ? "Running" : (lp.rn.state === "stopped" ? "Stopped" : (lp.rn.exit_code === 0 ? "Finished" : "Failed"))
+                        text: lp.running ? qsTr("Running") : (lp.rn.state === "stopped" ? qsTr("Stopped") : (lp.rn.exit_code === 0 ? qsTr("Finished") : qsTr("Failed")))
                         tint: lp.running ? Theme.green : (lp.rn.exit_code === 0 || lp.rn.state === "stopped" ? Theme.muted : Theme.red)
                     }
-                    Btn { visible: lp.running; text: "Stop"; kind: "danger"; onClicked: lp.stopRequested() }
+                    Btn { visible: lp.running; text: qsTr("Stop"); kind: "danger"; onClicked: lp.stopRequested() }
                 }
             }
 
@@ -83,7 +86,7 @@ Item {
                     Chip {
                         id: bannerChip
                         anchors.verticalCenter: parent.verticalCenter
-                        text: gpuBanner.st === "down" ? "GPU down" : "GPU work stopped"
+                        text: gpuBanner.st === "down" ? qsTr("GPU down") : qsTr("GPU work stopped")
                         tint: gpuBanner.st === "down" ? Theme.red : Theme.amber
                     }
                     Txt {
@@ -138,10 +141,10 @@ Item {
                         spacing: Theme.s16
                         Item {
                             width: parent.width; height: 20
-                            SectionTitle { text: "Frames"; anchors.verticalCenter: parent.verticalCenter }
+                            SectionTitle { text: qsTr("Frames"); anchors.verticalCenter: parent.verticalCenter }
                             Txt {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                text: lp.lv.has_frames ? lp.lv.frames + " frames logged" : ""
+                                text: lp.lv.has_frames ? qsTr("%1 frames logged").arg(lp.lv.frames) : ""
                                 color: Theme.muted; font.pixelSize: Theme.fs12
                             }
                         }
@@ -149,18 +152,18 @@ Item {
                             visible: !lp.lv.has_frames
                             width: parent.width; wrapMode: Text.Wrap
                             color: Theme.muted
-                            text: !lp.hasRun ? "FPS and frame times appear here while a game runs with Open2GPU on."
-                                  : (lp.rn.has_csv ? "Waiting for the first frames…" : "This run had Open2GPU off, so it logged no frames. GPU data above is still live.")
+                            text: !lp.hasRun ? qsTr("FPS and frame times appear here while a game runs with Open2GPU on.")
+                                  : (lp.rn.has_csv ? qsTr("Waiting for the first frames…") : qsTr("This run had Open2GPU off, so it logged no frames. GPU data above is still live."))
                         }
                         Row {
                             visible: lp.lv.has_frames
                             spacing: Theme.s32
                             Repeater {
                                 model: [
-                                    { k: "FPS", v: (lp.lv.fps || 0).toFixed(0), big: true },
-                                    { k: "Frame time", v: (lp.lv.avg_ms || 0).toFixed(2) + " ms" },
-                                    { k: "1 % low", v: (lp.lv.low1_fps || 0).toFixed(0) + " fps" },
-                                    { k: "Worst", v: (lp.lv.max_ms || 0).toFixed(1) + " ms" }
+                                    { k: qsTr("FPS"), v: (lp.lv.fps || 0).toFixed(0), big: true },
+                                    { k: qsTr("Frame time"), v: qsTr("%1 ms").arg((lp.lv.avg_ms || 0).toFixed(2)) },
+                                    { k: qsTr("1 % low"), v: qsTr("%1 fps").arg((lp.lv.low1_fps || 0).toFixed(0)) },
+                                    { k: qsTr("Worst"), v: qsTr("%1 ms").arg((lp.lv.max_ms || 0).toFixed(1)) }
                                 ]
                                 delegate: Column {
                                     required property var modelData
@@ -195,7 +198,7 @@ Item {
                                         required property int modelData
                                         spacing: Theme.s8
                                         Rectangle { width: 8; height: 8; radius: 4; color: Theme.gpuColor(modelData); anchors.verticalCenter: parent.verticalCenter }
-                                        Txt { text: "GPU" + modelData + " rendered " + lp.shareOf(modelData).toFixed(0) + " % of the last 5 s"; color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                        Txt { text: qsTr("GPU%1 rendered %2 % of the last 5 s").arg(modelData).arg(lp.shareOf(modelData).toFixed(0)); color: Theme.sub; font.pixelSize: Theme.fs12 }
                                     }
                                 }
                             }
@@ -222,11 +225,11 @@ Item {
                     Column {
                         width: parent.width - ovPanel.width - Theme.s24
                         spacing: Theme.s8
-                        SectionTitle { text: "Overlay view" }
+                        SectionTitle { text: qsTr("Overlay view") }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap
                             color: Theme.sub; font.pixelSize: Theme.fs12
-                            text: "The compact panel a second screen would show during a game: frame times coloured by the GPU that rendered each frame, the split, and each GPU's load. It reads the run's frame log; nothing is drawn inside the game."
+                            text: qsTr("The compact panel a second screen would show during a game: frame times coloured by the GPU that rendered each frame, the split, and each GPU's load. It reads the run's frame log; nothing is drawn inside the game.")
                         }
                     }
                 }
@@ -239,7 +242,7 @@ Item {
                     id: note
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: "GPU data: GPU0 from NVML, every 0.5 s during a run. GPU1: only its PCIe link, from sysfs; by default the app makes no NVML call to it (docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
+                    text: qsTr("GPU data: GPU0 from NVML, every 0.5 s during a run. GPU1: only its PCIe link, from sysfs; by default the app makes no NVML call to it (docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md.")
                 }
             }
         }

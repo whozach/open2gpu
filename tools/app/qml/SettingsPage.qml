@@ -17,9 +17,9 @@ Item {
     function localPath(u) { return decodeURIComponent(u.toString().replace(/^file:\/\//, "")) }
     Connections { target: app; function onSettingsChanged() { sp.s = Object.assign({}, app.settings) } }
 
-    FolderDialog { id: dllDialog; title: "Folder with d3d11.dll and dxgi.dll"; onAccepted: sp.set("dxvk_dlls", sp.localPath(selectedFolder)) }
-    FileDialog { id: wineDialog; title: "Wine binary"; onAccepted: sp.set("wine", sp.localPath(selectedFile)) }
-    FileDialog { id: smokeDialog; title: "d3d11smoke.exe"; nameFilters: ["d3d11smoke.exe (*.exe)"]; onAccepted: sp.set("smoke_exe", sp.localPath(selectedFile)) }
+    FolderDialog { id: dllDialog; title: qsTr("Folder with d3d11.dll and dxgi.dll"); onAccepted: sp.set("dxvk_dlls", sp.localPath(selectedFolder)) }
+    FileDialog { id: wineDialog; title: qsTr("Wine binary"); onAccepted: sp.set("wine", sp.localPath(selectedFile)) }
+    FileDialog { id: smokeDialog; title: qsTr("d3d11smoke.exe"); nameFilters: [qsTr("d3d11smoke.exe (*.exe)")]; onAccepted: sp.set("smoke_exe", sp.localPath(selectedFile)) }
 
     Flickable {
         anchors.fill: parent
@@ -38,8 +38,8 @@ Item {
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.s4
-                    Txt { text: "Settings"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
-                    Txt { text: "Used by every profile unless the profile sets its own."; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                    Txt { text: qsTr("Settings"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
+                    Txt { text: qsTr("Used by every profile unless the profile sets its own."); color: Theme.muted; font.pixelSize: Theme.fs12 }
                 }
             }
 
@@ -57,12 +57,12 @@ Item {
                         spacing: Theme.s16
                         Repeater {
                             model: [
-                                { k: "dxvk_dlls", label: "DXVK build", hint: "The folder with our d3d11.dll and dxgi.dll (the fork's out/win64/bin).", ph: "/path/to/dxvk/out/win64/bin", dlg: dllDialog },
-                                { k: "wine", label: "Wine binary", hint: "Wine or Proton's Wine, e.g. <Proton>/files/bin/wine. Used read-only.", ph: "/path/to/wine", dlg: wineDialog },
-                                { k: "smoke_exe", label: "Smoke test program", hint: "d3d11smoke.exe, built with tools/d3d11smoke/build.sh win64.", ph: "/path/to/d3d11smoke.exe", dlg: smokeDialog },
-                                { k: "gamescope", label: "gamescope", hint: "Used for hidden runs (headless back end).", ph: "gamescope", dlg: null },
-                                { k: "gpu1_pci", label: "Second GPU (optional)", hint: "PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card.", ph: "auto", dlg: null },
-                                { k: "gpu_guard", label: "GPU guard (optional)", hint: "A health check run before and after every launch (guard pre|post <run folder>). Refusal stops the launch; exit 3 or more means stop all GPU work. Empty: $O2G_GPU_GUARD.", ph: "none", dlg: null }
+                                { k: "dxvk_dlls", label: qsTr("DXVK build"), hint: qsTr("The folder with our d3d11.dll and dxgi.dll (the fork's out/win64/bin)."), ph: qsTr("/path/to/dxvk/out/win64/bin"), dlg: dllDialog },
+                                { k: "wine", label: qsTr("Wine binary"), hint: qsTr("Wine or Proton's Wine, e.g. <Proton>/files/bin/wine. Used read-only."), ph: qsTr("/path/to/wine"), dlg: wineDialog },
+                                { k: "smoke_exe", label: qsTr("Smoke test program"), hint: qsTr("d3d11smoke.exe, built with tools/d3d11smoke/build.sh win64."), ph: qsTr("/path/to/d3d11smoke.exe"), dlg: smokeDialog },
+                                { k: "gamescope", label: qsTr("gamescope"), hint: qsTr("Used for hidden runs (headless back end)."), ph: qsTr("gamescope"), dlg: null },
+                                { k: "gpu1_pci", label: qsTr("Second GPU (optional)"), hint: qsTr("PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card."), ph: qsTr("auto"), dlg: null },
+                                { k: "gpu_guard", label: qsTr("GPU guard (optional)"), hint: qsTr("A health check run before and after every launch (guard pre|post <run folder>). Refusal stops the launch; exit 3 or more means stop all GPU work. Empty: $O2G_GPU_GUARD."), ph: qsTr("none"), dlg: null }
                             ]
                             delegate: Column {
                                 required property var modelData
@@ -78,7 +78,7 @@ Item {
                                         text: sp.s[modelData.k] || ""
                                         onEdited: sp.set(modelData.k, text)
                                     }
-                                    Btn { id: bb; visible: modelData.dlg !== null; text: "Browse"; y: 20; onClicked: modelData.dlg.open() }
+                                    Btn { id: bb; visible: modelData.dlg !== null; text: qsTr("Browse"); y: 20; onClicked: modelData.dlg.open() }
                                 }
                                 Row {
                                     visible: parent.chk.text !== ""
@@ -104,9 +104,9 @@ Item {
                         width: parent.width - saveBtn.width - Theme.s16
                         wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
                         color: sp.errs.length ? Theme.amber : Theme.green
-                        text: sp.errs.length ? "Saved, but: " + sp.errs.join(" ") : (sp.savedOnce ? "Saved." : "")
+                        text: sp.errs.length ? qsTr("Saved, but: %1").arg(sp.errs.join(" ")) : (sp.savedOnce ? qsTr("Saved.") : "")
                     }
-                    Btn { id: saveBtn; anchors.right: parent.right; kind: "primary"; text: "Save"; enabled: sp.dirty; onClicked: { sp.errs = app.saveSettings(sp.s); sp.savedOnce = true } }
+                    Btn { id: saveBtn; anchors.right: parent.right; kind: "primary"; text: qsTr("Save"); enabled: sp.dirty; onClicked: { sp.errs = app.saveSettings(sp.s); sp.savedOnce = true } }
                 }
             }
 
@@ -122,15 +122,15 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s8
-                        SectionTitle { text: "GPU safety" }
+                        SectionTitle { text: qsTr("GPU safety") }
                         Repeater {
                             model: [
-                                { k: "GPU guard", st: (sp.checks.gpu_guard || {}).state, v: (sp.checks.gpu_guard || {}).text },
-                                { k: "Stop file", st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
+                                { k: qsTr("GPU guard"), st: (sp.checks.gpu_guard || {}).state, v: (sp.checks.gpu_guard || {}).text },
+                                { k: qsTr("Stop file"), st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
                                   v: sp.stopState.text + (sp.stopState.path ? "  " + sp.stopState.path : "") },
-                                { k: "GPUs now", st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" ? "warn" : "error"),
-                                  v: app.gpuState.state === "ok" ? "Both GPUs answer." : (app.gpuState.text || app.gpuError) },
-                                { k: "Sampling", st: sp.sampling.state, v: sp.sampling.text }
+                                { k: qsTr("GPUs now"), st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" ? "warn" : "error"),
+                                  v: app.gpuState.state === "ok" ? qsTr("Both GPUs answer.") : (app.gpuState.text || app.gpuError) },
+                                { k: qsTr("Sampling"), st: sp.sampling.state, v: sp.sampling.text }
                             ]
                             delegate: Row {
                                 required property var modelData
@@ -160,9 +160,9 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s8
-                        SectionTitle { text: "Where files live" }
+                        SectionTitle { text: qsTr("Where files live") }
                         Repeater {
-                            model: [{ k: "Profiles", v: app.folders.profiles }, { k: "Settings", v: app.folders.settings }, { k: "Runs", v: app.folders.runs }, { k: "Wine prefixes", v: app.folders.prefixes }]
+                            model: [{ k: qsTr("Profiles"), v: app.folders.profiles }, { k: qsTr("Settings"), v: app.folders.settings }, { k: qsTr("Runs"), v: app.folders.runs }, { k: qsTr("Wine prefixes"), v: app.folders.prefixes }]
                             delegate: Row {
                                 required property var modelData
                                 spacing: Theme.s12
@@ -186,12 +186,12 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s8
-                        SectionTitle { text: "What the app never does" }
+                        SectionTitle { text: qsTr("What the app never does") }
                         Repeater {
-                            model: ["Change Steam's files or launch games from a Steam library.",
-                                    "Launch games with anti-cheat (checked next to the game before every launch).",
-                                    "Touch processes it did not start, or kill anything by name.",
-                                    "Need root, or send data anywhere."]
+                            model: [qsTr("Change Steam's files or launch games from a Steam library."),
+                                    qsTr("Launch games with anti-cheat (checked next to the game before every launch)."),
+                                    qsTr("Touch processes it did not start, or kill anything by name."),
+                                    qsTr("Need root, or send data anywhere.")]
                             delegate: Txt { required property string modelData; text: "·  " + modelData; color: Theme.sub; font.pixelSize: Theme.fs12; width: rc.width; wrapMode: Text.Wrap }
                         }
                     }

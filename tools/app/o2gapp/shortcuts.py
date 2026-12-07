@@ -30,11 +30,12 @@ SEQUENCES = {
 
 def groups():
     """[{title, rows: [{keys, what}]}] in list order, for the Help dialog."""
+    from .strings import text
     out = []
     for g, keys, what in SHORTCUTS:
-        if not out or out[-1]["title"] != g:
-            out.append({"title": g, "rows": []})
-        out[-1]["rows"].append({"keys": keys, "what": what})
+        if not out or out[-1]["title"] != text(g):
+            out.append({"title": text(g), "rows": []})
+        out[-1]["rows"].append({"keys": keys, "what": text(what)})
     return out
 
 

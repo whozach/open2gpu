@@ -16,7 +16,7 @@ Rectangle {
     Accessible.focusable: true
     Accessible.onIncreaseAction: step(1)
     Accessible.onDecreaseAction: step(-1)
-    activeFocusOnTab: visible && enabled
+    activeFocusOnTab: true          // Tab skips hidden and disabled items by itself; a binding here warns when focus is on it
     function step(d) {
         const i = Math.max(0, Math.min(options.length - 1, (idx < 0 ? 0 : idx + d)))
         if (options.length && options[i].value !== value) { value = options[i].value; picked(value) }

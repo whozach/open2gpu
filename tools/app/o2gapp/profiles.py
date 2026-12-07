@@ -12,8 +12,11 @@ from .strings import t
 KINDS = ("wine", "native", "test")
 CROSS = ("link", "staging")
 PACERS = ("tick", "ema", "off")     # tick = default; ema = opt-in, chosen explicitly; off = no pacing
-PACER_LABELS = {"tick": t("pacer.label_tick"), "ema": t("pacer.label_ema"), "off": t("pacer.label_off")}
-PACER_NOTES = {"ema": t("pacer.note_ema")}
+# message keys, read with t() where they are shown (the language can change after import: o2gapp/i18n.py)
+PACER_LABEL_KEYS = {"tick": "pacer.label_tick", "ema": "pacer.label_ema", "off": "pacer.label_off"}
+PACER_NOTE_KEYS = {"ema": "pacer.note_ema"}
+PACER_LABELS = {k: t(v) for k, v in PACER_LABEL_KEYS.items()}
+PACER_NOTES = {k: t(v) for k, v in PACER_NOTE_KEYS.items()}
 SPLIT_RX = re.compile(r"^([1-9][0-9]?):([1-9][0-9]?)$")
 # Variables the current render build does not read yet (shown as such in the editor).
 RESERVED = ("O2G_PACING", "O2G_SPLIT_AUTO", "O2G_FRAMES_IN_FLIGHT")
@@ -202,7 +205,7 @@ def _migrate(raw):
 
 def pacer_note(pacer):
     """The note shown next to a pacer choice ('' for none)."""
-    return PACER_NOTES.get(pacer, "")
+    return t(PACER_NOTE_KEYS[pacer]) if pacer in PACER_NOTE_KEYS else ""
 
 
 def get_profile(pid):
@@ -325,7 +328,7 @@ def pacer_status(p, display_hz=0):
         key = "pacer.grid_set" if p.pacer_hz else ("pacer.grid_test" if p.kind == "test" else "pacer.grid_display")
         return t(key, hz=hz)
     if p.pacer == "ema":
-        return PACER_BUILD["ema"]
+        return t("pacer.ema_build")
     return t("pacer.none")
 
 

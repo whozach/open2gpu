@@ -12,7 +12,7 @@ from . import homeguard
 
 
 def main(argv=None):
-    names = (argv if argv else ["test.test_app", "test.test_backend"])
+    names = (argv if argv else ["test.test_app", "test.test_backend", "test.test_i18n"])
     before = homeguard.snapshot()
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=1).run(suite)

@@ -10,12 +10,12 @@ Rectangle {
     readonly property bool o2gControl: true
     property string label: ""                      // what it counts, for screen readers
     Accessible.role: Accessible.SpinBox
-    Accessible.name: label + ": " + value
-    Accessible.description: from + " to " + to
+    Accessible.name: qsTr("%1: %2").arg(label).arg(value)
+    Accessible.description: qsTr("%1 to %2").arg(from).arg(to)
     Accessible.focusable: true
     Accessible.onIncreaseAction: bump(1)
     Accessible.onDecreaseAction: bump(-1)
-    activeFocusOnTab: visible && enabled
+    activeFocusOnTab: true          // Tab skips hidden and disabled items by itself; a binding here warns when focus is on it
     function bump(d) {
         const v = Math.max(from, Math.min(to, value + d))
         if (v !== value) { value = v; moved(v) }

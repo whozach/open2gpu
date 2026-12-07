@@ -15,7 +15,7 @@ Item {
     Accessible.onToggleAction: if (enabled) flip()
     Accessible.onPressAction: if (enabled) flip()
     property real radius: height / 2               // for the focus ring
-    activeFocusOnTab: visible && enabled
+    activeFocusOnTab: true          // Tab skips hidden and disabled items by itself; a binding here warns when focus is on it
     function flip() { checked = !checked; toggled(checked) }
     Keys.onPressed: e => {
         if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { flip(); e.accepted = true }

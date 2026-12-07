@@ -7,7 +7,7 @@ import QtQuick.Window
 Window {
     id: w
     objectName: "errorWindow"
-    title: "Open2GPU: could not start"
+    title: qsTr("Open2GPU: could not start")
     width: 680; height: 480
     minimumWidth: 480; minimumHeight: 360
     visible: true
@@ -47,12 +47,11 @@ Window {
         Row {
             spacing: 8
             Rectangle { width: 8; height: 8; radius: 4; color: w.red; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: "Open2GPU could not start"; color: w.fg; font.pixelSize: 15; font.weight: Font.DemiBold }
+            Text { text: qsTr("Open2GPU could not start"); color: w.fg; font.pixelSize: 15; font.weight: Font.DemiBold }
         }
         Text {
             width: parent.width; wrapMode: Text.Wrap; color: w.sub; font.pixelSize: 12
-            text: "The main window could not be built. Your saved profiles and settings are not affected. "
-                  + "Save diagnostics and attach the zip to an issue; the details below are in it too."
+            text: qsTr("The main window could not be built. Your saved profiles and settings are not affected. Save diagnostics and attach the zip to an issue; the details below are in it too.")
         }
         Text {
             objectName: "errorWindowTitle"
@@ -84,17 +83,17 @@ Window {
         x: 24; y: detBox.y + detBox.height + 8
         width: w.width - 48; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         color: w.diag.error ? w.red : w.sub; font.pixelSize: 12
-        text: w.diag.ok ? "Saved. Attach the zip to an issue: " + w.diag.name : "Not saved: " + (w.diag.error || "")
+        text: w.diag.ok ? qsTr("Saved. Attach the zip to an issue: %1").arg(w.diag.name) : qsTr("Not saved: %1").arg(w.diag.error || "")
     }
     Flow {                                     // wraps to two lines in a narrow window
         id: btns
         x: 24; y: w.height - height - 24
         width: w.width - 48
         spacing: 8
-        Button { id: save; objectName: "errorWindowSave"; text: "Save diagnostics"; primary: true; onClicked: w.diag = helper.saveDiagnostics() }
-        Button { visible: w.diag.ok === true; text: "Open folder"; onClicked: helper.openFolder(w.diag.folder) }
-        Button { text: "Copy details"; onClicked: helper.copyText(failure.title + "\n\n" + failure.details) }
-        Button { text: "Quit"; onClicked: Qt.quit() }
+        Button { id: save; objectName: "errorWindowSave"; text: qsTr("Save diagnostics"); primary: true; onClicked: w.diag = helper.saveDiagnostics() }
+        Button { visible: w.diag.ok === true; text: qsTr("Open folder"); onClicked: helper.openFolder(w.diag.folder) }
+        Button { text: qsTr("Copy details"); onClicked: helper.copyText(failure.title + "\n\n" + failure.details) }
+        Button { text: qsTr("Quit"); onClicked: Qt.quit() }
     }
     Component.onCompleted: save.forceActiveFocus()
 }

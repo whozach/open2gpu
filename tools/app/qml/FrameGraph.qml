@@ -5,7 +5,7 @@ import QtQuick
 Item {
     id: g
     property var values: []
-    TextMetrics { id: gm; text: "1000 ms"; font.pixelSize: Theme.fs12; font.family: Theme.mono }
+    TextMetrics { id: gm; text: qsTr("%1 ms").arg(1000); font.pixelSize: Theme.fs12; font.family: Theme.mono }
     readonly property real gutter: Math.ceil(gm.width) + Theme.s8
     property real ceiling: {
         let m = 0
@@ -25,11 +25,11 @@ Item {
             width: g.width; height: 1
             y: g.height - modelData / g.ceiling * g.height
             Rectangle { width: parent.width - g.gutter; height: 1; color: Theme.line }
-            Txt { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: modelData + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
+            Txt { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: qsTr("%1 ms").arg(modelData); font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
         }
     }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width - g.gutter; height: 1; color: Theme.lineStrong }
-    Txt { anchors.right: parent.right; y: 0; text: g.ceiling + " ms"; font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
+    Txt { anchors.right: parent.right; y: 0; text: qsTr("%1 ms").arg(g.ceiling); font.pixelSize: Theme.fs12; color: Theme.muted; font.family: Theme.mono }
 
     Canvas {
         id: canvas

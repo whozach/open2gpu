@@ -25,8 +25,8 @@ Item {
 
     FileDialog {
         id: importFile
-        title: "Import a profile"
-        nameFilters: ["Open2GPU profiles (*.json)", "All files (*)"]
+        title: qsTr("Import a profile")
+        nameFilters: [qsTr("Open2GPU profiles (*.json)"), qsTr("All files (*)")]
         onAccepted: importDlg.show(selectedFile.toString())
     }
 
@@ -53,10 +53,10 @@ Item {
             x: Theme.s24; y: Theme.s24
             width: listPane.width - 2 * Theme.s24
             height: Theme.control
-            Txt { text: "Games"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            Txt { text: qsTr("Games"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
             Btn {
                 id: addBtn
-                text: "Add"
+                text: qsTr("Add")
                 anchors.right: parent.right
                 onClicked: {
                     addMenu.open = !addMenu.open
@@ -119,10 +119,10 @@ Item {
                             }
                             Txt {
                                 id: rowSub
-                                width: parent.width; elide: Text.ElideRight
+                                width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
                                 font.pixelSize: Theme.fs12; color: Theme.muted
                                 text: Theme.kindLabel(row.modelData.kind)
-                                      + (row.modelData.enabled ? " · split " + row.modelData.split : " · off")
+                                      + (row.modelData.enabled ? qsTr(" · split %1").arg(row.modelData.split) : qsTr(" · off"))
                                       + (row.modelData.last_run ? " · " + row.modelData.last_run : "")
                             }
                         }
@@ -130,7 +130,7 @@ Item {
                             anchors.right: parent.right; anchors.rightMargin: Theme.s24
                             anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             checked: row.modelData.enabled
-                            label: "Open2GPU for " + row.modelData.name
+                            label: qsTr("Open2GPU for %1").arg(row.modelData.name)
                             onToggled: on => { app.setEnabled(row.modelData.id, on); if (page.selected === row.modelData.id) editor.setEnabledFromList(on) }
                         }
                     }
@@ -149,11 +149,11 @@ Item {
                 id: emptyCol
                 width: parent.width
                 spacing: Theme.s8
-                Txt { text: "No games yet"; font.weight: Font.Medium }
+                Txt { text: qsTr("No games yet"); font.weight: Font.Medium }
                 Txt {
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: "Add a Windows game that runs through Wine or Proton, a Linux command, or the built-in smoke test, which runs hidden."
+                    text: qsTr("Add a Windows game that runs through Wine or Proton, a Linux command, or the built-in smoke test, which runs hidden.")
                 }
             }
         }
@@ -179,7 +179,7 @@ Item {
                 y: Theme.s4; width: parent.width
                 Repeater {
                     id: menuRep
-                    model: [{ k: "wine", t: "Windows game", d: "Wine or Proton" }, { k: "native", t: "Linux command", d: "DXVK-native app" }, { k: "test", t: "Smoke test", d: "d3d11smoke, hidden" }, { k: "file", t: "From a file…", d: "a profile someone exported" }]
+                    model: [{ k: "wine", t: qsTr("Windows game"), d: qsTr("Wine or Proton") }, { k: "native", t: qsTr("Linux command"), d: qsTr("DXVK-native app") }, { k: "test", t: qsTr("Smoke test"), d: qsTr("d3d11smoke, hidden") }, { k: "file", t: qsTr("From a file…"), d: qsTr("a profile someone exported") }]
                     delegate: Rectangle {
                         id: mi
                         required property var modelData

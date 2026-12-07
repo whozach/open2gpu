@@ -100,6 +100,7 @@ cd tools/app
 python3 -m test.run                          # everything below, with the home guard (exit 1 on any change)
 python3 -m unittest test.test_app            # profiles, env mapping, safety rules, runner, dry run, frame stats
 python3 -m unittest test.test_backend        # backend slots, QML load, CLI, paths, packaging (offscreen Qt, fake GPU)
+python3 -m unittest test.test_i18n           # every QML string in qsTr(); every page in the pseudo-locale at 1x and 2x
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=/tmp/x/c XDG_STATE_HOME=/tmp/x/s XDG_DATA_HOME=/tmp/x/d \
   python3 test/snap.py /tmp/shots           # offscreen screenshots of every page (fake GPU data)
 test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private headless compositor
@@ -125,6 +126,14 @@ through the single-instance hand-over and saves screenshots. `APP_SEED=<dir>` co
 `O2G_GPU_GUARD=<guard>` (or `none` on purpose), copies the run's log and `guard.*` files to the output
 folder, and exits 3 if the guard said stop.
 The smoke test renders on both GPUs (lightly, 60 fps); on a shared machine, book GPU time first.
+
+Translations: every user-visible QML string goes through `qsTr()`, and the Python messages are in
+`o2gapp/strings.py`. No translation ships yet. `OPEN2GPU_PSEUDO_LOCALE=1` starts the app in a pseudo-locale
+(`o2gapp/i18n.py`): every string in `[[ ]]`, 30 % longer, with accented vowels. Untranslatable or cut text then
+shows. `test/test_i18n.py` finds QML strings outside `qsTr()`. It also runs `test/pseudoshot.py`, which shows
+every page and the Help, error and dry-run panels at 1040x620, at scale 1 and 2, scrolled from top to bottom. It
+fails on any text that is cut, elided (except paths), running out of its box or into another text, or left
+untranslated, and on any QML warning. `PSEUDO_SNAP_OUT=<dir>` keeps its screenshots.
 
 Reduced motion: `OPEN2GPU_REDUCED_MOTION=1`, or the desktop's "animations off" setting.
 

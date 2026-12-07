@@ -12,7 +12,7 @@ In this file: launch refusals, editor field problems, Settings checks, the Healt
 guide, GPU states, toasts, profile import errors, unreadable-file reasons, the pacer lines, the dry run,
 the command line's output and --help, the run report (report.md) and the diagnostics bundle.
 Not in this file (yet):
-  - the static labels in the QML files (buttons, headings): to be wrapped in qsTr() later;
+  - the static labels in the QML files (buttons, headings): they go through qsTr() (o2gapp/i18n.py);
   - the keyboard shortcut list (already one list, shortcuts.py);
   - fixed tokens that tools read: status marks such as [ok  ]/[FAIL], file and variable names, the
     redaction marks <user>, <host>, <e-mail>, <removed>, and the lines run.sh writes into log.txt;
@@ -454,6 +454,23 @@ Files:
 }
 
 
+_pseudo = None
+
+
+def set_pseudo(fn):
+    """i18n.install sets this for the pseudo-locale (OPEN2GPU_PSEUDO_LOCALE=1): fn(template) -> template.
+    None turns it off."""
+    global _pseudo
+    _pseudo = fn
+
+
+def text(s):
+    """A fixed text that is not (yet) a MESSAGES key, such as the shortcut list (shortcuts.py), in the current
+    language: today only the pseudo-locale changes it."""
+    return _pseudo(s) if _pseudo else s
+
+
 def t(key, /, **fields):
     """The message `key` with its fields filled in. KeyError for an unknown key or a missing field."""
-    return MESSAGES[key].format(**fields)
+    m = MESSAGES[key]
+    return (_pseudo(m) if _pseudo else m).format(**fields)

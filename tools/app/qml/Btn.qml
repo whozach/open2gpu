@@ -14,7 +14,7 @@ Rectangle {
     Accessible.description: hint
     Accessible.focusable: true
     Accessible.onPressAction: if (enabled && !busy) clicked()
-    activeFocusOnTab: visible && enabled
+    activeFocusOnTab: true          // Tab skips hidden and disabled items by itself; a binding here warns when focus is on it
     Keys.onPressed: e => {
         if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) && b.enabled && !b.busy) {
             b.clicked(); e.accepted = true

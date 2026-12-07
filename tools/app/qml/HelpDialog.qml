@@ -19,7 +19,7 @@ Rectangle {
         }
     }
     Accessible.role: Accessible.Dialog
-    Accessible.name: "Help"
+    Accessible.name: qsTr("Help")
     color: "#99000000"
     opacity: open ? 1 : 0
     visible: opacity > 0
@@ -46,11 +46,11 @@ Rectangle {
                 spacing: Theme.s16
                 Item {
                     width: parent.width; height: Theme.control
-                    Txt { text: "Help"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Txt { text: qsTr("Help"); font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     Btn {
                         id: helpClose
                         anchors.right: parent.right
-                        text: "Close"; kind: "primary"
+                        text: qsTr("Close"); kind: "primary"
                         onClicked: help.open = false
                         // Escape closes Help even when a dialog behind it also listens for Escape
                         Keys.onShortcutOverride: e => { e.accepted = help.open && e.key === Qt.Key_Escape }
@@ -64,26 +64,26 @@ Rectangle {
                         id: diagCol
                         width: parent.width - diagBtns.width - Theme.s16
                         spacing: 2
-                        Txt { text: "Reporting a problem?"; font.weight: Font.Medium }
+                        Txt { text: qsTr("Reporting a problem?"); font.weight: Font.Medium }
                         Txt {
                             objectName: "diagText"
                             width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             color: help.diag.error ? Theme.red : Theme.sub; font.pixelSize: Theme.fs12
-                            text: help.diag.ok ? "Saved. Attach the zip to an issue:\n" + help.diag.name
-                                  : help.diag.error ? "Not saved: " + help.diag.error
-                                  : "One zip to attach to an issue: versions, settings, health check, the last run's report. Paths, user and host names are removed."
+                            text: help.diag.ok ? qsTr("Saved. Attach the zip to an issue:\n%1").arg(help.diag.name)
+                                  : help.diag.error ? qsTr("Not saved: %1").arg(help.diag.error)
+                                  : qsTr("One zip to attach to an issue: versions, settings, health check, the last run's report. Paths, user and host names are removed.")
                         }
                     }
                     Row {
                         id: diagBtns
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.s8
-                        Btn { visible: help.diag.ok === true; text: "Open folder"; kind: "quiet"; onClicked: app.openFolder(help.diag.folder) }
-                        Btn { objectName: "saveDiag"; text: "Save diagnostics"; onClicked: help.diag = app.saveDiagnostics() }
+                        Btn { visible: help.diag.ok === true; text: qsTr("Open folder"); kind: "quiet"; onClicked: app.openFolder(help.diag.folder) }
+                        Btn { objectName: "saveDiag"; text: qsTr("Save diagnostics"); onClicked: help.diag = app.saveDiagnostics() }
                     }
                 }
                 Rectangle { width: parent.width; height: 1; color: Theme.line }
-                Txt { text: "Keyboard shortcuts"; font.weight: Font.Medium }
+                Txt { text: qsTr("Keyboard shortcuts"); font.weight: Font.Medium }
                 Repeater {
                     model: help.groups
                     delegate: Column {
@@ -112,7 +112,7 @@ Rectangle {
                 }
                 Txt {
                     width: parent.width; wrapMode: Text.Wrap
-                    text: "Mouse clicks do not move keyboard focus. The same list is in docs/app-design.md."
+                    text: qsTr("Mouse clicks do not move keyboard focus. The same list is in docs/app-design.md.")
                     color: Theme.muted; font.pixelSize: Theme.fs12
                 }
             }

@@ -13,12 +13,12 @@ Window {
     visibility: windowState.maximized ? Window.Maximized : Window.Windowed
 
     readonly property var pages: [
-        { key: "games", label: "Games" },
-        { key: "live", label: "Live" },
-        { key: "runs", label: "Runs" },
-        { key: "settings", label: "Settings" },
-        { key: "health", label: "Health check" },
-        { key: "guide", label: "Setup guide" }
+        { key: "games", label: qsTr("Games") },
+        { key: "live", label: qsTr("Live") },
+        { key: "runs", label: qsTr("Runs") },
+        { key: "settings", label: qsTr("Settings") },
+        { key: "health", label: qsTr("Health check") },
+        { key: "guide", label: qsTr("Setup guide") }
     ]
     property int page: Math.max(0, pages.findIndex(p => p.key === startPage))
     property int replay: 0
@@ -53,8 +53,8 @@ Window {
     Component.onCompleted: {
         const r = app.startupProblems()
         if (r.length)
-            Qt.callLater(() => toast.show(r.length === 1 ? r[0].file + " could not be read and was set aside. See Health check."
-                                                         : r.length + " files could not be read and were set aside. See Health check.", "error"))
+            Qt.callLater(() => toast.show(r.length === 1 ? qsTr("%1 could not be read and was set aside. See Health check.").arg(r[0].file)
+                                                         : qsTr("%1 files could not be read and were set aside. See Health check.").arg(r.length), "error"))
     }
 
     // ---------- rail ----------
@@ -79,7 +79,7 @@ Window {
             Column {
                 anchors.verticalCenter: parent.verticalCenter
                 Txt { text: app.appName; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold }
-                Txt { text: "Version " + app.version; font.pixelSize: Theme.fs12; color: Theme.muted }
+                Txt { text: qsTr("Version %1").arg(app.version); font.pixelSize: Theme.fs12; color: Theme.muted }
             }
         }
 
@@ -109,9 +109,9 @@ Window {
                     activeFocusOnTab: true
                     Accessible.role: Accessible.PageTab
                     Accessible.name: modelData.label
-                    Accessible.description: "Ctrl+" + (index + 1)
-                        + (modelData.key === "live" && app.live.run && app.live.run.state === "running" ? ", a run is live" : "")
-                        + (modelData.key === "games" && games.dirty ? ", unsaved changes" : "")
+                    Accessible.description: qsTr("Ctrl+%1").arg(index + 1)
+                        + (modelData.key === "live" && app.live.run && app.live.run.state === "running" ? qsTr(", a run is live") : "")
+                        + (modelData.key === "games" && games.dirty ? qsTr(", unsaved changes") : "")
                     Accessible.selected: index === win.page
                     Accessible.focusable: true
                     Accessible.onPressAction: win.go(navItem.index)
@@ -161,17 +161,17 @@ Window {
             id: keysItem
             objectName: "shortcutsButton"
             readonly property bool o2gControl: true
-            readonly property string text: "Help and shortcuts"
+            readonly property string text: qsTr("Help and shortcuts")
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
             Accessible.name: text
-            Accessible.description: "F1"
+            Accessible.description: qsTr("F1")
             Accessible.focusable: true
             Accessible.onPressAction: help.open = true
             Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { help.open = true; e.accepted = true } }
             x: Theme.s8
             anchors.bottom: gpuMini.top; anchors.bottomMargin: Theme.s12
-            width: rail.width - 2 * Theme.s8; height: 32
+            width: rail.width - 2 * Theme.s8; height: Math.max(32, keysLabel.height + Theme.s12)
             FocusRing { target: keysItem; inset: 0 }
             Rectangle {
                 anchors.fill: parent; radius: Theme.radiusSmall
@@ -179,8 +179,9 @@ Window {
                 opacity: keysMa.containsMouse ? 0.6 : 0
                 Behavior on opacity { NumberAnimation { duration: Theme.fast } }
             }
-            Txt { x: Theme.s16; anchors.verticalCenter: parent.verticalCenter; text: keysItem.text; font.pixelSize: Theme.fs12; color: Theme.sub }
-            Txt { anchors.right: parent.right; anchors.rightMargin: Theme.s12; anchors.verticalCenter: parent.verticalCenter; text: "F1"; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.muted }
+            Txt { id: keysLabel; x: Theme.s16; anchors.verticalCenter: parent.verticalCenter; text: keysItem.text; font.pixelSize: Theme.fs12; color: Theme.sub
+                  width: parent.width - x - keysHint.width - Theme.s12 - Theme.s8; wrapMode: Text.Wrap }
+            Txt { id: keysHint; anchors.right: parent.right; anchors.rightMargin: Theme.s12; anchors.verticalCenter: parent.verticalCenter; text: qsTr("F1"); font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.muted }
             MouseArea { id: keysMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: help.open = true }
         }
         Column {
@@ -196,7 +197,7 @@ Window {
                     spacing: Theme.s8
                     Rectangle { width: 6; height: 6; radius: 3; color: Theme.gpuColor(modelData.index); anchors.verticalCenter: parent.verticalCenter }
                     Txt {
-                        text: "GPU" + modelData.index + "  " + (modelData.util_pct >= 0 ? modelData.util_pct + " %" : "—")
+                        text: qsTr("GPU%1  %2").arg(modelData.index).arg(modelData.util_pct >= 0 ? qsTr("%1 %").arg(modelData.util_pct) : "—")
                         font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.muted
                     }
                 }

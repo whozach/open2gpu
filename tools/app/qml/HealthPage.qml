@@ -8,7 +8,7 @@ Item {
     property var res: app.healthCheck()
     function refresh() { res = app.healthCheck() }
     function word(st) {
-        return st === "ok" ? "OK" : st === "error" ? "To fix" : st === "warn" ? "To check" : "Info"
+        return st === "ok" ? qsTr("OK") : st === "error" ? qsTr("To fix") : st === "warn" ? qsTr("To check") : qsTr("Info")
     }
     function tint(st) { return st === "ok" ? Theme.green : st === "error" ? Theme.red : st === "warn" ? Theme.amber : Theme.muted }
     onActiveChanged: if (active) refresh()
@@ -35,10 +35,10 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - btns.width - Theme.s16
                         spacing: Theme.s4
-                        Txt { text: "Health check"; font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
+                        Txt { text: qsTr("Health check"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap
-                            text: "What Open2GPU needs on this machine. Read-only: files and sysfs, no GPU call."
+                            text: qsTr("What Open2GPU needs on this machine. Read-only: files and sysfs, no GPU call.")
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
                     }
@@ -46,8 +46,8 @@ Item {
                         id: btns
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.s8
-                        Btn { text: "Open Settings"; kind: "quiet"; onClicked: app.showPage("settings") }
-                        Btn { objectName: "healthRefresh"; text: "Check again"; onClicked: hp.refresh() }
+                        Btn { text: qsTr("Open Settings"); kind: "quiet"; onClicked: app.showPage("settings") }
+                        Btn { objectName: "healthRefresh"; text: qsTr("Check again"); onClicked: hp.refresh() }
                     }
                 }
             }
@@ -118,7 +118,7 @@ Item {
                                     }
                                     Txt {
                                         visible: row.modelData.fix !== ""
-                                        text: "What to do: " + row.modelData.fix
+                                        text: qsTr("What to do: %1").arg(row.modelData.fix)
                                         width: parent.width; wrapMode: Text.Wrap
                                         color: row.modelData.state === "error" ? Theme.red : Theme.amber
                                         font.pixelSize: Theme.fs12

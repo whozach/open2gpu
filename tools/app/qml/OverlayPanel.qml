@@ -9,7 +9,8 @@ Rectangle {
     // as many of the newest frame intervals as fit at 3 px a bar (2 px bar, 1 px gap)
     readonly property var graph: (s.graph || []).slice(-Math.max(1, Math.floor((width - 2 * Theme.s12) / 3)))
     readonly property var share: s.share || []
-    function num(v, digits, unit) { return v === null || v === undefined ? "—" : Number(v).toFixed(digits) + (unit || "") }
+    // fmt: a translated "%1 ms"-style pattern for the number, or none for the bare number
+    function num(v, digits, fmt) { return v === null || v === undefined ? "—" : fmt ? fmt.arg(Number(v).toFixed(digits)) : Number(v).toFixed(digits) }
     implicitWidth: 380
     implicitHeight: col.implicitHeight + 2 * Theme.s12
     radius: Theme.radius
@@ -29,19 +30,19 @@ Rectangle {
             Row {
                 spacing: Theme.s8
                 anchors.verticalCenter: parent.verticalCenter
-                Txt { text: "Open2GPU"; font.pixelSize: Theme.fs12; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
+                Txt { text: qsTr("Open2GPU"); font.pixelSize: Theme.fs12; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
                 Chip {
                     objectName: "modeChip"
-                    text: ov.s.mode === "afr" ? "AFR" + (ov.s.split ? " " + ov.s.split : "")
-                          : ov.s.mode === "single" ? "One GPU" : ov.s.mode === "waiting" ? "On" : "Off"
+                    text: ov.s.mode === "afr" ? (ov.s.split ? qsTr("AFR %1").arg(ov.s.split) : qsTr("AFR"))
+                          : ov.s.mode === "single" ? qsTr("One GPU") : ov.s.mode === "waiting" ? qsTr("On") : qsTr("Off")
                     tint: ov.s.mode === "afr" ? Theme.green : ov.s.mode === "single" ? Theme.amber : Theme.muted
                 }
             }
             Txt {
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                text: ov.s.running === false ? (ov.s.frames_total ? "Run ended" : "No run")
-                      : ov.s.stale ? (ov.s.frames_total ? "No new frames" : "Waiting for frames")
-                      : (ov.s.pacer ? "pacer " + ov.s.pacer : "")
+                text: ov.s.running === false ? (ov.s.frames_total ? qsTr("Run ended") : qsTr("No run"))
+                      : ov.s.stale ? (ov.s.frames_total ? qsTr("No new frames") : qsTr("Waiting for frames"))
+                      : (ov.s.pacer ? qsTr("pacer %1").arg(ov.s.pacer) : "")
                 color: ov.s.stale && ov.s.running !== false ? Theme.amber : Theme.muted; font.pixelSize: Theme.fs12
             }
         }
@@ -49,18 +50,18 @@ Rectangle {
         Row {
             spacing: Theme.s16
             Column {
-                Txt { text: "FPS"; font.pixelSize: Theme.fs12; color: Theme.muted }
+                Txt { text: qsTr("FPS"); font.pixelSize: Theme.fs12; color: Theme.muted }
                 Txt { objectName: "fpsText"; text: ov.num(ov.s.fps, 0); font.pixelSize: Theme.fs32; font.weight: Font.DemiBold }
             }
             Grid {
                 columns: 2; columnSpacing: Theme.s12; rowSpacing: 2
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                Txt { text: "frame"; font.pixelSize: Theme.fs12; color: Theme.muted }
-                Txt { text: ov.num(ov.s.frame_ms, 2, " ms"); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
-                Txt { text: "1 % low"; font.pixelSize: Theme.fs12; color: Theme.muted }
-                Txt { text: ov.num(ov.s.low1_fps, 0, " fps"); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
-                Txt { text: "worst"; font.pixelSize: Theme.fs12; color: Theme.muted }
-                Txt { text: ov.num(ov.s.worst_ms, 1, " ms"); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
+                Txt { text: qsTr("frame"); font.pixelSize: Theme.fs12; color: Theme.muted }
+                Txt { text: ov.num(ov.s.frame_ms, 2, qsTr("%1 ms")); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
+                Txt { text: qsTr("1 % low"); font.pixelSize: Theme.fs12; color: Theme.muted }
+                Txt { text: ov.num(ov.s.low1_fps, 0, qsTr("%1 fps")); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
+                Txt { text: qsTr("worst"); font.pixelSize: Theme.fs12; color: Theme.muted }
+                Txt { text: ov.num(ov.s.worst_ms, 1, qsTr("%1 ms")); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
             }
         }
 
@@ -104,7 +105,7 @@ Rectangle {
             Txt {
                 visible: ov.graph.length === 0
                 anchors.centerIn: parent
-                text: "No frame times yet"
+                text: qsTr("No frame times yet")
                 color: Theme.muted; font.pixelSize: Theme.fs12
             }
         }
@@ -130,21 +131,21 @@ Rectangle {
         Txt {
             width: parent.width; elide: Text.ElideRight
             font.pixelSize: Theme.fs12; color: Theme.sub
-            text: (ov.share.length ? ov.share.map(x => "GPU" + x.gpu + " " + Math.round(x.pct) + " %").join("  ·  ") : "GPU share: not measured")
+            text: (ov.share.length ? ov.share.map(x => qsTr("GPU%1 %2 %").arg(x.gpu).arg(Math.round(x.pct))).join("  ·  ") : qsTr("GPU share: not measured"))
         }
         Txt {
             width: parent.width; elide: Text.ElideRight
             font.pixelSize: Theme.fs12; color: Theme.muted
-            text: ov.s.copy_ms ? "copy " + ov.num(ov.s.copy_ms.avg, 2, " ms") + " avg, " + ov.num(ov.s.copy_ms.max, 2, " ms") + " max"
-                               : "copy time: not measured"
+            text: ov.s.copy_ms ? qsTr("copy %1 avg, %2 max").arg(ov.num(ov.s.copy_ms.avg, 2, qsTr("%1 ms"))).arg(ov.num(ov.s.copy_ms.max, 2, qsTr("%1 ms")))
+                               : qsTr("copy time: not measured")
         }
         Txt {
             objectName: "gpuLine"
             width: parent.width; wrapMode: Text.Wrap
             font.pixelSize: Theme.fs12
             color: ov.s.gpu_note && !(ov.s.gpus || []).length ? Theme.amber : Theme.muted
-            text: (ov.s.gpus || []).length ? ov.s.gpus.map(g => "GPU" + g.index + " load " + (g.util_pct === null || g.util_pct === undefined || g.util_pct < 0 ? "—" : g.util_pct + " %")).join("  ·  ")
-                                           : (ov.s.gpu_note ? ov.s.gpu_note : "GPU load: not measured")
+            text: (ov.s.gpus || []).length ? ov.s.gpus.map(g => qsTr("GPU%1 load %2").arg(g.index).arg(g.util_pct === null || g.util_pct === undefined || g.util_pct < 0 ? "—" : qsTr("%1 %").arg(g.util_pct))).join("  ·  ")
+                                           : (ov.s.gpu_note ? ov.s.gpu_note : qsTr("GPU load: not measured"))
         }
     }
 }

@@ -237,7 +237,7 @@ class Backend(QObject):
 
     @Slot(result="QVariantList")
     def pacerOptions(self):
-        return [{"value": v, "label": profiles.PACER_LABELS[v]} for v in profiles.PACERS]
+        return [{"value": v, "label": t(profiles.PACER_LABEL_KEYS[v])} for v in profiles.PACERS]
 
     @Slot("QVariantMap", result="QVariantList")
     def previewEnv(self, d):

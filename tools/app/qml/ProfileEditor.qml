@@ -104,20 +104,20 @@ Item {
 
     FileDialog {
         id: exeDialog
-        title: "Choose the game's .exe"
-        nameFilters: ["Windows programs (*.exe)", "All files (*)"]
+        title: qsTr("Choose the game's .exe")
+        nameFilters: [qsTr("Windows programs (*.exe)"), qsTr("All files (*)")]
         onAccepted: ed.set("exe", ed.localPath(selectedFile))
     }
     FileDialog {
         id: wineDialog
-        title: "Choose a Wine binary"
+        title: qsTr("Choose a Wine binary")
         onAccepted: ed.set("wine", ed.localPath(selectedFile))
     }
     FileDialog {
         id: exportDialog
-        title: "Export the profile"
+        title: qsTr("Export the profile")
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Open2GPU profiles (*.json)"]
+        nameFilters: [qsTr("Open2GPU profiles (*.json)")]
         onAccepted: app.exportProfile(ed.d.id, selectedFile.toString())
     }
     FolderDialog {
@@ -129,7 +129,7 @@ Item {
     Txt {
         visible: !ed.has
         anchors.centerIn: parent
-        text: "Select a game, or add one."
+        text: qsTr("Select a game, or add one.")
         color: Theme.muted
     }
 
@@ -160,12 +160,12 @@ Item {
                         id: nameCol
                         width: parent.width - onBox.width - Theme.s24
                         spacing: Theme.s4
-                        Txt { text: ed.isNew ? "New profile" : "Profile"; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                        Txt { text: ed.isNew ? qsTr("New profile") : qsTr("Profile"); color: Theme.muted; font.pixelSize: Theme.fs12 }
                         Field {
                             id: nameField
                             width: parent.width
                             text: ed.has ? ed.d.name : ""
-                            placeholder: "Game name"
+                            placeholder: qsTr("Game name")
                             error: ed.err("name")
                             onEdited: ed.set("name", text)
                         }
@@ -175,8 +175,8 @@ Item {
                         anchors.right: parent.right
                         y: nameField.y + nameField.inputY + (Theme.control - height) / 2     // level with the name input
                         spacing: Theme.s12
-                        Txt { text: ed.has && ed.d.enabled ? "Open2GPU on" : "Open2GPU off"; color: ed.has && ed.d.enabled ? Theme.text : Theme.sub; anchors.verticalCenter: parent.verticalCenter }
-                        Toggle { label: "Open2GPU for this game"; checked: ed.has && ed.d.enabled; onToggled: on => ed.set("enabled", on); anchors.verticalCenter: parent.verticalCenter }
+                        Txt { text: ed.has && ed.d.enabled ? qsTr("Open2GPU on") : qsTr("Open2GPU off"); color: ed.has && ed.d.enabled ? Theme.text : Theme.sub; anchors.verticalCenter: parent.verticalCenter }
+                        Toggle { label: qsTr("Open2GPU for this game"); checked: ed.has && ed.d.enabled; onToggled: on => ed.set("enabled", on); anchors.verticalCenter: parent.verticalCenter }
                     }
                 }
             }
@@ -197,10 +197,10 @@ Item {
                         Row {
                             width: parent.width
                             spacing: Theme.s16
-                            SectionTitle { text: "Launch"; anchors.verticalCenter: parent.verticalCenter; width: 120 }
+                            SectionTitle { text: qsTr("Launch"); anchors.verticalCenter: parent.verticalCenter; width: 120 }
                             Seg {
-                                label: "Launch kind"
-                                options: [{ value: "wine", label: "Windows" }, { value: "native", label: "Linux" }, { value: "test", label: "Smoke test" }]
+                                label: qsTr("Launch kind")
+                                options: [{ value: "wine", label: qsTr("Windows") }, { value: "native", label: qsTr("Linux") }, { value: "test", label: qsTr("Smoke test") }]
                                 value: ed.has ? ed.d.kind : "wine"
                                 onPicked: v => { ed.set("kind", v); if (v === "test") ed.set("hidden", true) }
                             }
@@ -215,29 +215,29 @@ Item {
                                     id: exeField
                                     width: parent.width - browse1.width - Theme.s8
                                     error: ed.err("exe")
-                                    label: "Game .exe"; mono: true
-                                    placeholder: "/path/to/Game/Game.exe"
+                                    label: qsTr("Game .exe"); mono: true
+                                    placeholder: qsTr("/path/to/Game/Game.exe")
                                     text: ed.has ? ed.d.exe : ""
                                     onEdited: ed.set("exe", text)
                                 }
-                                Btn { id: browse1; text: "Browse"; y: exeField.inputY; onClicked: exeDialog.open() }
+                                Btn { id: browse1; text: qsTr("Browse"); y: exeField.inputY; onClicked: exeDialog.open() }
                             }
-                            Field { width: parent.width; label: "Arguments"; mono: true; placeholder: "optional"; error: ed.err("args"); text: ed.has ? ed.d.args : ""; onEdited: ed.set("args", text) }
+                            Field { width: parent.width; label: qsTr("Arguments"); mono: true; placeholder: qsTr("optional"); error: ed.err("args"); text: ed.has ? ed.d.args : ""; onEdited: ed.set("args", text) }
                             Row {
                                 width: parent.width; spacing: Theme.s12
                                 Field {
                                     width: (parent.width - Theme.s12) / 2
-                                    label: "Wine binary"; mono: true
+                                    label: qsTr("Wine binary"); mono: true
                                     error: ed.err("wine")
-                                    placeholder: app.settings.wine ? "Settings: " + app.settings.wine.split("/").slice(-4).join("/") : "set in Settings"
+                                    placeholder: app.settings.wine ? qsTr("Settings: %1").arg(app.settings.wine.split("/").slice(-4).join("/")) : qsTr("set in Settings")
                                     text: ed.has ? ed.d.wine : ""
                                     onEdited: ed.set("wine", text)
                                 }
                                 Field {
                                     width: (parent.width - Theme.s12) / 2
-                                    label: "Wine prefix"; mono: true
+                                    label: qsTr("Wine prefix"); mono: true
                                     error: ed.err("prefix")
-                                    placeholder: "made by the app"
+                                    placeholder: qsTr("made by the app")
                                     text: ed.has ? ed.d.prefix : ""
                                     onEdited: ed.set("prefix", text)
                                 }
@@ -247,9 +247,9 @@ Item {
                         Column {
                             visible: ed.has && ed.d.kind === "native"
                             width: parent.width; spacing: Theme.s12
-                            Field { width: parent.width; label: "Command"; mono: true; placeholder: "./game --flag"; error: ed.err("command"); text: ed.has ? ed.d.command : ""; onEdited: ed.set("command", text) }
-                            Field { width: parent.width; label: "Arguments"; mono: true; placeholder: "optional"; error: ed.err("args"); text: ed.has ? ed.d.args : ""; onEdited: ed.set("args", text) }
-                            Field { width: parent.width; label: "Working folder"; mono: true; placeholder: "home folder"; error: ed.err("workdir"); text: ed.has ? ed.d.workdir : ""; onEdited: ed.set("workdir", text) }
+                            Field { width: parent.width; label: qsTr("Command"); mono: true; placeholder: qsTr("./game --flag"); error: ed.err("command"); text: ed.has ? ed.d.command : ""; onEdited: ed.set("command", text) }
+                            Field { width: parent.width; label: qsTr("Arguments"); mono: true; placeholder: qsTr("optional"); error: ed.err("args"); text: ed.has ? ed.d.args : ""; onEdited: ed.set("args", text) }
+                            Field { width: parent.width; label: qsTr("Working folder"); mono: true; placeholder: qsTr("home folder"); error: ed.err("workdir"); text: ed.has ? ed.d.workdir : ""; onEdited: ed.set("workdir", text) }
                         }
                         // test
                         Column {
@@ -257,32 +257,32 @@ Item {
                             width: parent.width; spacing: Theme.s12
                             Txt {
                                 width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fs12
-                                text: "Renders d3d11smoke through the DXVK build inside a headless gamescope. Nothing shows on any screen; the frame cap keeps the GPUs nearly idle."
+                                text: qsTr("Renders d3d11smoke through the DXVK build inside a headless gamescope. Nothing shows on any screen; the frame cap keeps the GPUs nearly idle.")
                             }
                             Row {
                                 spacing: Theme.s24
                                 Column { spacing: Theme.s4
-                                    Txt { text: "Frames"; color: Theme.sub; font.pixelSize: Theme.fs12 }
-                                    Seg { label: "Test frames"; options: [{ value: "300", label: "300" }, { value: "600", label: "600" }, { value: "1800", label: "1800" }]; value: ed.has ? String(ed.d.test_frames) : "600"; onPicked: v => ed.set("test_frames", parseInt(v)) }
+                                    Txt { text: qsTr("Frames"); color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                    Seg { label: qsTr("Test frames"); options: [{ value: "300", label: "300" }, { value: "600", label: "600" }, { value: "1800", label: "1800" }]; value: ed.has ? String(ed.d.test_frames) : "600"; onPicked: v => ed.set("test_frames", parseInt(v)) }
                                 }
                                 Column { spacing: Theme.s4
-                                    Txt { text: "Frame cap"; color: Theme.sub; font.pixelSize: Theme.fs12 }
-                                    Seg { label: "Test frame cap"; options: [{ value: "30", label: "30" }, { value: "60", label: "60" }, { value: "144", label: "144" }]; value: ed.has ? String(ed.d.test_fps) : "60"; onPicked: v => ed.set("test_fps", parseInt(v)) }
+                                    Txt { text: qsTr("Frame cap"); color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                    Seg { label: qsTr("Test frame cap"); options: [{ value: "30", label: "30" }, { value: "60", label: "60" }, { value: "144", label: "144" }]; value: ed.has ? String(ed.d.test_fps) : "60"; onPicked: v => ed.set("test_fps", parseInt(v)) }
                                 }
                             }
                         }
                         Row {
                             width: parent.width; spacing: Theme.s12
                             Toggle {
-                                label: "Run hidden"
+                                label: qsTr("Run hidden")
                                 checked: ed.has && (ed.d.hidden || ed.d.kind === "test")
                                 enabled: ed.has && ed.d.kind !== "test"
                                 opacity: enabled ? 1 : 0.5
                                 onToggled: on => ed.set("hidden", on)
                                 anchors.verticalCenter: parent.verticalCenter
                             }
-                            Txt { text: "Run hidden"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "headless gamescope, no window on any screen"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
+                            Txt { text: qsTr("Run hidden"); anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: qsTr("headless gamescope, no window on any screen"); color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
                                   width: parent.width - x; wrapMode: Text.Wrap }
                         }
                         // a blocker that is fixed on the Settings page, not in this profile
@@ -295,7 +295,7 @@ Item {
                                 wrapMode: Text.Wrap; color: Theme.red; font.pixelSize: Theme.fs12
                                 text: ed.err("settings")
                             }
-                            Btn { id: toSettings; text: "Open Settings"; kind: "quiet"; onClicked: app.showPage("settings") }
+                            Btn { id: toSettings; text: qsTr("Open Settings"); kind: "quiet"; onClicked: app.showPage("settings") }
                         }
                     }
                 }
@@ -316,16 +316,16 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s16
-                        SectionTitle { text: ed.has && ed.d.enabled ? "Two-GPU rendering" : "Two-GPU rendering · off for this game" }
+                        SectionTitle { text: ed.has && ed.d.enabled ? qsTr("Two-GPU rendering") : qsTr("Two-GPU rendering · off for this game") }
 
                         // split
                         SettingRow {
-                            title: "Split ratio"; sub: "Frames per round, GPU0 : GPU1"
+                            title: qsTr("Split ratio"); sub: qsTr("Frames per round, GPU0 : GPU1")
                             Row {
                                 spacing: Theme.s8
-                                Stepper { label: "Split, GPU0 frames"; from: 1; to: 9; value: ed.splitPart(0); onMoved: v => ed.set("split", v + ":" + ed.splitPart(1)) }
+                                Stepper { label: qsTr("Split, GPU0 frames"); from: 1; to: 9; value: ed.splitPart(0); onMoved: v => ed.set("split", v + ":" + ed.splitPart(1)) }
                                 Txt { text: ":"; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted }
-                                Stepper { label: "Split, GPU1 frames"; from: 1; to: 9; value: ed.splitPart(1); onMoved: v => ed.set("split", ed.splitPart(0) + ":" + v) }
+                                Stepper { label: qsTr("Split, GPU1 frames"); from: 1; to: 9; value: ed.splitPart(1); onMoved: v => ed.set("split", ed.splitPart(0) + ":" + v) }
                             }
                         }
                         // split bar
@@ -339,16 +339,16 @@ Item {
                         }
                         Row {
                             width: parent.width; spacing: Theme.s12
-                            Toggle { label: "Auto split"; checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "Auto split"; anchors.verticalCenter: parent.verticalCenter }
-                            Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
+                            Toggle { label: qsTr("Auto split"); checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: qsTr("Auto split"); anchors.verticalCenter: parent.verticalCenter }
+                            Txt { text: qsTr("opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"); color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
                                   width: parent.width - x; wrapMode: Text.Wrap }
                         }
                         Rectangle { width: parent.width; height: 1; color: Theme.line }
                         SettingRow {
-                            title: "Pacer"; sub: ed.has ? app.pacerStatus(ed.d) : ""
+                            title: qsTr("Pacer"); sub: ed.has ? app.pacerStatus(ed.d) : ""
                             Seg {
-                                label: "Pacer"
+                                label: qsTr("Pacer")
                                 options: app.pacerOptions()
                                 value: ed.has ? ed.d.pacer : "tick"
                                 onPicked: v => ed.set("pacer", v)
@@ -356,9 +356,9 @@ Item {
                         }
                         SettingRow {
                             visible: ed.has && ed.d.pacer === "tick" && app.pacerSent()
-                            title: "Tick rate"; sub: "Auto: the test's frame cap, else the display's refresh rate"
+                            title: qsTr("Tick rate"); sub: qsTr("Auto: the test's frame cap, else the display's refresh rate")
                             Seg {
-                                label: "Tick rate"
+                                label: qsTr("Tick rate")
                                 options: app.pacerRates()
                                 value: ed.has ? String(ed.d.pacer_hz) : "0"
                                 onPicked: v => ed.set("pacer_hz", parseInt(v))
@@ -376,12 +376,12 @@ Item {
                             color: Theme.amber; font.pixelSize: Theme.fs12
                         }
                         SettingRow {
-                            title: "Frames in flight"; sub: "DXVK frame latency (dxgi.maxFrameLatency), 1 to 4"
-                            Stepper { label: "Frames in flight"; from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
+                            title: qsTr("Frames in flight"); sub: qsTr("DXVK frame latency (dxgi.maxFrameLatency), 1 to 4")
+                            Stepper { label: qsTr("Frames in flight"); from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
                         }
                         SettingRow {
-                            title: "Frame copy"; sub: "How GPU1's frames reach GPU0"
-                            Seg { label: "Frame copy"; options: [{ value: "link", label: "Link" }, { value: "staging", label: "Staging" }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
+                            title: qsTr("Frame copy"); sub: qsTr("How GPU1's frames reach GPU0")
+                            Seg { label: qsTr("Frame copy"); options: [{ value: "link", label: qsTr("Link") }, { value: "staging", label: qsTr("Staging") }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
                         }
                     }
                 }
@@ -400,8 +400,8 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s8
-                        SectionTitle { text: "What a launch sets" }
-                        Txt { visible: ed.envRows.length === 0; text: "Nothing: Open2GPU is off and the game starts as usual."; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                        SectionTitle { text: qsTr("What a launch sets") }
+                        Txt { visible: ed.envRows.length === 0; text: qsTr("Nothing: Open2GPU is off and the game starts as usual."); color: Theme.muted; font.pixelSize: Theme.fs12 }
                         Repeater {
                             model: ed.envRows
                             delegate: Row {
@@ -409,7 +409,7 @@ Item {
                                 width: envCol.width
                                 spacing: Theme.s12
                                 Txt { width: 190; text: modelData.k; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: modelData.reserved ? Theme.muted : Theme.sub; elide: Text.ElideRight }
-                                Txt { width: parent.width - 190 - Theme.s12; text: modelData.v + (modelData.reserved ? "   (reserved)" : ""); font.family: Theme.mono; font.pixelSize: Theme.fs12; color: modelData.reserved ? Theme.muted : Theme.text; elide: Text.ElideMiddle }
+                                Txt { width: parent.width - 190 - Theme.s12; text: modelData.reserved ? qsTr("%1   (reserved)").arg(modelData.v) : modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: modelData.reserved ? Theme.muted : Theme.text; elide: Text.ElideMiddle }
                             }
                         }
                     }
@@ -425,7 +425,9 @@ Item {
         enabled: !ed.modal
         anchors.bottom: parent.bottom
         width: parent.width
-        height: 64 + (msg.visible ? msg.height + Theme.s8 : 0)
+        // the left and right buttons on two rows when one row would run them into each other (long labels)
+        readonly property bool stacked: footLeft.x + footLeft.width + Theme.s16 > footRight.x0
+        height: 64 + (stacked ? Theme.control + Theme.s8 : 0) + (msg.visible ? msg.height + Theme.s8 : 0)
         color: Theme.bg
         Behavior on height { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         Rectangle { width: parent.width; height: 1; color: Theme.line }
@@ -441,13 +443,14 @@ Item {
             text: lines.join("\n")
         }
         Row {
+            id: footLeft
             x: Theme.s32
             height: Theme.control
-            anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
+            anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16 + (footer.stacked ? Theme.control + Theme.s8 : 0)
             spacing: Theme.s8
-            Btn { text: "Delete"; kind: "danger"; visible: !ed.isNew; onClicked: confirmDel.open = true }
+            Btn { text: qsTr("Delete"); kind: "danger"; visible: !ed.isNew; onClicked: confirmDel.open = true }
             Btn {
-                text: "Export"; kind: "quiet"
+                text: qsTr("Export"); kind: "quiet"
                 visible: ed.has && !ed.isNew && !ed.dirty          // exports the saved profile
                 onClicked: { exportDialog.selectedFile = app.exportSuggestion(ed.d.id); exportDialog.open() }
             }
@@ -456,26 +459,28 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: Theme.s8; spacing: 6
                 Rectangle { width: 6; height: 6; radius: 3; color: Theme.amber; anchors.verticalCenter: parent.verticalCenter }
-                Txt { text: ed.isNew ? "Not saved yet" : "Unsaved changes"; color: Theme.amber; font.pixelSize: Theme.fs12 }
+                Txt { text: ed.isNew ? qsTr("Not saved yet") : qsTr("Unsaved changes"); color: Theme.amber; font.pixelSize: Theme.fs12 }
             }
             Txt {
                 visible: ed.fixCount > 0
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: Theme.s8
-                text: ed.fixCount === 1 ? "1 field to fix" : ed.fixCount + " fields to fix"
+                text: ed.fixCount === 1 ? qsTr("1 field to fix") : qsTr("%1 fields to fix").arg(ed.fixCount)
                 color: Theme.red; font.pixelSize: Theme.fs12
             }
         }
         Row {
-            x: body.x + body.width - width                 // right edge of the form column
+            id: footRight
+            readonly property real x0: body.x + body.width - width
+            x: x0                                          // right edge of the form column
             anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
             spacing: Theme.s8
-            Btn { text: "Revert"; kind: "quiet"; visible: ed.dirty && !ed.isNew; onClicked: ed.loadId(ed.d.id) }
-            Btn { text: "Dry run"; kind: "quiet"; onClicked: ed.dryOpen = true }
-            Btn { text: "Save"; enabled: ed.dirty || ed.isNew; onClicked: { ed.tried = true; const r = ed.save(); ed.launchErrors = r.errors } }
+            Btn { text: qsTr("Revert"); kind: "quiet"; visible: ed.dirty && !ed.isNew; onClicked: ed.loadId(ed.d.id) }
+            Btn { text: qsTr("Dry run"); kind: "quiet"; onClicked: ed.dryOpen = true }
+            Btn { text: qsTr("Save"); enabled: ed.dirty || ed.isNew; onClicked: { ed.tried = true; const r = ed.save(); ed.launchErrors = r.errors } }
             Btn {
                 kind: "primary"
-                text: ed.has && ed.d.kind === "test" ? "Run test" : (ed.has && ed.d.hidden ? "Launch hidden" : "Launch")
+                text: ed.has && ed.d.kind === "test" ? qsTr("Run test") : (ed.has && ed.d.hidden ? qsTr("Launch hidden") : qsTr("Launch"))
                 enabled: ed.errors.length === 0
                 onClicked: ed.launch()
             }
@@ -487,7 +492,7 @@ Item {
         id: confirmDel
         property bool open: false
         Accessible.role: Accessible.Dialog
-        Accessible.name: "Delete this profile?"
+        Accessible.name: qsTr("Delete this profile?")
         onOpenChanged: if (open) delCancel.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
@@ -505,13 +510,13 @@ Item {
                 x: Theme.s24; y: Theme.s24
                 width: parent.width - 2 * Theme.s24
                 spacing: Theme.s16
-                Txt { text: "Delete " + (ed.has ? ed.d.name : "") + "?"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; width: parent.width; elide: Text.ElideRight }
-                Txt { width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; text: "This removes the profile file only. The game, its Wine prefix and past runs stay." }
+                Txt { text: qsTr("Delete %1?").arg(ed.has ? ed.d.name : ""); font.pixelSize: Theme.fs15; font.weight: Font.DemiBold; width: parent.width; elide: Text.ElideRight }
+                Txt { width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; text: qsTr("This removes the profile file only. The game, its Wine prefix and past runs stay.") }
                 Row {
                     anchors.right: parent.right
                     spacing: Theme.s8
-                    Btn { id: delCancel; text: "Cancel"; kind: "quiet"; onClicked: confirmDel.open = false }
-                    Btn { text: "Delete"; kind: "danger"; onClicked: { confirmDel.open = false; if (app.deleteProfile(ed.d.id)) ed.deleted() } }
+                    Btn { id: delCancel; text: qsTr("Cancel"); kind: "quiet"; onClicked: confirmDel.open = false }
+                    Btn { text: qsTr("Delete"); kind: "danger"; onClicked: { confirmDel.open = false; if (app.deleteProfile(ed.d.id)) ed.deleted() } }
                 }
             }
         }
@@ -522,7 +527,7 @@ Item {
         id: leaveDlg
         property bool open: false
         Accessible.role: Accessible.Dialog
-        Accessible.name: "Unsaved changes"
+        Accessible.name: qsTr("Unsaved changes")
         onOpenChanged: if (open) leaveKeep.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
@@ -543,16 +548,16 @@ Item {
                 spacing: Theme.s16
                 Txt {
                     width: parent.width; elide: Text.ElideRight
-                    text: ed.isNew ? "This profile is not saved" : "Unsaved changes to " + (ed.has ? ed.d.name : "")
+                    text: ed.isNew ? qsTr("This profile is not saved") : qsTr("Unsaved changes to %1").arg(ed.has ? ed.d.name : "")
                     font.pixelSize: Theme.fs15; font.weight: Font.DemiBold
                 }
-                Txt { width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; text: "Save them before you leave this profile, or discard them." }
+                Txt { width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; text: qsTr("Save them before you leave this profile, or discard them.") }
                 Row {
                     anchors.right: parent.right
                     spacing: Theme.s8
-                    Btn { id: leaveKeep; text: "Keep editing"; kind: "quiet"; onClicked: ed.finishLeave("keep") }
-                    Btn { text: "Discard"; kind: "danger"; onClicked: ed.finishLeave("discard") }
-                    Btn { text: "Save"; kind: "primary"; enabled: ed.errors.length === 0; onClicked: ed.finishLeave("save") }
+                    Btn { id: leaveKeep; text: qsTr("Keep editing"); kind: "quiet"; onClicked: ed.finishLeave("keep") }
+                    Btn { text: qsTr("Discard"); kind: "danger"; onClicked: ed.finishLeave("discard") }
+                    Btn { text: qsTr("Save"); kind: "primary"; enabled: ed.errors.length === 0; onClicked: ed.finishLeave("save") }
                 }
             }
         }
@@ -562,7 +567,7 @@ Item {
     Rectangle {
         id: dryDlg
         Accessible.role: Accessible.Dialog
-        Accessible.name: "Dry run"
+        Accessible.name: qsTr("Dry run")
         anchors.fill: parent
         color: "#99000000"
         opacity: ed.dryOpen ? 1 : 0
@@ -583,8 +588,8 @@ Item {
                 if (ed.dryTab === "command") return r.command
                 if (ed.dryTab === "run") return r.run_sh
                 if (ed.dryTab === "game") return r.game_sh
-                let t = r.env.map(e => e.k + "=" + e.v).join("\n") || "(no variables)"
-                if (r.removed.length) t += "\n\n# removed from the inherited environment\n" + r.removed.join("\n")
+                let t = r.env.map(e => e.k + "=" + e.v).join("\n") || qsTr("(no variables)")
+                if (r.removed.length) t += "\n\n" + qsTr("# removed from the inherited environment") + "\n" + r.removed.join("\n")
                 return t
             }
             Column {
@@ -596,18 +601,18 @@ Item {
                     width: parent.width; height: Theme.control
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        Txt { text: "Dry run"; font.pixelSize: Theme.fs15; font.weight: Font.DemiBold }
-                        Txt { text: (ed.has ? ed.d.name : "") + (ed.dirty || ed.isNew ? " · with unsaved changes" : ""); color: Theme.muted; font.pixelSize: Theme.fs12 }
+                        Txt { text: qsTr("Dry run"); font.pixelSize: Theme.fs15; font.weight: Font.DemiBold }
+                        Txt { text: ed.dirty || ed.isNew ? qsTr("%1 · with unsaved changes").arg(ed.has ? ed.d.name : "") : (ed.has ? ed.d.name : ""); color: Theme.muted; font.pixelSize: Theme.fs12 }
                     }
                     Chip {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        text: dryCard.r.ok ? "Launch would start" : "Launch would be refused now"
+                        text: dryCard.r.ok ? qsTr("Launch would start") : qsTr("Launch would be refused now")
                         tint: dryCard.r.ok ? Theme.green : Theme.red
                     }
                 }
                 Txt {
                     width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fs12
-                    text: "Nothing starts and nothing is written. This is exactly what Launch would run right now; each launch makes a new run folder, shown here as <run folder>."
+                    text: qsTr("Nothing starts and nothing is written. This is exactly what Launch would run right now; each launch makes a new run folder, shown here as <run folder>.")
                 }
                 Txt {
                     visible: dryCard.r.errors.length > 0
@@ -615,8 +620,8 @@ Item {
                     text: dryCard.r.errors.join("\n")
                 }
                 Seg {
-                    label: "Show"
-                    options: [{ value: "command", label: "Command" }, { value: "env", label: "Variables" },
+                    label: qsTr("Show")
+                    options: [{ value: "command", label: qsTr("Command") }, { value: "env", label: qsTr("Variables") },
                               { value: "run", label: "run.sh" }, { value: "game", label: "game.sh" }]
                     value: ed.dryTab
                     onPicked: v => ed.dryTab = v
@@ -645,7 +650,7 @@ Item {
                         font.family: Theme.mono; font.pixelSize: Theme.fs12
                         color: Theme.text
                         selectionColor: Theme.accent; selectedTextColor: Theme.accentText
-                        text: dryCard.body || "(nothing: the launch could not be built)"
+                        text: dryCard.body || qsTr("(nothing: the launch could not be built)")
                         onTextChanged: codeFlick.contentY = 0
                     }
                 }
@@ -657,16 +662,16 @@ Item {
                 anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
                 Txt {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - dryBtns.width - Theme.s16; elide: Text.ElideRight
-                    text: "A launch writes " + dryCard.r.files.join(", ")
+                    width: parent.width - dryBtns.width - Theme.s16; wrapMode: Text.Wrap
+                    text: qsTr("A launch writes %1").arg(dryCard.r.files.join(", "))
                     color: Theme.muted; font.pixelSize: Theme.fs12
                 }
                 Row {
                     id: dryBtns
                     anchors.right: parent.right
                     spacing: Theme.s8
-                    Btn { text: "Copy all"; onClicked: app.copyText(dryCard.r.text) }
-                    Btn { id: dryClose; text: "Close"; kind: "primary"; onClicked: ed.dryOpen = false }
+                    Btn { text: qsTr("Copy all"); onClicked: app.copyText(dryCard.r.text) }
+                    Btn { id: dryClose; text: qsTr("Close"); kind: "primary"; onClicked: ed.dryOpen = false }
                 }
             }
         }

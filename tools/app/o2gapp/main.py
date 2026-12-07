@@ -291,8 +291,10 @@ def build_window(page=None, select=None, qml_file=None, backend_factory=None):
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QFontDatabase
     from PySide6.QtQml import QQmlApplicationEngine
-    from . import errorui
+    from PySide6.QtGui import QGuiApplication
+    from . import errorui, i18n
 
+    i18n.install(QGuiApplication.instance())                    # OPEN2GPU_PSEUDO_LOCALE=1 only
     if not page and not paths.settings_file().exists():
         page = "guide"                                          # first run: the setup guide
     try:
