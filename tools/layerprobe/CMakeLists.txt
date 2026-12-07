@@ -40,4 +40,10 @@ if(BUILD_TESTING)
   add_test(NAME layer_probe
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/../../layer/tests/run_loader_test.sh $<TARGET_FILE:layer_probe_test>)
   set_tests_properties(layer_probe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+  # The bring-up stage script (gamescope + probe) with stand-ins: no GPU, no
+  # gamescope, no Vulkan.
+  add_test(NAME layer_run_stage
+    COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/run_stage_test.sh ${CMAKE_CURRENT_LIST_DIR}/run-stage.sh)
+  set_tests_properties(layer_run_stage PROPERTIES TIMEOUT 120)
 endif()

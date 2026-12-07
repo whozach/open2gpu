@@ -83,6 +83,46 @@ teardown record).
 A probe that hangs inside a driver call does not react to SIGTERM; the
 bring-up plan's rule is to leave it alone and report it, not to kill it.
 
+## Bring-up stage script (`run-stage.sh`)
+
+One stage of the bring-up (S0 no layer, S1 pass-through, S2 twin without
+routing, S3 routing 1:1): the probe inside a headless gamescope, between the
+GPU guard's pre and post checks. `--dry-run` prints every environment variable
+and the exact command and starts or writes nothing.
+
+```
+run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
+             --layer-dir=<manifest folder> --out=<run folder> [--watch-port=<port above GPU1>]
+             [--frames=600] [--timeout=120] [--pci=0000:01:00.0] [--real-ok-file=<file>] [--dry-run]
+```
+
+- gamescope gets none of the layer's variables: the script refuses when the
+  caller has any `OPEN2GPU_*`, `DISABLE_OPEN2GPU_AFR`,
+  `VK_ADD_IMPLICIT_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,
+  `VK_LOADER_LAYERS_*`, `VK_INSTANCE_LAYERS`, `O2G_PROBE_*` or `O2G_LAYER_*`,
+  and removes them from gamescope's environment anyway (`env -u`). The probe
+  sets the layer's variables for itself (`--afr`, `--layer-dir`); its
+  real-driver switches (`O2G_PROBE_REAL=1`, `O2G_PROBE_STOP_FILE=<testing
+  dir>/GPU_STOP`) and, for S2/S3, the layer's real-twin switches
+  (`O2G_LAYER_REAL_OK_FILE`, default `<testing dir>/LAYER_REAL_OK`, and
+  `O2G_LAYER_STOP_FILE`) go after gamescope's `--` through `env`.
+- Refused when the layer's manifest is installed in an implicit-layer folder
+  (it would load into gamescope), while `<testing dir>/GPU_STOP` exists,
+  without `<testing dir>/IDLE_PAIR_READY`, or for S2/S3 without the OK file.
+- `timeout --signal=TERM`: one TERM, no `-k`. A probe still there 30 s later
+  is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
+- With `--watch-port`, a side watch writes the port's link speed and width
+  once a second (never GPU1's own) and follows the kernel journal.
+- The run folder gets `run.log` (stage, commit, gamescope version, command,
+  `guard_pre`, `rc`, `guard`), `probe.log`, the probe's JSON and CSV, and the
+  side-watch logs. The runner holds the GPU slot; the script does not take it.
+
+`run_stage_test.sh` (ctest `layer_run_stage`) checks it with stand-ins for
+gamescope, the probe and the guard: every stage's dry run (nothing started or
+written, no layer variable before gamescope's `--`, TERM only), the refusals,
+the environment gamescope and the probe really get, and a probe that ignores
+TERM (one TERM, then `STOP`, no other signal).
+
 ## Tests (no GPU)
 
 - `probe_logic_test.cpp`: arguments (every bad form refused), the safety
