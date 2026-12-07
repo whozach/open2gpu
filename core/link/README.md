@@ -133,6 +133,12 @@ Set these in `VkDeviceCreateInfo` of **both** GPUs' devices (FrameLink):
 | optional: feature `hostQueryReset` + extension `VK_KHR_calibrated_timestamps` (or EXT) | `FrameLink::timing()` GPU timestamps | no error: timing() returns no GPU times (`describe()` has no "timestamps") |
 | only for `allocatePairedChunk()`: features `bufferDeviceAddress` + `bufferDeviceAddressCaptureReplay` | same device address on both GPUs | `allocatePairedChunk` returns the failing VkResult |
 
+A Vulkan layer that creates the link on devices it sees from inside the
+chain also sets `ExternalDevice::setLoaderData` (the loader's
+`vkSetDeviceLoaderData`): the link's command buffers are allocated below the
+layer, so the loader does not set their dispatch pointer (the layer in
+`layer/` does this).
+
 Queues: the link needs a queue on each GPU that **only it** submits to, or the
 lock functions above. Best is a copy-engine queue (a family with TRANSFER but
 no GRAPHICS/COMPUTE: family 1 here, 2 queues per GPU). If your device already

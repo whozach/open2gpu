@@ -129,6 +129,7 @@ LinkDevice::LinkDevice(const ExternalDevice& e, Need need)
     gfx_ = {e.graphicsQueue, e.graphicsFamily};
     lock_ = e.lockTransferQueue;
     unlock_ = e.unlockTransferQueue;
+    setLoaderData_ = e.setLoaderData;
     cap_ = e.vramCapBytes;
     hostQueryReset_ = e.enabledFeatures.hostQueryReset;
 

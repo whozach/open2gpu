@@ -18,6 +18,9 @@ struct InstanceDispatch {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties = nullptr;
     PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
+    // present path: synchronization2 support, swapchain usage the surface allows
+    PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2 = nullptr;
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR GetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
 
     void fill(VkInstance instance, PFN_vkGetInstanceProcAddr gipa) {
         GetInstanceProcAddr = gipa;
@@ -30,7 +33,12 @@ struct InstanceDispatch {
         O2G_I(GetPhysicalDeviceQueueFamilyProperties);
         O2G_I(EnumerateDeviceExtensionProperties);
         O2G_I(GetPhysicalDeviceMemoryProperties);
+        O2G_I(GetPhysicalDeviceFeatures2);
+        O2G_I(GetPhysicalDeviceSurfaceCapabilitiesKHR);
 #undef O2G_I
+        if (!GetPhysicalDeviceFeatures2)
+            GetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                gipa(instance, "vkGetPhysicalDeviceFeatures2KHR"));
     }
 };
 
@@ -72,6 +80,7 @@ struct DeviceDispatch {
     PFN_vkAllocateMemory AllocateMemory = nullptr;
     PFN_vkFreeMemory FreeMemory = nullptr;
     PFN_vkBindImageMemory BindImageMemory = nullptr;
+    PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2 = nullptr;  // the twin images' layouts around the link's copy
 
     // Every command the routing path needs is there.
     bool canRoute() const {
@@ -84,7 +93,7 @@ struct DeviceDispatch {
     // Every command the present path needs on the twin is there.
     bool canCross() const {
         return CreateImage && DestroyImage && GetImageMemoryRequirements && AllocateMemory && FreeMemory &&
-               BindImageMemory;
+               BindImageMemory && CmdPipelineBarrier2;
     }
 
     void fill(VkDevice device, PFN_vkGetDeviceProcAddr gdpa) {
@@ -124,7 +133,10 @@ struct DeviceDispatch {
         O2G_D(AllocateMemory);
         O2G_D(FreeMemory);
         O2G_D(BindImageMemory);
+        O2G_D(CmdPipelineBarrier2);
 #undef O2G_D
+        if (!CmdPipelineBarrier2)
+            CmdPipelineBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(gdpa(device, "vkCmdPipelineBarrier2KHR"));
         // 1.2 core names, or the extension's on older drivers
         if (!GetSemaphoreCounterValue)
             GetSemaphoreCounterValue =

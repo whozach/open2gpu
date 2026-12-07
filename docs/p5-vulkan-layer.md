@@ -198,10 +198,14 @@ Details and test lists are in `layer/README.md`.
     as the D3D12 merged fence); otherwise every submission goes to the game's
     device unchanged. See layer/README.md, "Submit routing";
   - the present path: per swapchain image a stand-in image on GPU1; a GPU1
-    frame's present sends it over the link (a loopback link with FrameLink's
-    sync_fd hand-offs and no copies yet), one batch on the order queue waits
-    for the game's present semaphores and the link's landing, and the
-    present goes down on GPU0 only, waiting that batch. Swapchain recreation,
+    frame's present sends it over the link (core/link's FrameLink, one per
+    swapchain: copy-out on the twin's queue, pinned host ring, sync_fd
+    hand-off, copy-in into the swapchain image on the order queue; recorded
+    and submitted on the fake drivers only), one batch on the order queue
+    waits for the game's present semaphores and the copy-in, and the present
+    goes down on GPU0 only, waiting that batch. The layer adds
+    synchronization2 (Vulkan 1.3) and transfer-destination swapchain use
+    where allowed, else GPU0-only or off. Swapchain recreation,
     minimising, out-of-date and device-lost results, link failure (GPU0-only)
     and core/link/teardown.h's order are tested. See layer/README.md,
     "Present path";
@@ -211,8 +215,7 @@ Details and test lists are in `layer/README.md`.
   Without the switch the layer is pure pass-through.
 - Not built: a twin on a real GPU (needs GPU1 back and the fork's step F
   gate), handle twins and command recording into the twin command buffers,
-  the copies (the FrameLink adapter for the link, and the copy into the
-  swapchain image).
+  a run of the link's copies on real GPUs.
 - Differs from the plan above: the batch before the present runs on the
   layer's own order queue, not the game's present queue, so the layer adds no
   submit to a queue the game synchronizes.

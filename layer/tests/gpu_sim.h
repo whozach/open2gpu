@@ -4,6 +4,10 @@
 // fences; a semaphore can share its payload with another one (an import over
 // the link). The test decides which queue moves next, so any completion order
 // can be tried. Misuse a driver would not catch is counted as a violation.
+// It also tracks Vulkan's happens-before through semaphores only (queue order
+// alone orders nothing): an outside signal can carry a token, and each batch
+// that runs learns the tokens its waits reach (`onRun`). A signal covers its
+// batch and everything earlier on its queue, as the specification says.
 // SPDX-License-Identifier: MIT
 #pragma once
 
@@ -14,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -84,6 +89,7 @@ public:
             x.unclaimed--;
             y.value = 1;
             y.unclaimed++;
+            y.deps = x.deps;
             return h;
         }
         violation("sync_fd export of " + name(src) + " with no signal submitted");
@@ -120,8 +126,13 @@ public:
 
     // A signal from outside the queues (the presentation engine after an
     // acquire, or the host): counted as submitted and done at once.
-    void externalSignal(uint64_t s, uint64_t value = 1) {
+    // `token` (non-zero): what a batch waiting this signal is ordered after.
+    void externalSignal(uint64_t s, uint64_t value = 1, uint64_t token = 0) {
         Sem& x = sem_[root(s)];
+        std::set<uint64_t> d;
+        if (token) d.insert(token);
+        if (x.timeline) x.depsAt[value] = d;
+        else x.deps = d;
         if (!x.timeline) {
             if (x.unclaimed > 0 || x.value) violation("external signal of binary semaphore " + name(s) + " that is already signalled");
             x.unclaimed++;
@@ -196,13 +207,25 @@ public:
         Batch b = q_[queue].front();
         q_[queue].pop_front();
         ++now_;
+        std::set<uint64_t> deps;  // what this batch's commands are ordered after
         for (const SemOp& w : b.waits) {
             Sem& x = sem_[root(w.sem)];
+            if (x.timeline) {
+                auto it = x.depsAt.lower_bound(w.value);  // the signal that reached the value
+                if (it != x.depsAt.end()) deps.insert(it->second.begin(), it->second.end());
+            } else {
+                deps.insert(x.deps.begin(), x.deps.end());
+            }
             if (!x.timeline) x.value = 0;  // a binary wait unsignals
         }
+        std::set<uint64_t>& qd = qDeps_[queue];
+        qd.insert(deps.begin(), deps.end());
+        if (onRun) onRun(queue, b, deps);
         log({Event::Run, queue, 0, 0, b.tag, now_});
         for (const SemOp& s : b.signals) {
             Sem& x = sem_[root(s.sem)];
+            if (x.timeline) x.depsAt[s.value] = qd;
+            else x.deps = qd;
             if (x.timeline) {
                 if (s.value <= x.value) violation("timeline " + name(s.sem) + " reached backwards");
                 else x.value = s.value;
@@ -254,6 +277,15 @@ public:
     void clearEvents() { ev_.clear(); }
     uint64_t submits() const { return submitted_; }
     std::function<std::string(uint64_t)> names;  // optional, for messages
+    // optional: called as a batch runs, with the tokens its waits reach
+    std::function<void(int queue, const Batch&, const std::set<uint64_t>& deps)> onRun;
+    // The command buffers of batches submitted and not yet run.
+    std::set<uint64_t> pendingCmdbufs() const {
+        std::set<uint64_t> r;
+        for (auto& [q, d] : q_)
+            for (const Batch& b : d) r.insert(b.cmdbufs.begin(), b.cmdbufs.end());
+        return r;
+    }
 
 private:
     struct Sem {
@@ -261,6 +293,8 @@ private:
         uint64_t value = 0;          // binary: 0/1
         int unclaimed = 0;           // binary: signals submitted and not yet claimed by a submitted wait
         uint64_t lastSubmitted = 0;  // timeline: highest value submitted to be signalled
+        std::set<uint64_t> deps;                         // binary: tokens its signal covers
+        std::map<uint64_t, std::set<uint64_t>> depsAt;   // timeline: per value signalled
     };
     uint64_t root(uint64_t s) const {
         auto it = alias_.find(s);
@@ -276,6 +310,7 @@ private:
     std::map<int, int> queueDevice_;
     std::map<uint64_t, bool> fence_;
     std::map<int, std::deque<Batch>> q_;
+    std::map<int, std::set<uint64_t>> qDeps_;  // everything run on the queue so far is ordered after these
     std::vector<Event> ev_;
     std::vector<std::string> bad_;
     uint64_t now_ = 0, submitted_ = 0;

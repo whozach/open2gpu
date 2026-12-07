@@ -22,6 +22,7 @@
 #include "dispatch.h"
 #include "gate.h"
 #include "image_link.h"
+#include "link/frame_link.h"
 #include "routing.h"
 #include "submit_plan.h"
 #include "swapchain_book.h"
@@ -30,17 +31,21 @@
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <stdexcept>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -72,6 +77,7 @@ struct InstanceState {
     VkInstance instance = VK_NULL_HANDLE;
     InstanceDispatch next;
     Gate gate = Gate::OffNoEnv;
+    uint32_t apiVersion = VK_API_VERSION_1_0;  // the game's, from its application info
     // The loader's callbacks for a device the layer creates itself.
     PFN_vkLayerCreateDevice layerCreateDevice = nullptr;
     PFN_vkLayerDestroyDevice layerDestroyDevice = nullptr;
@@ -131,8 +137,8 @@ struct Route {
     std::unordered_set<uint64_t> acquired;            // acquire semaphores not waited yet
     uint64_t twinSubmitted = 0;  // last GPU1 batch number the twin's queue took
     // present path (under `submit`)
-    std::unique_ptr<ImageLink> link;
     struct SwapTwin {
+        std::unique_ptr<ImageLink> link;    // GPU1 -> GPU0 for this swapchain's images (core/link FrameLink)
         VkExtent2D extent{};
         VkFormat format = VK_FORMAT_UNDEFINED;
         std::vector<VkImage> images;        // the game's swapchain images (GPU0)
@@ -144,9 +150,11 @@ struct Route {
     };
     VkSemaphore presentTl = VK_NULL_HANDLE;  // GPU0 timeline: crossed presents ready (the presenter's own)
     uint64_t presentsCrossed = 0;
+    VkSemaphore gateTl = VK_NULL_HANDLE;  // GPU0 timeline: acquires no submit waited, waited before a copy-in
+    uint64_t gates = 0;
     std::unordered_map<uint64_t, SwapTwin> swaps;
     bool frameGpu1 = false;  // the current frame's submits ran on GPU1
-    uint64_t crossings = 0, crossSkipped = 0;
+    uint64_t crossings = 0, crossSkipped = 0, linkCopies = 0;
     // acquire semaphores not waited yet -> (swapchain, image) (guarded by DeviceState::m)
     std::unordered_map<uint64_t, std::pair<uint64_t, uint32_t>> acquiredImage;
     // counters (under `submit`)
@@ -177,6 +185,13 @@ struct DeviceState {
     PFN_vkSetDeviceLoaderData setLoaderData = nullptr;
     TwinDevice twinDev;
     VkPhysicalDeviceMemoryProperties twinMemory{};  // the twin GPU's memory types (present path)
+    // what the link (core/link FrameLink) needs to see both devices from below the layer
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice gamePd = VK_NULL_HANDLE;
+    PFN_vkGetInstanceProcAddr nextGipa = nullptr;
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR surfaceCaps = nullptr;
+    std::vector<std::string> gameEnabledExt;  // the extensions the game's device was created with
+    bool sync2Added = false;                  // the layer turned synchronization2 on for the link
     Route route;
 };
 
@@ -250,6 +265,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo* pCreat
     s->instance = *pInstance;
     s->next.fill(*pInstance, nextGipa);
     s->gate = gateFor(pCreateInfo);
+    if (pCreateInfo->pApplicationInfo && pCreateInfo->pApplicationInfo->apiVersion)
+        s->apiVersion = pCreateInfo->pApplicationInfo->apiVersion;
     if (auto* cb = findLoaderStruct<VkLayerInstanceCreateInfo>(
             pCreateInfo->pNext, VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO, VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK)) {
         s->layerCreateDevice = cb->u.layerDevice.pfnLayerCreateDevice;
@@ -475,6 +492,14 @@ void createTwin(const InstanceState& inst, const VkDeviceCreateInfo* gameCi, Dev
     for (const std::string& e : d.twin.requested) ext.push_back(e.c_str());
     VkDeviceCreateInfo ci = *gameCi;
     ci.pNext = chain.head();
+    // the link records synchronization2 commands on the twin as on the game's device
+    VkPhysicalDeviceSynchronization2Features sync2{};
+    sync2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    sync2.synchronization2 = VK_TRUE;
+    if (d.sync2Added) {
+        sync2.pNext = const_cast<void*>(chain.head());
+        ci.pNext = &sync2;
+    }
     ci.enabledLayerCount = 0;
     ci.ppEnabledLayerNames = nullptr;
     ci.enabledExtensionCount = static_cast<uint32_t>(ext.size());
@@ -529,6 +554,49 @@ bool timelineEnabled(const VkDeviceCreateInfo* ci) {
             return true;
     }
     return false;
+}
+
+// The link (core/link FrameLink) records synchronization2 commands on both
+// devices. Enabled by the game already, or the layer adds the feature struct
+// (Vulkan 1.3, both GPUs support it). Otherwise `why` says why not.
+enum class Sync2 { Enabled, Add, No };
+Sync2 sync2For(const InstanceState& inst, const DeviceState& d, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci,
+               std::string& why) {
+    for (auto* s = static_cast<const VkBaseInStructure*>(ci->pNext); s; s = s->pNext) {
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+            if (reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(s)->synchronization2) return Sync2::Enabled;
+            why = "off: the game's Vulkan 1.3 features leave synchronization2 off";  // its struct is not changed
+            return Sync2::No;
+        }
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
+            if (reinterpret_cast<const VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2)
+                return Sync2::Enabled;
+            why = "off: the game's device turns synchronization2 off";
+            return Sync2::No;
+        }
+    }
+    auto atLeast13 = [](uint32_t v) {
+        return VK_API_VERSION_MAJOR(v) > 1 || (VK_API_VERSION_MAJOR(v) == 1 && VK_API_VERSION_MINOR(v) >= 3);
+    };
+    if (!inst.next.GetPhysicalDeviceFeatures2 || !inst.next.GetPhysicalDeviceProperties) {
+        why = "off: no feature query below the layer";
+        return Sync2::No;
+    }
+    for (VkPhysicalDevice p : {pd, d.physicalDevices[d.twin.twinIndex]}) {
+        VkPhysicalDeviceProperties props{};
+        inst.next.GetPhysicalDeviceProperties(p, &props);
+        VkPhysicalDeviceSynchronization2Features s2{};
+        s2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+        VkPhysicalDeviceFeatures2 f{};
+        f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f.pNext = &s2;
+        inst.next.GetPhysicalDeviceFeatures2(p, &f);
+        if (!atLeast13(inst.apiVersion) || !atLeast13(props.apiVersion) || !s2.synchronization2) {
+            why = "off: the link needs Vulkan 1.3 with synchronization2 on both GPUs";
+            return Sync2::No;
+        }
+    }
+    return Sync2::Add;
 }
 
 // The order lane needs one more queue in the routed family (the family of
@@ -688,99 +756,282 @@ bool handOff(const DeviceDispatch& from, VkDevice fromDev, VkSemaphore src, cons
     return false;
 }
 
-// ---- present path: the loopback link (test driver only, src/image_link.h) -------
-// The hand-off of core/link's FrameLink in sync_fd mode, without the copy
-// commands: GPU1 waits for the frame, signals a semaphore that goes to GPU0 as
-// a sync_fd, GPU0 waits for it on the order queue and signals `landed`. The
-// caller holds route.submit (it shares the order and twin queues).
-class LoopbackLink final : public ImageLink {
-public:
-    LoopbackLink(DeviceState& d) : d_(d) {}
-    bool init() {
-        landed_ = makeSemaphore(d_.next, d_.device, true, false);
-        return landed_ != VK_NULL_HANDLE;
+// ---- present path: core/link's FrameLink (src/image_link.h) -----------------------
+// One link per swapchain, sized for its images. GPU1 side: the twin's queue;
+// GPU0 side: the order queue. The copy-in thus sits in the order lane (the
+// strict order holds: what the game sees later waits behind it) and runs in
+// the routed family, the family the game renders and presents in, so the
+// swapchain image needs no ownership transfer. The caller holds route.submit,
+// which covers both queues; FrameLink submits from the calling thread
+// (sync_fd hand-off only).
+
+// Bytes per texel of the swapchain formats the link packs; 0 = not handled.
+uint32_t texelBytes(VkFormat f) {
+    switch (f) {
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB:
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+        case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+        case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+            return 4;
+        case VK_FORMAT_R16G16B16A16_SFLOAT:
+        case VK_FORMAT_R16G16B16A16_UNORM:
+            return 8;
+        case VK_FORMAT_R5G6B5_UNORM_PACK16:
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+            return 2;
+        default:
+            return 0;
     }
-    bool send(VkImage, VkSemaphore srcReady, uint64_t srcValue, VkImage, VkSemaphore dstFree, uint64_t dstValue,
-              VkExtent2D, VkFormat, LinkTicket& out, bool& gpu1Submitted) override {
-        gpu1Submitted = false;
+}
+
+// Links whose teardown failed: never destroyed (rule 2), but still reachable.
+std::mutex gAbandonedLock;
+std::vector<o2g::link::FrameLink*>* gAbandonedLinks = new std::vector<o2g::link::FrameLink*>;
+
+class FrameLinkAdapter final : public ImageLink {
+public:
+    explicit FrameLinkAdapter(DeviceState& d) : d_(d) {}
+    ~FrameLinkAdapter() override {
+        if (!down_) abandon();  // never destroyed implicitly: only shutdown() frees GPU objects
+    }
+
+    // The link for `n` images of `extent` x `format`, the twin images'
+    // layout barriers, and their first layout. False (and `why`) if any of
+    // it cannot be made; what was made is destroyed (nothing was submitted
+    // that uses it).
+    bool init(const std::vector<VkImage>& twins, VkExtent2D extent, VkFormat format, std::string& why) {
         Route& rt = d_.route;
-        VkDevice twinDev = d_.twinDev.device;
-        // GPU1: the copy-out would go here, once the frame is done
-        VkSemaphore src = takeSemaphore(rt.twin, twinDev, src_, true, VK_NULL_HANDLE);
-        if (!src) return false;
-        if (!submitOne(rt.twin, d_.twinDev.queue, srcReady, srcValue, VK_NULL_HANDLE, src, VK_NULL_HANDLE, 0)) {
-            src_.free.push_back(src);  // never signalled
+        const uint32_t bpp = texelBytes(format);
+        if (!bpp) {
+            why = "the link does not pack format " + std::to_string(format);
             return false;
         }
-        gpu1Submitted = true;
-        VkSemaphore dst = takeSemaphore(d_.next, d_.device, dst_, false, landed_);
-        if (!dst || !handOff(rt.twin, twinDev, src, d_.next, d_.device, dst)) return false;  // src keeps its signal
-        src_.free.push_back(src);  // the export took its payload
-        // GPU0: the copy-in would go here, once the hand-off and the free destination are there
-        const uint64_t id = last_ + 1;
-        if (!submitOne(d_.next, rt.orderQueue, dstFree, dstValue, dst, VK_NULL_HANDLE, landed_, id)) {
-            dst_.free.push_back(dst);  // its import was never waited: a new import replaces it
+        o2g::link::FrameLinkConfig cfg;
+        cfg.slotBytes = VkDeviceSize(extent.width) * extent.height * bpp;
+        cfg.slots = 3;
+        cfg.sync = o2g::link::SyncMode::SyncFd;
+        cfg.timestamps = false;
+        try {
+            fl_ = std::make_unique<o2g::link::FrameLink>(side(true), side(false), cfg);
+        } catch (const std::exception& e) {
+            why = e.what();
             return false;
         }
-        last_ = id;
-        dst_.busy.push_back({dst, id});
-        out = {landed_, id};
+        if (fl_->syncMode() != o2g::link::SyncMode::SyncFd) {
+            // a worker thread would submit to the order queue outside route.submit
+            why = "no GPU-side hand-off (sync_fd) between the GPUs";
+            fl_->shutdown();
+            fl_.reset();
+            return false;
+        }
+        // GPU1: per twin image, the copy's layout before it and the frame's layout after it
+        VkDevice tw = d_.twinDev.device;
+        VkCommandPoolCreateInfo pci{};
+        pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pci.queueFamilyIndex = rt.family;
+        bool ok = rt.twin.CreateCommandPool(tw, &pci, nullptr, &pool_) == VK_SUCCESS;
+        timeline_ = ok ? makeSemaphore(rt.twin, tw, true, false) : VK_NULL_HANDLE;
+        ok = ok && timeline_;
+        VkCommandBuffer first = VK_NULL_HANDLE;
+        ok = ok && record(&first, twins, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        for (VkImage img : twins) {
+            Barriers b;
+            ok = ok && record(&b.pre, {img}, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) &&
+                 record(&b.post, {img}, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            barriers_[h64(img)] = b;
+        }
+        // the twin images start where a game frame leaves them (the layout the game presents from)
+        ok = ok && submitTwin(first);
+        if (!ok) {
+            why = "the twin images' layout commands could not be made";
+            destroyOwn();
+            fl_->shutdown();
+            fl_.reset();
+            return false;
+        }
         return true;
     }
+
+    bool send(VkImage src, VkSemaphore srcReady, uint64_t srcValue, VkImage dst, VkSemaphore dstFree,
+              uint64_t dstValue, VkExtent2D extent, VkFormat format, LinkTicket& out, bool& gpu1Submitted) override {
+        gpu1Submitted = false;
+        auto b = barriers_.find(h64(src));
+        if (!fl_ || broken_ || b == barriers_.end()) return false;
+        // GPU1, in queue order after the frame: the image in the copy's layout, the copy-out, the frame's layout again
+        if (!submitTwin(b->second.pre)) return false;
+        gpu1Submitted = true;
+        o2g::link::Ticket t;
+        try {
+            t = fl_->send(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcReady, srcValue, dst,
+                          VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, extent, format, dstFree, dstValue);
+        } catch (const std::exception&) {
+            broken_ = true;
+            return false;
+        }
+        d_.route.linkCopies++;
+        out = {t.dstTimeline, t.dstValue};
+        last_ = t.dstValue;
+        // this frame crosses; if its image cannot go back to the frame's layout the next ones do not
+        if (!submitTwin(b->second.post)) broken_ = true;
+        return true;
+    }
+
     bool drain(uint64_t value, uint64_t timeoutNs) override {
-        if (!value) value = last_;
-        if (!value || !landed_) return true;
+        if (!fl_) return true;
+        try {
+            if (value ? fl_->wait(value, timeoutNs) != VK_SUCCESS : !fl_->drain(timeoutNs)) return false;
+        } catch (const std::exception&) {
+            return false;
+        }
+        // the layout batches on GPU1 (after the copy-outs on the same queue)
+        if (!twinSubmitted_) return true;
         VkSemaphoreWaitInfo wi{};
         wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
         wi.semaphoreCount = 1;
-        wi.pSemaphores = &landed_;
-        wi.pValues = &value;
-        return d_.next.WaitSemaphores(d_.device, &wi, timeoutNs) == VK_SUCCESS;
+        wi.pSemaphores = &timeline_;
+        wi.pValues = &twinSubmitted_;
+        return d_.route.twin.WaitSemaphores(d_.twinDev.device, &wi, timeoutNs) == VK_SUCCESS;
     }
+
     void shutdown(bool drained) override {
         if (down_) return;
+        if (!drained) {
+            abandon();
+            return;
+        }
         down_ = true;
-        if (!drained) return;  // rule 2: abandoned on purpose
-        for (VkSemaphore s : src_.all) d_.route.twin.DestroySemaphore(d_.twinDev.device, s, nullptr);
-        for (VkSemaphore s : dst_.all) d_.next.DestroySemaphore(d_.device, s, nullptr);
-        if (landed_) d_.next.DestroySemaphore(d_.device, landed_, nullptr);
-        landed_ = VK_NULL_HANDLE;
+        if (fl_) {
+            o2g::link::TeardownReport r = fl_->shutdown();
+            if (!r.drained) {  // it abandoned its own objects; so are the layer's around it
+                std::lock_guard g(gAbandonedLock);
+                gAbandonedLinks->push_back(fl_.release());
+                return;
+            }
+            fl_.reset();
+        }
+        destroyOwn();
     }
+
     uint64_t lastSent() const override { return last_; }
+    uint64_t hostBytes() const override { return fl_ ? fl_->hostBytes() : 0; }
 
 private:
-    // One batch: wait `tl` >= tlValue (timeline, optional) and `bin` (binary,
-    // optional); signal `sigBin` (binary, optional) and `sigTl` = sigValue.
-    static bool submitOne(const DeviceDispatch& dd, VkQueue q, VkSemaphore tl, uint64_t tlValue, VkSemaphore bin,
-                          VkSemaphore sigBin, VkSemaphore sigTl, uint64_t sigValue) {
-        SubmitStore st;
-        SubmitStore::One o;
-        if (tl && tlValue) {
-            o.waitSems.push_back(tl);
-            o.waitVals.push_back(tlValue);
-            o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-        }
-        if (bin) {
-            o.waitSems.push_back(bin);
-            o.waitVals.push_back(0);
-            o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-        }
-        if (sigBin) {
-            o.sigSems.push_back(sigBin);
-            o.sigVals.push_back(0);
-        }
-        if (sigTl) {
-            o.sigSems.push_back(sigTl);
-            o.sigVals.push_back(sigValue);
-        }
-        st.ones.push_back(std::move(o));
-        st.finish();
-        return dd.QueueSubmit(q, 1, st.infos.data(), VK_NULL_HANDLE) == VK_SUCCESS;
+    struct Barriers {
+        VkCommandBuffer pre = VK_NULL_HANDLE, post = VK_NULL_HANDLE;
+    };
+
+    // The link's view of one GPU: the device below the layer (FrameLink's
+    // calls skip the layer's hooks), its queue in the routed family.
+    o2g::link::ExternalDevice side(bool gpu1) const {
+        o2g::link::ExternalDevice e;
+        const Route& rt = d_.route;
+        e.instance = d_.instance;
+        e.physicalDevice = gpu1 ? d_.physicalDevices[d_.twin.twinIndex] : d_.gamePd;
+        e.device = gpu1 ? d_.twinDev.device : d_.device;
+        e.getInstanceProcAddr = d_.nextGipa;
+        e.getDeviceProcAddr = gpu1 ? d_.twinDev.gdpa : d_.next.GetDeviceProcAddr;
+        e.transferQueue = e.graphicsQueue = gpu1 ? d_.twinDev.queue : rt.orderQueue;
+        e.transferFamily = e.graphicsFamily = rt.family;
+        e.enabledExtensions = gpu1 ? d_.twin.requested : d_.gameEnabledExt;
+        e.enabledFeatures.timelineSemaphore = true;  // routing needs the game to enable it; the twin copies its chain
+        e.enabledFeatures.synchronization2 = true;   // vkCreateDevice made sure of it on both
+        e.label = gpu1 ? "gpu1" : "gpu0";
+        PFN_vkSetDeviceLoaderData set = d_.setLoaderData;
+        e.setLoaderData = [set](VkDevice dev, void* obj) { return set(dev, obj); };
+        return e;
     }
+
+    // One command buffer on the twin with layout barriers for `imgs`, recorded
+    // once and submitted again each frame (simultaneous use: an earlier
+    // submission may still be pending).
+    bool record(VkCommandBuffer* out, const std::vector<VkImage>& imgs, VkImageLayout from, VkImageLayout to) {
+        Route& rt = d_.route;
+        VkDevice tw = d_.twinDev.device;
+        VkCommandBufferAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.commandPool = pool_;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (rt.twin.AllocateCommandBuffers(tw, &ai, out) != VK_SUCCESS) return false;
+        if (d_.setLoaderData(tw, *out) != VK_SUCCESS) return false;
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+        if (rt.twin.BeginCommandBuffer(*out, &bi) != VK_SUCCESS) return false;
+        std::vector<VkImageMemoryBarrier2> bs;
+        for (VkImage img : imgs) {
+            VkImageMemoryBarrier2 b{};
+            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            // after everything earlier on the queue (the frame), before everything later (the copy)
+            b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+            b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            b.oldLayout = from;
+            b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            bs.push_back(b);
+        }
+        VkDependencyInfo di{};
+        di.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        di.imageMemoryBarrierCount = static_cast<uint32_t>(bs.size());
+        di.pImageMemoryBarriers = bs.data();
+        rt.twin.CmdPipelineBarrier2(*out, &di);
+        return rt.twin.EndCommandBuffer(*out) == VK_SUCCESS;
+    }
+
+    // Submit one of those on the twin's queue; it signals the adapter's own timeline.
+    bool submitTwin(VkCommandBuffer cb) {
+        const uint64_t v = twinSubmitted_ + 1;
+        VkTimelineSemaphoreSubmitInfo tl{};
+        tl.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        tl.signalSemaphoreValueCount = 1;
+        tl.pSignalSemaphoreValues = &v;
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.pNext = &tl;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cb;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores = &timeline_;
+        if (d_.route.twin.QueueSubmit(d_.twinDev.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) return false;
+        twinSubmitted_ = v;
+        return true;
+    }
+
+    // The layer's own objects (after a drain; the pool takes its command buffers).
+    void destroyOwn() {
+        Route& rt = d_.route;
+        if (pool_) rt.twin.DestroyCommandPool(d_.twinDev.device, pool_, nullptr);
+        if (timeline_) rt.twin.DestroySemaphore(d_.twinDev.device, timeline_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+        timeline_ = VK_NULL_HANDLE;
+        barriers_.clear();
+    }
+
+    // Rule 2: nothing the GPUs may still use is destroyed or unmapped.
+    void abandon() {
+        down_ = true;
+        if (fl_) {
+            std::lock_guard g(gAbandonedLock);
+            gAbandonedLinks->push_back(fl_.release());
+        }
+    }
+
     DeviceState& d_;
-    VkSemaphore landed_ = VK_NULL_HANDLE;
-    SemPool src_, dst_;  // GPU1 (export), GPU0 (import, reused once landed passed its value)
+    std::unique_ptr<o2g::link::FrameLink> fl_;
+    VkCommandPool pool_ = VK_NULL_HANDLE;
+    VkSemaphore timeline_ = VK_NULL_HANDLE;  // GPU1: the layout batches done
+    uint64_t twinSubmitted_ = 0;
+    std::unordered_map<uint64_t, Barriers> barriers_;  // twin image -> its two layout batches
     uint64_t last_ = 0;
+    bool broken_ = false;
     bool down_ = false;
 };
 
@@ -810,8 +1061,11 @@ void destroySwapTwin(DeviceState& d, Route::SwapTwin& st, bool semaphores = true
 
 // For each image of a new swapchain: a stand-in image on GPU1 (same size,
 // format and usage, plus transfer source) in device memory, and a semaphore
-// the present waits. False (nothing left behind) if one cannot be made.
-bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfoKHR& ci, Route::SwapTwin& st) {
+// the present waits; then the swapchain's link. False (nothing left behind,
+// `why` says what failed) if one cannot be made.
+bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfoKHR& ci, Route::SwapTwin& st,
+                  std::string& why) {
+    why = "the twin's images for a swapchain could not be made";
     Route& rt = d.route;
     VkDevice tw = d.twinDev.device;
     uint32_t n = 0;
@@ -857,6 +1111,15 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
             return false;
         }
     }
+    auto link = std::make_unique<FrameLinkAdapter>(d);
+    std::string linkWhy;
+    if (!link->init(st.twins, st.extent, st.format, linkWhy)) {
+        why = "the link for a swapchain could not be made (" + linkWhy + ")";
+        destroySwapTwin(d, st);
+        link->shutdown(true);  // made nothing (init cleaned up)
+        return false;
+    }
+    st.link = std::move(link);
     return true;
 }
 
@@ -880,7 +1143,10 @@ bool waitPresented(DeviceState& d, uint64_t v) {
 std::string shutdownPresentPath(DeviceState& d) {
     Route& rt = d.route;
     std::string steps;
-    const bool drained = !rt.link || rt.link->drain(0, 5'000'000'000ull);
+    // the links of swapchains the game did not destroy (the others went with their swapchain)
+    bool drained = true;
+    for (auto& [sc, st] : rt.swaps)
+        if (st.link && !st.link->drain(0, 5'000'000'000ull)) drained = false;
     steps += drained ? "drain link" : "drain link (failed)";
     // the presenter: its last crossed present ready, then its objects
     const bool presented = drained && waitPresented(d, rt.presentsCrossed);
@@ -889,14 +1155,19 @@ std::string shutdownPresentPath(DeviceState& d) {
     if (presented)
         for (auto& [sc, st] : rt.swaps) destroySwapTwin(d, st, false);
     if (!rt.swaps.empty()) rt.note += "; teardown: a swapchain was left, its present semaphores are left in place";
-    rt.swaps.clear();
     if (presented && rt.presentTl) {
         d.next.DestroySemaphore(d.device, rt.presentTl, nullptr);
         rt.presentTl = VK_NULL_HANDLE;
     }
+    if (presented && rt.gateTl) {  // each gate batch ran before a ready batch on the same queue
+        d.next.DestroySemaphore(d.device, rt.gateTl, nullptr);
+        rt.gateTl = VK_NULL_HANDLE;
+    }
     steps += presented ? ", presenter" : ", presenter (abandoned)";
-    // the presenter's batches wait the link's semaphores: those stay too if it did not finish
-    if (rt.link) rt.link->shutdown(presented);
+    // the presenter's batches wait the links' timelines: those stay too if it did not finish
+    for (auto& [sc, st] : rt.swaps)
+        if (st.link) st.link->shutdown(presented);
+    rt.swaps.clear();
     steps += presented ? ", link objects" : ", link objects (abandoned)";
     steps += ", quiet (none), KeepAlive (none)";
     if (!presented) rt.note += "; teardown: the link or the presenter did not drain, their objects are left in place";
@@ -934,23 +1205,22 @@ void setupRoute(DeviceState& d) {
     }
     rt.planner = SubmitPlanner(
         LayerSems{h64(rt.done0), h64(rt.twinSeen), h64(rt.twinDone), kHandOut1, kHandIn0, kHandOut0, kHandIn1});
-    // the present path: GPU1's frames reach GPU0 over the link (loopback on the test driver)
+    // the present path: GPU1's frames reach GPU0 over the link (core/link FrameLink, one per
+    // swapchain, made with the swapchain)
     if (!rt.twin.canCross() || !d.twinOnTestDriver) {
         rt.note = "off: the twin cannot hold the frames' images";
         return;
     }
-    auto link = std::make_unique<LoopbackLink>(d);
-    if (!link->init()) {
-        rt.note = "off: the link could not be set up";
-        return;
-    }
     rt.presentTl = makeSemaphore(d.next, d.device, true, false);
+    rt.gateTl = rt.presentTl ? makeSemaphore(d.next, d.device, true, false) : VK_NULL_HANDLE;
+    if (!rt.gateTl && rt.presentTl) {
+        d.next.DestroySemaphore(d.device, rt.presentTl, nullptr);
+        rt.presentTl = VK_NULL_HANDLE;
+    }
     if (!rt.presentTl) {
-        link->shutdown(true);
         rt.note = "off: the present path could not be set up";
         return;
     }
-    rt.link = std::move(link);
     rt.state = RouteState::On;
     rt.note = "on";
 }
@@ -1020,6 +1290,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
     std::vector<const char*> names;
     std::vector<VkDeviceQueueCreateInfo> queueInfos;
     std::vector<float> orderPrios;
+    VkPhysicalDeviceSynchronization2Features sync2{};
     const VkDeviceCreateInfo* ci = pCreateInfo;
     if (d->active) {
         planTwinFor(*inst, physicalDevice, pCreateInfo, *d);
@@ -1045,12 +1316,24 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
             }
             // the order lane's queue (only when the link's extensions go on)
             if (g.missing.empty() && planOrderQueue(*inst, physicalDevice, pCreateInfo, *d, queueInfos, orderPrios)) {
-                if (ci != &withLink) {
-                    withLink = *pCreateInfo;
-                    ci = &withLink;
+                const Sync2 s2 = sync2For(*inst, *d, physicalDevice, pCreateInfo, d->route.note);
+                if (s2 == Sync2::No) {
+                    d->route.orderQueueAdded = false;  // the note says why
+                } else {
+                    if (ci != &withLink) {
+                        withLink = *pCreateInfo;
+                        ci = &withLink;
+                    }
+                    withLink.queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size());
+                    withLink.pQueueCreateInfos = queueInfos.data();
+                    if (s2 == Sync2::Add) {
+                        sync2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+                        sync2.pNext = const_cast<void*>(pCreateInfo->pNext);
+                        sync2.synchronization2 = VK_TRUE;
+                        withLink.pNext = &sync2;
+                        d->sync2Added = true;
+                    }
                 }
-                withLink.queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size());
-                withLink.pQueueCreateInfos = queueInfos.data();
             }
         }
     }
@@ -1067,6 +1350,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
                 d->route.orderQueueAdded = false;
                 d->route.note = "off: the game's device was created as the game asked";
             }
+            d->sync2Added = false;
             chain->u.pLayerInfo = below;
             r = nextCreate(physicalDevice, pCreateInfo, pAllocator, pDevice);
         } else if (r == VK_SUCCESS) {
@@ -1081,6 +1365,13 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
     d->device = *pDevice;
     d->next.fill(*pDevice, nextGdpa);
     if (d->active) {
+        d->instance = inst->instance;
+        d->gamePd = physicalDevice;
+        d->nextGipa = inst->next.GetInstanceProcAddr;
+        d->surfaceCaps = inst->next.GetPhysicalDeviceSurfaceCapabilitiesKHR;
+        const VkDeviceCreateInfo* made = d->gameExtAdded.empty() ? pCreateInfo : ci;
+        for (uint32_t e = 0; e < made->enabledExtensionCount; ++e)
+            if (made->ppEnabledExtensionNames[e]) d->gameEnabledExt.emplace_back(made->ppEnabledExtensionNames[e]);
         if (auto* cb = findLoaderStruct<VkLayerDeviceCreateInfo>(
                 pCreateInfo->pNext, VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO, VK_LOADER_DATA_CALLBACK))
             d->setLoaderData = cb->u.pfnSetDeviceLoaderData;
@@ -1645,18 +1936,35 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapc
                                                   const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSc) {
     auto d = findDevice(keyOf(device));
     if (!d) return VK_ERROR_DEVICE_LOST;
-    VkResult r = d->next.CreateSwapchainKHR(device, ci, pAllocator, pSc);
     Route& rt = d->route;
+    // With routing on the link copies GPU1's frames into the swapchain's images: they need
+    // transfer-destination use, if the surface allows it (otherwise no frame can cross).
+    VkSwapchainCreateInfoKHR mine{};
+    const VkSwapchainCreateInfoKHR* use = ci;
+    bool landable = false;
+    if (ci && rt.state == RouteState::On) {
+        landable = (ci->imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
+        VkSurfaceCapabilitiesKHR caps{};
+        if (!landable && d->surfaceCaps && d->surfaceCaps(d->gamePd, ci->surface, &caps) == VK_SUCCESS &&
+            (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+            mine = *ci;
+            mine.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            use = &mine;
+            landable = true;
+        }
+    }
+    VkResult r = d->next.CreateSwapchainKHR(device, use, pAllocator, pSc);
     if (r == VK_SUCCESS && ci && rt.state != RouteState::Off) {
         std::lock_guard sl(rt.submit);
         if (rt.state == RouteState::On) {
             Route::SwapTwin st;
-            if (makeSwapTwin(*d, *pSc, *ci, st)) {
+            std::string why = "the swapchain's images cannot take the link's copy (no transfer-destination use)";
+            if (landable && makeSwapTwin(*d, *pSc, *ci, st, why)) {
                 rt.swaps[h64(*pSc)] = std::move(st);
             } else {
                 // GPU1 frames could not be shown: the rest of the frames stay on GPU0
                 rt.state = RouteState::Gpu0Only;
-                rt.note = "GPU0 only: the twin's images for a swapchain could not be made";
+                rt.note = "GPU0 only: " + why;
             }
         }
     }
@@ -1678,14 +1986,14 @@ VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapchainKHR s
     // presents; then the layer's objects for it go (only if the link drained).
     Route::SwapTwin st;
     bool have = false, drained = true;
-    if (rt.state != RouteState::Off || rt.link) {
+    if (rt.state != RouteState::Off || rt.presentTl) {
         std::lock_guard sl(rt.submit);
         auto it = rt.swaps.find(h64(sc));
         if (it != rt.swaps.end()) {
             st = std::move(it->second);
             rt.swaps.erase(it);
             have = true;
-            drained = (!rt.link || rt.link->drain(st.lastLink, 5'000'000'000ull)) && waitPresented(*d, st.lastPresent);
+            drained = (!st.link || st.link->drain(0, 5'000'000'000ull)) && waitPresented(*d, st.lastPresent);
             if (!drained) rt.note += "; a swapchain's twin images are left in place (the link did not drain)";
         }
         std::lock_guard lk(d->m);
@@ -1697,9 +2005,10 @@ VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapchainKHR s
         d->book.destroyed(h64(sc));
     }
     d->next.DestroySwapchainKHR(device, sc, pAllocator);
-    if (have && drained) {
+    if (have) {
         std::lock_guard sl(rt.submit);
-        destroySwapTwin(*d, st);
+        if (drained) destroySwapTwin(*d, st);
+        if (st.link) st.link->shutdown(drained);  // not drained: left in place (rule 2)
     }
 }
 
@@ -1753,19 +2062,29 @@ VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage2KHR(VkDevice device, const VkAcq
 // A GPU1 frame's images go to GPU0 over the link; the present then waits
 // for them (and the game's semaphores) through one semaphore of the layer's.
 // False: present as the game asked (the image GPU0 has is shown).
-bool crossFrame(DeviceState& d, const VkPresentInfoKHR& pi, VkSemaphore& ready) {
+bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi, VkSemaphore& ready) {
     Route& rt = d.route;
     if (!pi.swapchainCount || !pi.pSwapchains || !pi.pImageIndices) return false;
+    {
+        // the copy-in runs in the routed family: a present from another family is not crossed
+        std::lock_guard lk(d.m);
+        auto q = d.queues.find(h64(presentQueue));
+        if (q == d.queues.end() || q->second.first != rt.family) {
+            rt.note = "on (a present from another queue family was not crossed)";
+            return false;
+        }
+    }
     std::vector<Route::SwapTwin*> sts;
     for (uint32_t i = 0; i < pi.swapchainCount; ++i) {
         auto it = rt.swaps.find(h64(pi.pSwapchains[i]));
-        if (it == rt.swaps.end() || pi.pImageIndices[i] >= it->second.twins.size()) {
+        if (it == rt.swaps.end() || !it->second.link || pi.pImageIndices[i] >= it->second.twins.size()) {
             rt.note = "on (a present to a swapchain without twin images was not crossed)";
             return false;
         }
         sts.push_back(&it->second);
     }
-    // acquire semaphores of these images the game never waited: the copy-in waits them
+    // acquire semaphores of these images no submit waited (the game's present may wait them):
+    // the copies into the images wait them, through a gate batch on the order lane
     std::vector<VkSemaphore> acq;
     {
         std::lock_guard lk(d.m);
@@ -1782,47 +2101,73 @@ bool crossFrame(DeviceState& d, const VkPresentInfoKHR& pi, VkSemaphore& ready) 
             }
         }
     }
-    LinkTicket last;
+    auto putBack = [&] {  // the game's present goes down as it is, with them
+        std::lock_guard lk(d.m);
+        for (VkSemaphore s : acq) rt.acquired.insert(h64(s));
+    };
+    // the swapchain images are free once the order lane passed the frame's relays (they waited
+    // the acquires), and once the acquires no submit waited were waited
+    VkSemaphore freeSem = rt.twinSeen;
+    uint64_t freeVal = rt.twinSubmitted;
+    if (!acq.empty()) {
+        SubmitStore gs;
+        SubmitStore::One g;
+        for (VkSemaphore s : acq) {
+            g.waitSems.push_back(s);
+            g.waitVals.push_back(0);
+            g.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        }
+        g.waitSems.push_back(rt.twinSeen);
+        g.waitVals.push_back(rt.twinSubmitted);
+        g.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        g.sigSems.push_back(rt.gateTl);
+        g.sigVals.push_back(rt.gates + 1);
+        gs.ones.push_back(std::move(g));
+        gs.finish();
+        if (d.next.QueueSubmit(rt.orderQueue, 1, gs.infos.data(), VK_NULL_HANDLE) != VK_SUCCESS) {
+            rt.state = RouteState::Gpu0Only;
+            rt.note = "GPU0 only: the wait for an acquire on the order queue failed";
+            putBack();
+            return false;
+        }
+        rt.gates++;
+        freeSem = rt.gateTl;
+        freeVal = rt.gates;
+    }
+    std::vector<LinkTicket> tickets;
     for (uint32_t i = 0; i < pi.swapchainCount; ++i) {
         Route::SwapTwin& st = *sts[i];
         uint32_t idx = pi.pImageIndices[i];
         LinkTicket t;
         bool gpu1 = false;
-        // GPU1's frame is done at twinDone >= its last batch; the swapchain image is free once the
-        // order lane passed the frame's relays (they waited the acquire)
-        if (!rt.link->send(st.twins[idx], rt.twinDone, rt.twinSubmitted, st.images[idx], rt.twinSeen,
-                           rt.twinSubmitted, st.extent, st.format, t, gpu1)) {
+        // GPU1's frame is done at twinDone >= its last batch
+        if (!st.link->send(st.twins[idx], rt.twinDone, rt.twinSubmitted, st.images[idx], freeSem, freeVal, st.extent,
+                           st.format, t, gpu1)) {
             rt.state = RouteState::Gpu0Only;
             rt.note = "GPU0 only: the link failed";
-            if (!last.value) {
-                for (VkSemaphore s : acq) {  // put them back: the game's present goes down as it is
-                    std::lock_guard lk(d.m);
-                    rt.acquired.insert(h64(s));
-                }
-                return false;
-            }
-            break;  // an earlier swapchain's image is on its way: wait for it
+            if (tickets.empty() && acq.empty()) return false;
+            // an earlier swapchain's image is on its way, or the gate took the acquires: the
+            // present waits the ready batch (an image not copied shows what GPU0 left in it)
+            break;
         }
         st.lastLink = t.value;
-        last = t;
+        tickets.push_back(t);
         rt.crossings++;
     }
     // the present waits for the game's semaphores and the images, on the order lane
     SubmitStore store;
     SubmitStore::One o;
     for (uint32_t i = 0; i < pi.waitSemaphoreCount; ++i) {
+        if (std::find(acq.begin(), acq.end(), pi.pWaitSemaphores[i]) != acq.end()) continue;  // the gate waited it
         o.waitSems.push_back(pi.pWaitSemaphores[i]);
         o.waitVals.push_back(0);
         o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     }
-    for (VkSemaphore s : acq) {
-        o.waitSems.push_back(s);
-        o.waitVals.push_back(0);
+    for (const LinkTicket& t : tickets) {  // each swapchain's image landed
+        o.waitSems.push_back(t.landed);
+        o.waitVals.push_back(t.value);
         o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     }
-    o.waitSems.push_back(last.landed);
-    o.waitVals.push_back(last.value);
-    o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     ready = sts[0]->ready[pi.pImageIndices[0]];
     o.sigSems.push_back(ready);
     o.sigVals.push_back(0);
@@ -1852,7 +2197,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         bool crossed = false;
         if (rt.frameGpu1) {
             if (rt.state == RouteState::On)
-                crossed = crossFrame(*d, *pPresentInfo, ready);
+                crossed = crossFrame(*d, queue, *pPresentInfo, ready);
             if (!crossed) rt.crossSkipped++;
         }
         rt.frameGpu1 = false;
@@ -2025,8 +2370,11 @@ O2G_LAYER_EXPORT int o2gAfrLayerDeviceInfo(void* device, O2gAfrDeviceInfo* out) 
     out->otherQueueSubmits = rt.otherQueueSubmits;
     out->crossings = rt.crossings;
     out->crossSkipped = rt.crossSkipped;
-    for (auto& [sc, st] : rt.swaps)
+    for (auto& [sc, st] : rt.swaps) {
         for (VkImage i : st.twins) out->twinImages += i != VK_NULL_HANDLE;
+        if (st.link) out->linkHostBytes += st.link->hostBytes();
+    }
+    out->linkCopies = rt.linkCopies;
     std::strncpy(out->routeNote, rt.note.c_str(), sizeof out->routeNote - 1);
     out->active = d->active;
     out->gate = static_cast<uint32_t>(d->gate);

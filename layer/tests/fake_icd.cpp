@@ -3,12 +3,15 @@
 // counts. Lets the load test run the system Vulkan loader with no GPU driver.
 // With O2G_FAKE_ICD_ROUTE=1 it also has what the layer's submit routing needs
 // (a second queue, VK_KHR_external_semaphore_fd, semaphores, fences, command
-// buffers); work "runs" at submit time.
+// buffers), and what the layer's frame link needs (Vulkan 1.3 with
+// synchronization2, host-pointer import, buffers, copies); work "runs" at
+// submit time and copies only count.
 // SPDX-License-Identifier: MIT
 #include <vulkan/vk_icd.h>
 #include <vulkan/vulkan.h>
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -119,20 +122,65 @@ VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysi
 VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice pd, VkPhysicalDeviceProperties2* p) {
     logCall("GetPhysicalDeviceProperties2");
     GetPhysicalDeviceProperties(pd, &p->properties);
+    for (auto* s = static_cast<VkBaseOutStructure*>(p->pNext); s; s = s->pNext)
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)
+            reinterpret_cast<VkPhysicalDeviceExternalMemoryHostPropertiesEXT*>(s)->minImportedHostPointerAlignment = 4096;
 }
 VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* f) {
     logCall("GetPhysicalDeviceFeatures"); *f = {}; }
 bool routeMode();
+// route mode: timeline semaphores and synchronization2 (what the link needs)
+VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* f) {
+    logCall("GetPhysicalDeviceFeatures2");
+    f->features = {};
+    for (auto* s = static_cast<VkBaseOutStructure*>(f->pNext); s; s = s->pNext) {
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
+            reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2 = routeMode();
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)
+            reinterpret_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(s)->timelineSemaphore = routeMode();
+    }
+}
+VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceExternalSemaphoreProperties(VkPhysicalDevice,
+                                                                        const VkPhysicalDeviceExternalSemaphoreInfo* in,
+                                                                        VkExternalSemaphoreProperties* out) {
+    logCall("GetPhysicalDeviceExternalSemaphoreProperties");
+    const bool fd = routeMode() && in->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    out->exportFromImportedHandleTypes = fd ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT : 0;
+    out->compatibleHandleTypes = fd ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT : 0;
+    out->externalSemaphoreFeatures =
+        fd ? VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT : 0;
+}
+VKAPI_ATTR VkResult VKAPI_CALL GetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice, VkSurfaceKHR,
+                                                                       VkSurfaceCapabilitiesKHR* c) {
+    logCall("GetPhysicalDeviceSurfaceCapabilitiesKHR");
+    *c = {};
+    c->minImageCount = 2;
+    c->maxImageCount = 3;
+    c->currentExtent = {640, 360};
+    c->minImageExtent = {1, 1};
+    c->maxImageExtent = {4096, 4096};
+    c->maxImageArrayLayers = 1;
+    c->supportedTransforms = c->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    c->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    c->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return VK_SUCCESS;
+}
 VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* m) {
     logCall("GetPhysicalDeviceMemoryProperties");
     *m = {};
-    if (routeMode()) {  // one device-local type
-        m->memoryTypeCount = 1;
+    if (routeMode()) {  // a device-local type, and a host one (for imported host memory)
+        m->memoryTypeCount = 2;
         m->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        m->memoryHeapCount = 1;
+        m->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        m->memoryTypes[1].heapIndex = 1;
+        m->memoryHeapCount = 2;
         m->memoryHeaps[0].size = 1ull << 30;
         m->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+        m->memoryHeaps[1].size = 1ull << 30;
     }
+}
+VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties2* m) {
+    GetPhysicalDeviceMemoryProperties(pd, &m->memoryProperties);
 }
 VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat, VkFormatProperties* f) {
     logCall("GetPhysicalDeviceFormatProperties");
@@ -411,9 +459,15 @@ VKAPI_ATTR void VKAPI_CALL GetImageMemoryRequirements(VkDevice, VkImage, VkMemor
     r->alignment = 256;
     r->memoryTypeBits = 1;
 }
-VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*,
+std::atomic<int> gHostImportsSeen{0};
+VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice, const VkMemoryAllocateInfo* ai, const VkAllocationCallbacks*,
                                               VkDeviceMemory* out) {
     logCall("AllocateMemory");
+    for (auto* p = static_cast<const VkBaseInStructure*>(ai->pNext); p; p = p->pNext)
+        if (p->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) {
+            if (ai->memoryTypeIndex != 1) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+            gHostImportsSeen++;
+        }
     auto* m = new (std::nothrow) uint64_t(0x3E);  // no backing: nothing maps or reads it
     if (!m) return VK_ERROR_OUT_OF_HOST_MEMORY;
     gMemory++;
@@ -442,10 +496,102 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer, VkCommandBuff
     logCall("ResetCommandBuffer");
     return VK_SUCCESS;
 }
-VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) {
+VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence fence) {
     logCall("QueueSubmit2");
     gSubmits++;
+    if (!routeMode()) return VK_SUCCESS;
+    auto* qo = reinterpret_cast<QueueObj*>(q);
+    gQueueSubmits[qo->dev][qo->index]++;
+    std::lock_guard<std::mutex> lk(gObjLock);
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t k = 0; k < si[i].waitSemaphoreInfoCount; ++k)
+            if (!waitOk(si[i].pWaitSemaphoreInfos[k].semaphore, si[i].pWaitSemaphoreInfos[k].value)) gBadWaits++;
+        for (uint32_t k = 0; k < si[i].signalSemaphoreInfoCount; ++k)
+            signal(si[i].pSignalSemaphoreInfos[k].semaphore, si[i].pSignalSemaphoreInfos[k].value);
+    }
+    if (fence) *reinterpret_cast<int*>(fence) = 1;
     return VK_SUCCESS;
+}
+// ---- route mode: what the frame link records and allocates ----------------
+std::atomic<int> gBuffers{0}, gQueryPools{0}, gCopiesOut{0}, gCopiesIn{0}, gBarriers2{0};
+VKAPI_ATTR VkResult VKAPI_CALL GetFenceStatus(VkDevice, VkFence f) {
+    std::lock_guard<std::mutex> lk(gObjLock);
+    return *reinterpret_cast<int*>(f) ? VK_SUCCESS : VK_NOT_READY;
+}
+VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice, const VkBufferCreateInfo*, const VkAllocationCallbacks*, VkBuffer* out) {
+    logCall("CreateBuffer");
+    auto* b = new (std::nothrow) uint64_t(0xB0);
+    if (!b) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    gBuffers++;
+    *out = reinterpret_cast<VkBuffer>(b);
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks*) {
+    logCall("DestroyBuffer");
+    if (!b) return;
+    gBuffers--;
+    delete reinterpret_cast<uint64_t*>(b);
+}
+VKAPI_ATTR void VKAPI_CALL GetBufferMemoryRequirements(VkDevice, VkBuffer, VkMemoryRequirements* r) {
+    *r = {};
+    r->size = 4096;
+    r->alignment = 256;
+    r->memoryTypeBits = 3;
+}
+VKAPI_ATTR VkResult VKAPI_CALL BindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) {
+    logCall("BindBufferMemory");
+    return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL GetMemoryHostPointerPropertiesEXT(VkDevice, VkExternalMemoryHandleTypeFlagBits t,
+                                                                  const void* p, VkMemoryHostPointerPropertiesEXT* out) {
+    logCall("GetMemoryHostPointerPropertiesEXT");
+    if (t != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT || (reinterpret_cast<uintptr_t>(p) & 4095))
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    out->memoryTypeBits = 2;  // the host type
+    return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL CreateQueryPool(VkDevice, const VkQueryPoolCreateInfo*, const VkAllocationCallbacks*,
+                                               VkQueryPool* out) {
+    logCall("CreateQueryPool");
+    auto* q = new (std::nothrow) uint64_t(0x90);
+    if (!q) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    gQueryPools++;
+    *out = reinterpret_cast<VkQueryPool>(q);
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL DestroyQueryPool(VkDevice, VkQueryPool q, const VkAllocationCallbacks*) {
+    logCall("DestroyQueryPool");
+    if (!q) return;
+    gQueryPools--;
+    delete reinterpret_cast<uint64_t*>(q);
+}
+VKAPI_ATTR void VKAPI_CALL ResetQueryPool(VkDevice, VkQueryPool, uint32_t, uint32_t) {}
+VKAPI_ATTR VkResult VKAPI_CALL GetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t, void*,
+                                                   VkDeviceSize, VkQueryResultFlags) {
+    return VK_NOT_READY;
+}
+VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*,
+                                               VkImageView*) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;  // nothing in the link makes views
+}
+VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits, VkQueryPool, uint32_t) {}
+VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {
+    logCall("CmdPipelineBarrier2");
+    gBarriers2++;
+}
+VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer, VkImage, VkImageLayout, VkBuffer, uint32_t,
+                                                const VkBufferImageCopy*) {
+    logCall("CmdCopyImageToBuffer");
+    gCopiesOut++;
+}
+VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t,
+                                                const VkBufferImageCopy*) {
+    logCall("CmdCopyBufferToImage");
+    gCopiesIn++;
+}
+VKAPI_ATTR void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy*) {
+    logCall("CmdCopyBuffer");
 }
 // Swapchains: three images, handed out in turn. No surface or memory behind them.
 struct Swapchain {
@@ -552,6 +698,23 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char*
         {"vkAllocateMemory", FN(AllocateMemory)},
         {"vkFreeMemory", FN(FreeMemory)},
         {"vkBindImageMemory", FN(BindImageMemory)},
+        {"vkGetFenceStatus", FN(GetFenceStatus)},
+        {"vkCreateBuffer", FN(CreateBuffer)},
+        {"vkDestroyBuffer", FN(DestroyBuffer)},
+        {"vkGetBufferMemoryRequirements", FN(GetBufferMemoryRequirements)},
+        {"vkBindBufferMemory", FN(BindBufferMemory)},
+        {"vkGetMemoryHostPointerPropertiesEXT", FN(GetMemoryHostPointerPropertiesEXT)},
+        {"vkCreateQueryPool", FN(CreateQueryPool)},
+        {"vkDestroyQueryPool", FN(DestroyQueryPool)},
+        {"vkResetQueryPool", FN(ResetQueryPool)},
+        {"vkGetQueryPoolResults", FN(GetQueryPoolResults)},
+        {"vkCreateImageView", FN(CreateImageView)},
+        {"vkDestroyImageView", FN(DestroyImageView)},
+        {"vkCmdWriteTimestamp", FN(CmdWriteTimestamp)},
+        {"vkCmdPipelineBarrier2", FN(CmdPipelineBarrier2)},
+        {"vkCmdCopyImageToBuffer", FN(CmdCopyImageToBuffer)},
+        {"vkCmdCopyBufferToImage", FN(CmdCopyBufferToImage)},
+        {"vkCmdCopyBuffer", FN(CmdCopyBuffer)},
     };
     for (const E& e : route)
         if (!std::strcmp(n, e.n)) return e.f;
@@ -571,7 +734,11 @@ PFN_vkVoidFunction instanceProc(const char* n) {
         {"vkGetPhysicalDeviceProperties", FN(GetPhysicalDeviceProperties)},
         {"vkGetPhysicalDeviceProperties2", FN(GetPhysicalDeviceProperties2)},
         {"vkGetPhysicalDeviceFeatures", FN(GetPhysicalDeviceFeatures)},
+        {"vkGetPhysicalDeviceFeatures2", FN(GetPhysicalDeviceFeatures2)},
         {"vkGetPhysicalDeviceMemoryProperties", FN(GetPhysicalDeviceMemoryProperties)},
+        {"vkGetPhysicalDeviceMemoryProperties2", FN(GetPhysicalDeviceMemoryProperties2)},
+        {"vkGetPhysicalDeviceExternalSemaphoreProperties", FN(GetPhysicalDeviceExternalSemaphoreProperties)},
+        {"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", FN(GetPhysicalDeviceSurfaceCapabilitiesKHR)},
         {"vkGetPhysicalDeviceFormatProperties", FN(GetPhysicalDeviceFormatProperties)},
         {"vkGetPhysicalDeviceImageFormatProperties", FN(GetPhysicalDeviceImageFormatProperties)},
         {"vkGetPhysicalDeviceSparseImageFormatProperties", FN(GetPhysicalDeviceSparseImageFormatProperties)},
@@ -617,6 +784,12 @@ O2G_EXPORT int o2gFakeIcdLivePools() { return gPools.load(); }
 O2G_EXPORT int o2gFakeIcdLiveImages() { return gImages.load(); }
 O2G_EXPORT int o2gFakeIcdLiveMemory() { return gMemory.load(); }
 O2G_EXPORT int o2gFakeIcdBadWaits() { return gBadWaits.load(); }  // a wait not met when it ran, or a bad export
+O2G_EXPORT int o2gFakeIcdLiveBuffers() { return gBuffers.load(); }
+O2G_EXPORT int o2gFakeIcdLiveQueryPools() { return gQueryPools.load(); }
+O2G_EXPORT int o2gFakeIcdCopiesOut() { return gCopiesOut.load(); }  // recorded, not run
+O2G_EXPORT int o2gFakeIcdCopiesIn() { return gCopiesIn.load(); }
+O2G_EXPORT int o2gFakeIcdBarriers2() { return gBarriers2.load(); }
+O2G_EXPORT int o2gFakeIcdHostImports() { return gHostImportsSeen.load(); }
 O2G_EXPORT int o2gFakeIcdQueueSubmits(int dev, int index) { return gQueueSubmits[dev & 3][index & 1].load(); }
 O2G_EXPORT const char* o2gFakeIcdCallLog() {
     std::lock_guard<std::mutex> lk(gLogLock);

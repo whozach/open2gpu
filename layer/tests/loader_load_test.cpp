@@ -366,9 +366,19 @@ int runCase(const Case& c) {
                 if (info.routeState != 1) std::fprintf(stderr, "[%s] route: %s\n", c.name, info.routeNote);
                 // odd frames on the twin's queue (device 1), the game's signals on the order queue (device 0, index 1)
                 CHECK(info.routedGpu1 == kFrames / 2u && info.routedGpu0 == kFrames / 2u && info.fallbacks == 0);
-                // twin queue: a GPU1 frame's submit and the link's copy-out
-                CHECK(icdInt2("o2gFakeIcdQueueSubmits", 1, 0) == kFrames && icdInt2("o2gFakeIcdQueueSubmits", 0, 0) == kFrames / 2);
-                CHECK(icdInt2("o2gFakeIcdQueueSubmits", 0, 1) >= kFrames);
+                // twin queue: the twin images' first layout, then per GPU1 frame its submit, the
+                // layout for the copy, the link's copy-out and the layout back
+                CHECK(icdInt2("o2gFakeIcdQueueSubmits", 1, 0) == 1 + 4 * (kFrames / 2) &&
+                      icdInt2("o2gFakeIcdQueueSubmits", 0, 0) == kFrames / 2);
+                // order queue: each frame's signals, plus per GPU1 frame the link's copy-in and the ready batch
+                CHECK(icdInt2("o2gFakeIcdQueueSubmits", 0, 1) == kFrames + 2 * (kFrames / 2));
+                // the link (core/link FrameLink): one copy out of GPU1 and one into GPU0 per crossing,
+                // recorded only (the fake driver runs no commands), through a 3-slot host ring
+                // imported on both devices (640x360 BGRA: 921600 bytes a slot)
+                CHECK(icdInt("o2gFakeIcdCopiesOut") == kFrames / 2 && icdInt("o2gFakeIcdCopiesIn") == kFrames / 2);
+                CHECK(icdInt("o2gFakeIcdBarriers2") > 0 && icdInt("o2gFakeIcdHostImports") == 2);
+                CHECK(info.linkHostBytes == 3 * 921600u && info.linkCopies == kFrames / 2u);
+                CHECK(icdInt("o2gFakeIcdLiveBuffers") == 2 && icdInt("o2gFakeIcdLiveMemory") == 3 + 2);
                 CHECK(info.handoffs == kFrames / 2u && info.acquireWaitsMoved == kFrames / 2u && info.twinCmdBuffers == 1);
                 CHECK(icdInt("o2gFakeIcdBadWaits") == 0);
                 // the present path: GPU1's frames crossed to GPU0 before their present
@@ -399,7 +409,8 @@ int runCase(const Case& c) {
     // the layer's semaphores and twin command buffers went with the device
     CHECK(icdInt("o2gFakeIcdLiveSemaphores") == 0 && icdInt("o2gFakeIcdLiveFences") == 0 &&
           icdInt("o2gFakeIcdLiveCommandBuffers") == 0 && icdInt("o2gFakeIcdLivePools") == 0 &&
-          icdInt("o2gFakeIcdLiveImages") == 0 && icdInt("o2gFakeIcdLiveMemory") == 0);
+          icdInt("o2gFakeIcdLiveImages") == 0 && icdInt("o2gFakeIcdLiveMemory") == 0 &&
+          icdInt("o2gFakeIcdLiveBuffers") == 0 && icdInt("o2gFakeIcdLiveQueryPools") == 0);
     if (counters) {
         O2gAfrLayerCounters end{};
         counters(&end);

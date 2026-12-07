@@ -135,6 +135,10 @@ struct ExternalDevice {
     // If the owner also submits to transferQueue, give the link its lock
     // (Vulkan queues are not thread-safe). Unset = the link has the queue alone.
     std::function<void()> lockTransferQueue, unlockTransferQueue;
+    // For a Vulkan layer: the loader's vkSetDeviceLoaderData. Called on each
+    // command buffer the link allocates (they are made below the layer, so
+    // no loader trampoline sets their dispatch pointer). Unset = not needed.
+    std::function<VkResult(VkDevice, void*)> setLoaderData;
 
     // What was enabled in VkDeviceCreateInfo (the link cannot query this).
     std::vector<std::string> enabledExtensions;
@@ -182,6 +186,11 @@ public:
     const LinkQueue& graphics() const { return gfx_; }
     // Submit to transfer() under the owner's lock (if one was given).
     VkResult submitTransfer(const VkSubmitInfo2& si, VkFence fence = VK_NULL_HANDLE);
+    // A command buffer the link allocated: its loader dispatch pointer set
+    // (ExternalDevice::setLoaderData), if one was given.
+    VkResult prepareCommandBuffer(VkCommandBuffer cb) const {
+        return setLoaderData_ ? setLoaderData_(dev_, cb) : VK_SUCCESS;
+    }
 
     bool extensionEnabled(const char* name) const;
     bool hostQueryResetEnabled() const { return hostQueryReset_; }
@@ -207,6 +216,7 @@ private:
     LinkInstanceFns ifn_;
     LinkQueue xfer_, gfx_;
     std::function<void()> lock_, unlock_;
+    std::function<VkResult(VkDevice, void*)> setLoaderData_;
     std::vector<std::string> exts_;
     bool hostQueryReset_ = false;
     VkPhysicalDeviceProperties props_{};

@@ -7,12 +7,9 @@
 // timeline value at which the image has landed. The present path waits for
 // that value before the game's present.
 //
-// The layer has one implementation today, a loopback link for the test
-// driver (afr_layer.cpp): the same hand-off as FrameLink's sync_fd mode (a
-// submit on GPU1 after the source is ready, a sync_fd semaphore to GPU0, a
-// submit on GPU0 that signals the landed timeline) without copy commands, so
-// no pixels move. The FrameLink adapter (pinned host ring, copy engines) is
-// for a real twin, which is not allowed yet.
+// The implementation is an adapter to core/link's FrameLink (afr_layer.cpp,
+// FrameLinkAdapter): copy-out on GPU1 into a pinned host ring, sync_fd
+// hand-off, copy-in on GPU0. One link per swapchain.
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -40,6 +37,7 @@ public:
     // nothing is destroyed (core/link/teardown.h rule 2). Idempotent.
     virtual void shutdown(bool drained) = 0;
     virtual uint64_t lastSent() const = 0;
+    virtual uint64_t hostBytes() const = 0;  // pinned host memory it holds
 };
 
 }  // namespace o2g::layer

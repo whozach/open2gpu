@@ -8,6 +8,7 @@
 #include <functional>
 #include <deque>
 #include <map>
+#include <set>
 
 #ifndef O2G_LAYER_PATH
 #error "O2G_LAYER_PATH must name the built layer library"
@@ -59,6 +60,8 @@ struct Options {
     bool unknownSubmitStruct = false;  // rich: frame 3's first submit carries a struct the layer does not plan
     unsigned seed = 1;           // the simulated GPUs' completion order
     int failSubmitOnQueue = -1, failSubmitSkip = 0, failImportAt = -1, failAllocOnDevice = -1;  // fake driver failures
+    bool failSubmitOnce = false;     // only that one submit fails
+    bool failAllocInGameOnly = false;  // only the game's own allocations (in the frame loop) fail
     int unknownStructFrame = 3;  // with unknownSubmitStruct
     bool rudeEnd = false;        // rich: no wait at the end, the game's objects are left; vkDestroyDevice right away
     int failImageOnDevice = -1;
@@ -70,6 +73,13 @@ struct Options {
     bool leaveSwapchain = false; // the game destroys its device with its swapchain still there
     bool twinHangsAtEnd = false; // at the end, GPU1's queue no longer moves (host waits on it time out)
     VkResult presentResult = VK_ERROR_OUT_OF_DATE_KHR;
+    bool noSync2 = false;              // the GPUs lack synchronization2
+    int game13 = 0;                    // the game's chain: 1 Vulkan 1.3 features without synchronization2, 2 with,
+                                       // 3 the synchronization2 struct on
+    bool surfaceNoTransferDst = false; // the surface does not allow transfer-destination images
+    int failHostImportOnDevice = -1;   // the link's host-memory import fails on this device
+    bool presentViaTransfer = false;   // rich: the game presents from its transfer queue (another family)
+    bool acquireInPresent = false;     // rich: no submit waits the acquire; the present does
 };
 Options gOpt;
 
@@ -106,6 +116,7 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
     ai.commandPool = g.pool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 2;
+    if (gOpt.failAllocInGameOnly) E.gameAllocated = true;  // the fake fails GPU1's allocations from here on
     for (auto& c : g.cb) {
         DPROC(vkAllocateCommandBuffers)(dev, &ai, c);
         for (VkCommandBuffer x : c) reinterpret_cast<fake::Obj*>(x)->key = fake::dev(dev)->obj.key;  // the trampoline
@@ -160,7 +171,7 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
         // A: wait the acquire, signal timeline 2f+1
         uint64_t va = 2 * f + 1, vb = 2 * f + 2, zero = 0;
         VkTimelineSemaphoreSubmitInfo tla{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        tla.waitSemaphoreValueCount = 1;
+        tla.waitSemaphoreValueCount = gOpt.acquireInPresent ? 0 : 1;
         tla.pWaitSemaphoreValues = &zero;
         uint64_t sigA[2] = {va, 0};
         tla.signalSemaphoreValueCount = 2;
@@ -178,7 +189,7 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
             DPROC(vkQueueSubmit)(g.transfer, 1, &xs, VK_NULL_HANDLE);
         }
         VkSubmitInfo sa{VK_STRUCTURE_TYPE_SUBMIT_INFO, &tla};
-        sa.waitSemaphoreCount = 1;
+        sa.waitSemaphoreCount = gOpt.acquireInPresent ? 0 : 1;
         sa.pWaitSemaphores = gOpt.acquireViaTransfer ? &g.xfer[k] : &g.acquire[k];
         sa.pWaitDstStageMask = &stage;
         sa.commandBufferCount = 1;
@@ -232,13 +243,14 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
         VkSubmitInfo empty{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         if (!gOpt.acquireViaTransfer) DPROC(vkQueueSubmit)(g.transfer, 1, &empty, VK_NULL_HANDLE);
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = &g.done[k];
+        VkSemaphore presentWaits[2] = {g.done[k], g.acquire[k]};
+        pi.waitSemaphoreCount = gOpt.acquireInPresent ? 2 : 1;
+        pi.pWaitSemaphores = presentWaits;
         pi.swapchainCount = 1;
         pi.pSwapchains = &sc;
         pi.pImageIndices = &idx;
         if (f == gOpt.presentResultAt) E.presentResult = gOpt.presentResult;
-        g.presentResults.push_back(DPROC(vkQueuePresentKHR)(queue, &pi));
+        g.presentResults.push_back(DPROC(vkQueuePresentKHR)(gOpt.presentViaTransfer ? g.transfer : queue, &pi));
         E.presentResult = VK_SUBOPTIMAL_KHR;
         if (g.presentResults.back() == VK_ERROR_OUT_OF_DATE_KHR) recreate();
     }
@@ -272,10 +284,15 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     E.reset();
     E.failSubmitOnQueue = gOpt.failSubmitOnQueue;
     E.failSubmitSkip = gOpt.failSubmitSkip;
+    E.failSubmitOnce = gOpt.failSubmitOnce;
     E.failImportAt = gOpt.failImportAt;
     E.failAllocOnDevice = gOpt.failAllocOnDevice;
+    E.failAllocArmedByTest = gOpt.failAllocInGameOnly;
     E.failImageOnDevice = gOpt.failImageOnDevice;
     E.slowPresents = gOpt.slowPresents;
+    E.noSync2 = gOpt.noSync2;
+    E.surfaceNoTransferDst = gOpt.surfaceNoTransferDst;
+    E.failHostImportOnDevice = gOpt.failHostImportOnDevice;
     GameView v;
     PFN_vkGetInstanceProcAddr gipa = viaLayer ? L.gipa : fake::Gipa;
 
@@ -327,6 +344,12 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     f12.timelineSemaphore = gOpt.timeline ? VK_TRUE : VK_FALSE;
     if (gOpt.unknownStruct) f12.pNext = &robust;
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, f12.pNext};
+    f13.synchronization2 = gOpt.game13 == 2 ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceSynchronization2Features fs2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, f12.pNext};
+    fs2.synchronization2 = VK_TRUE;
+    if (gOpt.game13 == 1 || gOpt.game13 == 2) f12.pNext = &f13;
+    if (gOpt.game13 == 3) f12.pNext = &fs2;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
     VkLayerDeviceLink belowLink{nullptr, fake::Gipa, fake::Gdpa};  // a layer below the tested one
     VkLayerDeviceLink dlink{&belowLink, fake::Gipa, fake::Gdpa};
@@ -364,6 +387,8 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     sci.imageExtent = {640, 360};
     sci.minImageCount = 3;
+    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     DPROC(vkCreateSwapchainKHR)(dev, &sci, nullptr, &sc);
     uint32_t ni = 0;
@@ -832,6 +857,8 @@ struct RouteRun {
     O2gAfrDeviceInfo info{};
     std::vector<sim::Event> ev;
     std::vector<std::string> misuse, violations, submits;
+    std::vector<std::string> copies;        // the fake driver's record of submitted command buffers with commands
+    std::set<int> copyOutCbs, copyInCbs;    // the link's: copy-out on GPU1's queue, copy-in on the order queue
     std::vector<int> gameCb[3], twinCb[3];  // per slot: the game's CB ids and their twins
     uint64_t timelineH = 0, doneH[3] = {}, fenceH[3] = {};
     int semCreated = 0, semDestroyed = 0;
@@ -873,10 +900,19 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
     r.presentResults = gRich.presentResults;
     r.recreations = gRich.recreations;
     r.submits = E.submitLog;
+    r.copies = E.copyLog;
+    for (const std::string& l : r.copies) {
+        int cb = std::atoi(l.c_str() + l.find(" CB") + 3);
+        if (l.rfind("Q10 ", 0) == 0 && contains(l, "copyImageToBuffer")) r.copyOutCbs.insert(cb);
+        if (l.rfind("Q100 ", 0) == 0 && contains(l, "copyBufferToImage")) r.copyInCbs.insert(cb);
+    }
     // twins: each game allocation (D0) is followed by its twin allocation (D1)
+    // (the link's own command buffers on GPU1 come without a game allocation before them)
     int slot = 0;
+    bool afterGame = false;
     for (const std::string& l : lines(r.v.driverLog)) {
-        if (l.rfind("AllocateCommandBuffers D1 -> ", 0) == 0 && slot < 3) r.twinCb[slot++] = cbIds(l);
+        if (l.rfind("AllocateCommandBuffers D1 -> ", 0) == 0 && afterGame && slot < 3) r.twinCb[slot++] = cbIds(l);
+        afterGame = l.rfind("AllocateCommandBuffers D0 -> ", 0) == 0;
         if (l.rfind("CreateSemaphore", 0) == 0) r.semCreated++;
         if (l.rfind("DestroySemaphore", 0) == 0) r.semDestroyed++;
     }
@@ -951,13 +987,15 @@ void checkStrict(const RouteRun& r, int frames, int expectTwinFrames, int expect
     if (early) std::fprintf(stderr, "  %d batches ran before the value they wait\n", early);
     CHECK(gRich.afterQueueIdle == uint64_t(2 * frames) && gRich.fencesAfterQueueIdle);
     // presents: frame f's present runs after all work of frames <= f; a GPU1
-    // frame's present also after the link moved its image (GPU1's copy-out:
-    // the twin queue's batches without command buffers, in present order)
-    std::vector<uint64_t> presentAt, copyOut;
+    // frame's present also after the link moved its image: GPU1's copy-out
+    // (twin queue), then GPU0's copy-in (order queue), in present order
+    std::vector<uint64_t> presentAt, copyOut, copyIn;
     for (const sim::Event& e : r.ev) {
         if (e.kind == sim::Event::Run && e.queue == fake::kPresentQueue) presentAt.push_back(e.time);
-        if (e.kind == sim::Event::Run && e.queue == 10 && e.tag < 0) copyOut.push_back(e.time);
+        if (e.kind == sim::Event::Run && e.queue == 10 && r.copyOutCbs.count(e.tag)) copyOut.push_back(e.time);
+        if (e.kind == sim::Event::Run && e.queue == 100 && r.copyInCbs.count(e.tag)) copyIn.push_back(e.time);
     }
+    CHECK(copyIn.size() == copyOut.size());
     int earlyPresent = 0;
     for (int f = 0; f < frames && size_t(f) < presentAt.size(); ++f)
         if (presentAt[f] <= upTo[2 * f + 2]) earlyPresent++;
@@ -968,7 +1006,9 @@ void checkStrict(const RouteRun& r, int frames, int expectTwinFrames, int expect
     int badCross = 0;
     for (size_t n = 0; n < copyOut.size() && n < gpu1Frames.size(); ++n) {
         int f = gpu1Frames[n];
-        if (copyOut[n] <= doneAt[2 * f + 2] || size_t(f) >= presentAt.size() || presentAt[f] <= copyOut[n]) badCross++;
+        if (copyOut[n] <= doneAt[2 * f + 2] || n >= copyIn.size() || copyIn[n] <= copyOut[n] || size_t(f) >= presentAt.size() ||
+            presentAt[f] <= copyIn[n])
+            badCross++;
     }
     CHECK(badCross == 0);
     if (earlyPresent || badCross) std::fprintf(stderr, "  %d presents before their frame, %d crossings out of order\n", earlyPresent, badCross);
@@ -998,6 +1038,7 @@ void testRouting() {
             RouteRun r = runRoute(frames);
             checkClean(r);
             CHECK(r.info.routeState == 1 && std::string(r.info.routeNote) == "on");
+            if (std::string(r.info.routeNote) != "on") std::fprintf(stderr, "  note: %s (state %u)\n", r.info.routeNote, r.info.routeState);
             CHECK(r.routeHooks);
             CHECK(r.info.routedGpu1 == 2 * (frames / 2) && r.info.routedGpu0 == 2 * (frames - frames / 2));
             CHECK(r.info.submitsWouldGpu1 == r.info.routedGpu1 + frames / 2);  // the decision, plus the transfer queue's
@@ -1074,6 +1115,7 @@ void testRouting() {
         gOpt = {};
         gOpt.seed = seed;
         gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 1;  // the link's layout set-up at swapchain creation goes first
         r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "twin's submit failed"));
@@ -1083,7 +1125,7 @@ void testRouting() {
         gOpt = {};
         gOpt.seed = seed;
         gOpt.failSubmitOnQueue = 10;
-        gOpt.failSubmitSkip = 1;  // frame 1: A runs on GPU1, B (which waits A's semaphores) fails
+        gOpt.failSubmitSkip = 2;  // layout set-up; frame 1: A runs on GPU1, B (which waits A's semaphores) fails
         r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 2 && r.info.bridges == 1);
@@ -1122,11 +1164,20 @@ void testRouting() {
     gTest = "routing: no twin command buffers -> GPU1 frames stay on GPU0";
     gOpt = {};
     gOpt.failAllocOnDevice = 1;
+    gOpt.failAllocInGameOnly = true;  // the link's own (with the swapchain) work
     RouteRun r = runRoute(frames);
     checkClean(r);
     CHECK(r.info.routeState == 1 && r.info.twinCmdBuffers == 0);
     CHECK(r.info.fallbacks == 2 * (frames / 2) && r.info.routedGpu1 == 0 && r.info.routedGpu0 == 2 * frames);
     checkStrict(r, frames, 0);
+
+    gTest = "routing: no command buffers on GPU1 at all -> the link is not made, GPU0 only, nothing left";
+    gOpt = {};
+    gOpt.failAllocOnDevice = 1;
+    r = runRoute(frames);
+    checkClean(r);  // incl. every semaphore the half-made link had made
+    CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link for a swapchain could not be made"));
+    CHECK(r.info.routedGpu1 == 0 && r.info.routedGpu0 == 2 * frames && r.info.linkHostBytes == 0);
     gOpt = {};
 }
 
@@ -1142,6 +1193,62 @@ size_t firstLine(const std::string& log, const std::string& prefix) {
     for (size_t i = 0; i < ls.size(); ++i)
         if (ls[i].rfind(prefix, 0) == 0) return i;
     return SIZE_MAX;
+}
+
+// The link's recorded commands, as the fake driver saw them submitted. GPU1
+// (Q10): the twin image into the copy's layout, the copy-out into the host
+// ring, the image back into the layout the game presents from. GPU0 (order
+// queue, Q100): the copy-in from the ring into the presented swapchain image,
+// which ends in the present layout. Slots go round 0, 1, 2.
+void checkCopies(const RouteRun& r, int crossed) {
+    const std::string toSrc = std::to_string(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) + "->" +
+                              std::to_string(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const std::string back = std::to_string(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) + "->" +
+                             std::to_string(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    const std::string present = "->" + std::to_string(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    std::vector<std::string> outs, ins, pre, post, init;
+    for (const std::string& l : r.copies) {
+        if (l.rfind("Q10 ", 0) == 0 && contains(l, "copyImageToBuffer")) outs.push_back(l);
+        if (l.rfind("Q100 ", 0) == 0 && contains(l, "copyBufferToImage")) ins.push_back(l);
+        if (l.rfind("Q10 ", 0) == 0 && contains(l, "barrier twin") && contains(l, toSrc)) pre.push_back(l);
+        if (l.rfind("Q10 ", 0) == 0 && contains(l, "barrier twin") && contains(l, back)) post.push_back(l);
+        if (l.rfind("Q10 ", 0) == 0 && contains(l, ":0" + present)) init.push_back(l);
+    }
+    CHECK(outs.size() == size_t(crossed) && ins.size() == size_t(crossed) && pre.size() == size_t(crossed) &&
+          post.size() == size_t(crossed) && init.size() >= 1);
+    if (outs.size() != size_t(crossed) || ins.size() != size_t(crossed))
+        std::fprintf(stderr, "  copies: %zu out, %zu in, %zu pre, %zu post (expected %d)\n", outs.size(), ins.size(),
+                     pre.size(), post.size(), crossed);
+    const uint64_t slot = 640 * 360 * 4;  // a multiple of the page size here
+    int bad = 0;
+    for (size_t n = 0; n < outs.size() && n < ins.size(); ++n) {
+        const std::string off = "off=" + std::to_string((n % 3) * slot);
+        const std::string src = "layout=" + std::to_string(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        if (!contains(outs[n], "copyImageToBuffer twin") || !contains(outs[n], src) || !contains(outs[n], off + " 640x360"))
+            bad++;
+        if (!contains(ins[n], "buffer " + off + " -> swap") ||
+            !contains(ins[n], "layout=" + std::to_string(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) + " 640x360") ||
+            !contains(ins[n], std::to_string(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) + present))
+            bad++;
+    }
+    CHECK(bad == 0);
+    if (bad) {
+        for (auto& l : outs) std::fprintf(stderr, "  %s\n", l.c_str());
+        for (auto& l : ins) std::fprintf(stderr, "  %s\n", l.c_str());
+    }
+    // the copy-in lands in the swapchain image of the frame's present
+    int wrongImage = 0;
+    std::vector<std::string> presents;
+    for (const std::string& l : lines(r.v.driverLog))
+        if (l.rfind("QueuePresentKHR", 0) == 0) presents.push_back(l);
+    for (size_t n = 0; n < ins.size(); ++n) {
+        size_t sw = ins[n].find("-> swap");
+        std::string idx = sw == std::string::npos ? "?" : ins[n].substr(sw + 7, 1);
+        bool found = false;
+        for (const std::string& p : presents) found |= contains(p, ":" + idx);
+        wrongImage += !found;
+    }
+    CHECK(wrongImage == 0);
 }
 
 void testPresentPath() {
@@ -1161,8 +1268,16 @@ void testPresentPath() {
             // the twin's stand-ins: the swapchain's size, in device memory, gone after teardown
             CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360") == 3 && countLines(r.v.driverLog, "CreateImage D0") == 0);
             CHECK(countLines(r.v.driverLog, "AllocateMemory D1 type=1") == 3);
-            CHECK(countLines(r.v.driverLog, "DestroyImage D1") == 3 && countLines(r.v.driverLog, "FreeMemory D1") == 3);
-            CHECK(E.images.empty() && E.memory.empty());
+            // the link: one pinned host ring, imported into both GPUs (3 slots of 640x360x4, page aligned)
+            CHECK(countLines(r.v.driverLog, "AllocateMemory D1 type=2 host") == 1 &&
+                  countLines(r.v.driverLog, "AllocateMemory D0 type=2 host") == 1);
+            CHECK(countLines(r.v.driverLog, "CreateBuffer D1 size=2764800 external=1") == 1 &&
+                  countLines(r.v.driverLog, "CreateBuffer D0 size=2764800 external=1") == 1);
+            CHECK(r.info.linkHostBytes == 3 * 921600 && r.info.linkCopies == uint64_t(frames / 2));
+            CHECK(countLines(r.v.driverLog, "DestroyImage D1") == 3 && countLines(r.v.driverLog, "FreeMemory D1") == 4 &&
+                  countLines(r.v.driverLog, "FreeMemory D0") == 1);
+            CHECK(E.images.empty() && E.memory.empty() && E.buffers.empty());
+            checkCopies(r, frames / 2);
             // presented from GPU0 only: the game's queue and swapchain; no swapchain on GPU1
             CHECK(countLines(r.v.driverLog, "QueuePresentKHR Q0 ") == size_t(frames) &&
                   countLines(r.v.driverLog, "QueuePresentKHR") == size_t(frames));
@@ -1223,12 +1338,36 @@ void testPresentPath() {
         gOpt = {};
         gOpt.seed = seed;
         gOpt.failSubmitOnQueue = 10;
-        gOpt.failSubmitSkip = 2;  // frame 1: A and B run on GPU1, the link's copy-out fails
+        gOpt.failSubmitSkip = 3;  // layout set-up; frame 1: A and B run on GPU1, the image's layout for the copy fails
         r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link failed"));
         CHECK(r.info.crossings == 0 && r.info.crossSkipped == 1);
         checkStrict(r, frames, 1, 0);
+        CHECK(r.lastTeardown == kTeardown);
+
+        gTest = "present: FrameLink's copy-out submit fails -> GPU0 only" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 4;  // ... the layout batch went, FrameLink's own submit fails (it throws)
+        r = runRoute(frames);
+        CHECK(r.misuse.empty() && r.violations.empty());
+        for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link failed"));
+        CHECK(r.info.crossings == 0 && r.info.crossSkipped == 1 && r.info.linkCopies == 0);
+        checkStrict(r, frames, 1, 0);
+
+        // (GPU1 is lost from then on: the next frame's first submit there fails too)
+        gTest = "present: the twin image's layout after the copy fails -> that frame still crosses" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 5;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && r.info.crossings == 1 && r.info.linkCopies == 1);
+        checkStrict(r, frames, 1, 1);
         CHECK(r.lastTeardown == kTeardown);
     }
 
@@ -1264,7 +1403,7 @@ void testPresentPath() {
         r = runRoute(frames);
         CHECK(r.misuse.empty() && r.violations.empty());
         for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
-        CHECK(r.lastTeardown == kTeardown && E.images.empty() && E.memory.empty());
+        CHECK(r.lastTeardown == kTeardown && E.images.empty() && E.memory.empty() && E.buffers.empty());
         // left: the game's own semaphores (as in a rude end that destroys its swapchain) and the 3
         // present semaphores a queued present may wait
         gOpt.leaveSwapchain = false;
@@ -1284,7 +1423,8 @@ void testPresentPath() {
                                       "quiet (none), KeepAlive (none), routing, twin";
         CHECK(r.lastTeardown == abandoned);
         if (r.lastTeardown != abandoned) std::fprintf(stderr, "  teardown: %s\n", r.lastTeardown.c_str());
-        CHECK(r.semCreated > r.semDestroyed && E.images.size() == 3 && E.memory.size() == 3);  // left in place
+        // left in place: the stand-ins, the link's ring imports and buffers on both GPUs
+        CHECK(r.semCreated > r.semDestroyed && E.images.size() == 3 && E.memory.size() == 5 && E.buffers.size() == 2);
     }
 
     gTest = "present: no stand-in images on GPU1 -> GPU0 only";
@@ -1295,6 +1435,136 @@ void testPresentPath() {
     CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "images for a swapchain could not be made"));
     CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && r.info.twinImages == 0 && E.images.empty());
     checkStrict(r, frames, 0);
+
+    // synchronization2 (the link records it on both GPUs)
+    auto chainOf = [](const std::string& log, const char* pd) {
+        for (const std::string& l : lines(log))
+            if (l.rfind(std::string("CreateDevice ") + pd + " ", 0) == 0) {
+                const size_t a = l.find("chain=[");
+                return l.substr(a, l.find(']', a) - a + 1);
+            }
+        return std::string();
+    };
+    auto count = [](const std::string& hay, const std::string& n) {
+        size_t c = 0;
+        for (size_t at = hay.find(n); at != std::string::npos; at = hay.find(n, at + 1)) ++c;
+        return c;
+    };
+    const std::string kSync2 = std::to_string(int(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES));
+    const std::string k13 = std::to_string(int(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES));
+
+    gTest = "present: the layer turns synchronization2 on for the link, on both devices";
+    gOpt = {};
+    r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 1 && r.info.crossings == frames / 2);
+    CHECK(count(chainOf(r.v.driverLog, "P0"), kSync2) == 1 && count(chainOf(r.v.driverLog, "P1"), kSync2) == 1);
+
+    gTest = "present: the game turns synchronization2 on itself -> not added again";
+    for (int g13 : {2, 3}) {
+        gOpt = {};
+        gOpt.game13 = g13;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 1 && r.info.crossings == frames / 2);
+        CHECK(count(chainOf(r.v.driverLog, "P0"), kSync2) == (g13 == 3 ? 1u : 0u));
+        CHECK(count(chainOf(r.v.driverLog, "P0"), k13) == (g13 == 2 ? 1u : 0u));
+        CHECK(chainOf(r.v.driverLog, "P0") == chainOf(r.v.driverLog, "P1"));  // the twin has the game's features
+    }
+
+    gTest = "present: the game's Vulkan 1.3 features leave synchronization2 off -> routing off, its chain unchanged";
+    gOpt = {};
+    gOpt.game13 = 1;
+    r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 0 && contains(r.info.routeNote, "leave synchronization2 off"));
+    CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && count(r.v.driverLog, kSync2) == 0);
+    CHECK(count(chainOf(r.v.driverLog, "P0"), k13) == 1);
+
+    gTest = "present: GPUs without synchronization2 -> routing off, nothing added";
+    gOpt = {};
+    gOpt.noSync2 = true;
+    r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 0 && contains(r.info.routeNote, "needs Vulkan 1.3 with synchronization2"));
+    CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && count(r.v.driverLog, kSync2) == 0);
+    checkStrict(r, frames, 0);
+
+    gTest = "present: the surface does not allow copies into its images -> GPU0 only";
+    gOpt = {};
+    gOpt.surfaceNoTransferDst = true;
+    r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "cannot take the link's copy"));
+    CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && r.info.linkHostBytes == 0);
+    CHECK(countLines(r.v.driverLog, "CreateSwapchainKHR D0 640x360 usage=0x10 ") == 1);  // the game's usage, unchanged
+    checkStrict(r, frames, 0);
+
+    gTest = "present: by default the swapchain's images also take transfer copies";
+    gOpt = {};
+    r = runRoute(frames);
+    CHECK(countLines(r.v.driverLog, "CreateSwapchainKHR D0 640x360 usage=0x12 ") == 1);
+
+    for (int dv = 0; dv < 2; ++dv) {
+        gTest = "present: the link's host memory import fails on D" + std::to_string(dv) + " -> GPU0 only, nothing left";
+        gOpt = {};
+        gOpt.failHostImportOnDevice = dv;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link for a swapchain could not be made"));
+        CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && r.info.linkHostBytes == 0);
+        CHECK(E.memory.empty() && E.buffers.empty() && E.images.empty());
+        checkStrict(r, frames, 0);
+    }
+
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        gTest = "present: from the game's transfer queue (another family) -> not crossed, seed " + std::to_string(seed);
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.presentViaTransfer = true;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 1 && contains(r.info.routeNote, "another queue family"));
+        CHECK(r.info.crossings == 0 && r.info.crossSkipped == frames / 2 && r.info.linkCopies == 0);
+        CHECK(countLines(r.v.driverLog, "QueuePresentKHR") == size_t(frames));
+    }
+
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        gTest = "present: no submit waits the acquire, the present does -> the copy-in still after it, seed " +
+                std::to_string(seed);
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.acquireInPresent = true;
+        r = runRoute(frames);
+        checkClean(r);  // incl. the fake's check: every copy into a swapchain image waits (through semaphores) its acquire
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.info.routeState == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
+        CHECK(r.info.acquireWaitsMoved == 0);
+
+        gTest = "present: no submit waits the acquire, FrameLink's copy-out fails -> GPU0 only, no wait lost, seed " +
+                std::to_string(seed);
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 4;
+        r = runRoute(frames);
+        CHECK(r.misuse.empty() && r.violations.empty());
+        for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+        for (auto& m : r.violations) std::fprintf(stderr, "  violation: %s\n", m.c_str());
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link failed") && r.info.crossings == 0);
+        CHECK(r.presentResults.size() == size_t(frames));
+    }
+    // The gate's own submit failing (the sixth on the order queue: frame 0's and frame 1's relays
+    // come first). The acquires go back to the game's present, which waits them itself.
+    gTest = "present: no submit waits the acquire, the gate's submit fails -> GPU0 only, nothing lost";
+    gOpt = {};
+    gOpt.acquireInPresent = true;
+    gOpt.failSubmitOnQueue = 100;
+    gOpt.failSubmitSkip = 5;
+    gOpt.failSubmitOnce = true;
+    r = runRoute(frames);
+    CHECK(contains(r.info.routeNote, "the wait for an acquire on the order queue failed") && r.info.routeState == 2);
+    CHECK(r.misuse.empty() && r.violations.empty() && r.info.crossings == 0);
+    for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+    CHECK(r.presentResults.size() == size_t(frames));
 
     gTest = "present: DXVK and vkd3d stay off with the gate's variables set";
     for (const char* engine : {"DXVK", "vkd3d"}) {

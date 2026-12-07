@@ -110,6 +110,7 @@ VkCommandBuffer makeCb(Device& d, VkCommandPool pool) {
                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
     VkCommandBuffer cb;
     O2G_CHECK(d.fn().AllocateCommandBuffers(d.handle(), &ai, &cb));
+    O2G_CHECK(d.prepareCommandBuffer(cb));
     return cb;
 }
 
@@ -231,30 +232,35 @@ void FrameLink::init() {
         shutdown();
         throw;
     }
-
-    srcPool_ = makePool(src_, src_.transfer().family);
-    dstPool_ = makePool(dst_, dst_.transfer().family);
-    srcTl_ = makeTimeline(src_);
-    dstTl_ = makeTimeline(dst_);
-    if (cfg_.timestamps) {
-        srcQp_ = makeQp(src_, 2 * cfg_.slots);
-        dstQp_ = makeQp(dst_, 2 * cfg_.slots);
-    }
-    for (uint32_t i = 0; i < cfg_.slots; ++i) {
-        auto s = std::make_unique<Slot>();
-        s->index = i;
-        s->offset = stride_ * i;
-        s->srcCb = makeCb(src_, srcPool_);
-        s->dstCb = makeCb(dst_, dstPool_);
-        if (cfg_.sync == SyncMode::SyncFd) {
-            VkExportSemaphoreCreateInfo es{VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, nullptr,
-                                           VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
-            VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &es};
-            O2G_CHECK(src_.fn().CreateSemaphore(src_.handle(), &ci, nullptr, &s->srcBin));
-            VkSemaphoreCreateInfo ci2{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-            O2G_CHECK(dst_.fn().CreateSemaphore(dst_.handle(), &ci2, nullptr, &s->dstBin));
+    try {  // a failure from here on destroys what was made (nothing was submitted)
+        srcPool_ = makePool(src_, src_.transfer().family);
+        dstPool_ = makePool(dst_, dst_.transfer().family);
+        srcTl_ = makeTimeline(src_);
+        dstTl_ = makeTimeline(dst_);
+        if (cfg_.timestamps) {
+            srcQp_ = makeQp(src_, 2 * cfg_.slots);
+            dstQp_ = makeQp(dst_, 2 * cfg_.slots);
         }
-        slots_.push_back(std::move(s));
+        for (uint32_t i = 0; i < cfg_.slots; ++i) {
+            auto s = std::make_unique<Slot>();
+            s->index = i;
+            s->offset = stride_ * i;
+            Slot& sl = *s;
+            slots_.push_back(std::move(s));  // owned before anything in it is made
+            sl.srcCb = makeCb(src_, srcPool_);
+            sl.dstCb = makeCb(dst_, dstPool_);
+            if (cfg_.sync == SyncMode::SyncFd) {
+                VkExportSemaphoreCreateInfo es{VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, nullptr,
+                                               VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+                VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &es};
+                O2G_CHECK(src_.fn().CreateSemaphore(src_.handle(), &ci, nullptr, &sl.srcBin));
+                VkSemaphoreCreateInfo ci2{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                O2G_CHECK(dst_.fn().CreateSemaphore(dst_.handle(), &ci2, nullptr, &sl.dstBin));
+            }
+        }
+    } catch (...) {
+        shutdown();
+        throw;
     }
     history_.resize(cfg_.slots * 4);
     historyId_.assign(cfg_.slots * 4, 0);

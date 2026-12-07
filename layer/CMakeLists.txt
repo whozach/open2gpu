@@ -11,12 +11,21 @@ endif()
 # Headers only: a layer must not link the Vulkan loader.
 find_path(VULKAN_HEADERS_DIR vulkan/vk_layer.h REQUIRED)
 
-add_library(VkLayer_open2gpu_afr SHARED src/afr_layer.cpp)
-target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${VULKAN_HEADERS_DIR})
+# core/link's FrameLink moves GPU1's frames to GPU0 (present path). Built in,
+# without core (O2G_LINK_NO_CORE): every Vulkan call goes through the
+# pointers the layer hands it, nothing is linked to a loader.
+set(O2G_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+find_package(Threads REQUIRED)
+add_library(VkLayer_open2gpu_afr SHARED src/afr_layer.cpp
+  ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/link_device.cpp
+  ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp)
+target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
+target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LINK_NO_CORE)
+target_link_libraries(VkLayer_open2gpu_afr PRIVATE Threads::Threads)
 set_target_properties(VkLayer_open2gpu_afr PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
-target_compile_options(VkLayer_open2gpu_afr PRIVATE -Wall -Wextra)
+target_compile_options(VkLayer_open2gpu_afr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(NOT WIN32)
   target_link_options(VkLayer_open2gpu_afr PRIVATE -Wl,--no-undefined -Wl,--as-needed
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/exports.map)
@@ -34,7 +43,6 @@ add_custom_command(TARGET VkLayer_open2gpu_afr POST_BUILD
 
 include(CTest)
 if(BUILD_TESTING)
-  find_package(Threads REQUIRED)
   # The test is the loader and the driver: no Vulkan loader, no GPU driver.
   add_executable(layer_unit tests/layer_unit.cpp)
   target_include_directories(layer_unit PRIVATE src ${VULKAN_HEADERS_DIR})

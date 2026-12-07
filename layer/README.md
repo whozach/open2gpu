@@ -9,6 +9,46 @@ game one GPU of a same-model pair, and on the fake driver only adds the link's
 extensions to the game's device and creates the twin device on the second
 GPU. Nothing has run on a real GPU yet.
 
+## For layer users
+
+**What it does.** Open2GPU's layer is meant to let a native Vulkan game use
+two graphics cards of the same model: every other frame is drawn on the
+second card and copied to the first, which shows it. Today that runs only on
+a fake test driver; on a real PC the layer does nothing a game can notice
+(see "Not done yet").
+
+**Off by default.** Installing the manifest does not turn it on. The Vulkan
+loader loads the layer only into a process that has `OPEN2GPU_AFR=1` in its
+environment, and even then the layer passes every call through unchanged
+until the development switch below is also set.
+
+**How to turn it on** (for testing; nothing to gain on a real game yet):
+
+1. Make the loader see the manifest ("How to load it" below).
+2. Start the game with `OPEN2GPU_AFR=1`, for example in Steam's launch
+   options `OPEN2GPU_AFR=1 %command%`.
+3. Only for development, on the fake driver: add `OPEN2GPU_AFR_TEST_HOOKS=1`.
+   This switch goes away once the layer really splits frames.
+
+**How to turn it off:** leave `OPEN2GPU_AFR` unset, or set
+`DISABLE_OPEN2GPU_AFR=1` ("How to turn it off" below lists every way).
+
+**What it never does:**
+
+- It does not change a game's code, files or memory: no hooks, patches or
+  injection into the game. It is an ordinary Vulkan layer, loaded by the
+  Vulkan loader through the documented layer interface, and it sees only the
+  Vulkan calls the game makes.
+- It does not hide from, get around or interfere with anti-cheat software.
+  A game whose anti-cheat does not allow Vulkan layers should be run without
+  it (`OPEN2GPU_AFR` unset or `DISABLE_OPEN2GPU_AFR=1`).
+- It does not load into games that did not ask for it, and does nothing in
+  games running through DXVK or VKD3D-Proton (they split work themselves).
+- With the switch off it changes nothing: every call reaches the driver with
+  the same arguments and the driver's result comes back unchanged (the tests
+  compare the driver's call log byte for byte).
+- It installs no driver, changes no system setting and needs no root rights.
+
 ## How to load it
 
 The layer is implicit: the Vulkan loader finds it through its manifest, and it
@@ -193,53 +233,97 @@ lanes; `afr_layer.cpp` makes them.
   copied into its twin, so a GPU1 frame runs empty command buffers. This is
   why the twin, and with it routing, is locked to the test driver.
 
-### Present path (step 5)
+### Present path (steps 5 and 6)
 
 `src/image_link.h` is the interface the present path uses to move an image
-from GPU1 to GPU0; `afr_layer.cpp` has the present hooks and, for now, one
-implementation of it, `LoopbackLink`.
+from GPU1 to GPU0; `afr_layer.cpp` has the present hooks and its
+implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
+(built into the layer from source, without linking the Vulkan loader).
 
 - **Stand-in images.** At `vkCreateSwapchainKHR` the layer makes, for each
   swapchain image, an image on GPU1 (same size, format and usage, plus
   transfer source, in device-local memory) and a binary "ready" semaphore on
   GPU0. If one cannot be made, nothing is left behind and the device goes
   GPU0-only (note: "the twin's images for a swapchain could not be made").
+- **The swapchain's images take the copy.** The layer adds transfer-
+  destination use to the game's swapchain when the surface allows it
+  (`vkGetPhysicalDeviceSurfaceCapabilitiesKHR`); otherwise the device goes
+  GPU0-only (note: "the swapchain's images cannot take the link's copy").
+- **One link per swapchain** (`FrameLinkAdapter`): a FrameLink from GPU1
+  (the twin's queue) to GPU0 (the order queue, so the copy-in runs in the
+  order lane and keeps the strict order; it is in the routed family, so no
+  queue-family ownership transfer), a pinned host ring of 3 slots of one
+  image each (`VK_EXT_external_memory_host`, imported into both devices),
+  sync_fd hand-offs between the GPUs. The link's command buffers get their
+  dispatch pointers from the loader's `pfnSetDeviceLoaderData`
+  (`ExternalDevice::setLoaderData`). If the link cannot be made (a missing
+  function, a failed import, no sync_fd), nothing of it is left and the
+  device goes GPU0-only (note: "the link for a swapchain could not be made
+  (...)").
+- **Layouts on GPU1.** The stand-ins start in `PRESENT_SRC_KHR`, the layout a
+  game frame leaves a swapchain image in [guess: for a stand-in the game
+  never sees, the layout its frame's commands leave; commands are not copied
+  into the twin yet]. Per crossing, on the twin's queue in order after the
+  frame: a barrier to `TRANSFER_SRC_OPTIMAL`, FrameLink's copy-out into the
+  ring, a barrier back. These barrier command buffers are recorded once
+  (simultaneous use) and signal the adapter's own timeline, which the
+  adapter's drain waits too.
 - **A GPU1 frame's present** (routing on and the frame's last batch ran on
-  GPU1): for each swapchain in the present, the link sends the stand-in
-  image. GPU1's side waits for the frame (`twinDone`), GPU0's side waits for
-  the hand-off and for the swapchain image to be free (`twinSeen`, the order
-  lane passed the frame's relays) and signals the link's `landed` timeline.
-  Then one batch on the order lane waits for the game's present semaphores,
-  any acquire semaphore of those images the game never waited, and `landed`;
-  it signals the image's ready semaphore and the layer's present timeline.
-  The present goes down on the game's queue and swapchain (GPU0 only) and
-  waits only the ready semaphore. Its result comes back unchanged. GPU0
-  frames, and presents while routing is off or GPU0-only, go down as the game
-  made them.
-- **LoopbackLink** has the shape of core/link's FrameLink with sync_fd
-  hand-offs (a GPU1 submit signals a binary semaphore, sync_fd export,
-  temporary import on GPU0, one wait) but no copy commands yet: no pixels
-  move. The FrameLink adapter is not built.
-- **Failures.** The link failing (a submit or a hand-off) puts the device
-  GPU0-only (note: "the link failed"); that present goes down as the game
-  made it. An acquire semaphore the game waited on another queue is no longer
-  the layer's to wait. A present returning `VK_ERROR_OUT_OF_DATE_KHR`,
-  `VK_SUBOPTIMAL_KHR` or `VK_ERROR_DEVICE_LOST` is passed back as is.
+  GPU1, presented from a queue of the routed family): for each swapchain in
+  the present, the link copies the stand-in into the ring (after the frame,
+  `twinDone`) and from the ring into the swapchain image on the order queue
+  (after the hand-off and once the image is free, `twinSeen`: the order lane
+  passed the frame's relays), leaving it in `PRESENT_SRC_KHR` and signalling
+  the link's timeline. An acquire semaphore of those images that no submit
+  waited (a game may wait it in its present only) is waited first, by a gate
+  batch on the order lane, and the copy-in waits the gate (a copy must not
+  write an image the presentation engine still has). Then one batch on the
+  order lane waits for the game's other present semaphores and every
+  image's copy-in; it signals the image's ready semaphore
+  and the layer's present timeline. The present goes down on the game's
+  queue and swapchain (GPU0 only) and waits only the ready semaphore. Its
+  result comes back unchanged. GPU0 frames, presents from another queue
+  family (counted in `crossSkipped`, note says so), and presents while
+  routing is off or GPU0-only go down as the game made them.
+- **synchronization2.** FrameLink records `vkCmdPipelineBarrier2` and submits
+  with `vkQueueSubmit2` on both devices. If the game's device does not enable
+  synchronization2, the layer adds `VkPhysicalDeviceSynchronization2Features`
+  to the game's device and the twin when the instance (the game's
+  `apiVersion`) and both GPUs are Vulkan 1.3 and support it. A game whose own
+  `VkPhysicalDeviceVulkan13Features` or synchronization2 struct leaves it off
+  gets no routing (its struct is not changed; note says so), and so do GPUs
+  without it.
+- **Failures.** The link failing in a send (a submit or a hand-off) puts the
+  device GPU0-only (note: "the link failed"); that present goes down as the
+  game made it. If the barrier after a copy cannot be submitted, that frame
+  still crosses and the link takes no more frames. If the gate's submit
+  fails, the device goes GPU0-only and the acquires stay the game's present's
+  to wait; if the link fails after the gate took them, the present waits the
+  ready batch (that image shows what GPU0 left in it). An acquire semaphore the
+  game waited on another queue is no longer the layer's to wait. A present
+  returning `VK_ERROR_OUT_OF_DATE_KHR`, `VK_SUBOPTIMAL_KHR` or
+  `VK_ERROR_DEVICE_LOST` is passed back as is.
 - **`vkDestroySwapchainKHR`**: the layer waits until the link landed this
-  swapchain's last image and its last ready batch ran, the driver destroys
-  the swapchain (retiring its presents), then the layer destroys the stand-in
-  images, their memory and the ready semaphores. If the wait fails they are
-  left in place.
+  swapchain's last image (and its GPU1 barriers ran) and its last ready batch
+  ran, the driver destroys the swapchain (retiring its presents), then the
+  layer shuts the link (its ring, imports, buffers, pools, semaphores) and
+  destroys the stand-in images, their memory and the ready semaphores. If
+  the wait fails they are left in place.
 - **Teardown** at `vkDestroyDevice`, in core/link/teardown.h's order: drain
-  the link, the presenter (its last ready batch, then the stand-ins of
-  swapchains the game left), the link's objects, (no quiet step, no
+  the links, the presenter (its last ready batch, then the stand-ins of
+  swapchains the game left), the links' objects, (no quiet step, no
   KeepAlive), then routing and the twin. A swapchain the game left keeps its
   ready semaphores: a queued present may still wait them and no wait covers a
-  present. A failed drain leaves the link's and the presenter's objects in
-  place (rule 2). The steps taken are in the layer's counters
-  (`lastTeardown`).
-- **Not yet:** pixels; the copy into the swapchain image; the frame is shown
-  as soon as its semaphores allow (no pacing).
+  present. A failed drain leaves the links' and the presenter's objects in
+  place (rule 2): a link FrameLink abandoned is kept, never destroyed, in a
+  process-wide list. The steps taken are in the layer's counters
+  (`lastTeardown`); `linkHostBytes` and `linkCopies` count the live rings and
+  the copies sent.
+- **Not yet:** a run on real GPUs (the copy commands are recorded and
+  submitted only on the fake drivers, which run no commands, so no pixels
+  have moved); formats other than 4-byte colour formats (the link then is
+  not made: GPU0-only); the frame is shown as soon as its semaphores allow
+  (no pacing).
 
 ## Tests (no GPU used)
 
@@ -290,7 +374,23 @@ implementation of it, `LoopbackLink`.
   device lost, the link failing, the acquire waited on another queue, a slow
   presentation engine, the device destroyed with its swapchain still there
   and with GPU1 hung (nothing in use is destroyed), no stand-in images, and
-  DXVK and vkd3d staying off.
+  DXVK and vkd3d staying off. The link (step 6): per crossing the fake driver
+  sees the copy-out on the twin's queue after the frame and the copy-in on
+  the order queue after the copy-out and before the present, with the image
+  layouts it expects (barriers, copy source and destination layouts); one
+  host ring imported on each device, freed at teardown; synchronization2
+  added to both devices (or the game's own kept, or routing off when the
+  game or the GPUs leave it off); transfer-destination use added to the
+  swapchain, or GPU0-only when the surface does not allow it; GPU0-only with
+  nothing left when the link cannot be made (failed host import on either
+  device, no command buffers on GPU1); a FrameLink submit or the barrier
+  after the copy failing; a present from another queue family not crossed; a
+  game that waits the acquire only in its present (the copy-in still after
+  the acquire, no semaphore waited twice), also with the link or the gate's
+  submit failing. The fake GPUs track Vulkan's happens-before through
+  semaphores (queue order alone orders nothing): a copy into a swapchain
+  image not ordered after that image's acquire, or a command pool destroyed
+  with a command buffer still pending, is misuse.
 - `tests/submit_plan_test.cpp`: the plan alone on the simulated GPUs: a
   random game (1-3 submits per frame, binary chains, a timeline across
   frames, fence-only submits, submits without signals, acquire and present),
@@ -310,7 +410,7 @@ implementation of it, `LoopbackLink`.
   | dxvk / vkd3d | `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, engine `DXVK` / `vkd3d` | loaded, pure pass-through |
   | loader_disable | `OPEN2GPU_AFR=1`, `VK_LOADER_LAYERS_DISABLE=VK_LAYER_OPEN2GPU_afr` | not loaded |
   | twin_created | `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, two GPUs reporting the test vendor ID | the game's device gets `VK_EXT_external_memory_host` (a name the fake driver reports), twin created through the real loader's callbacks, its queue dispatch set |
-  | routed | as twin_created, the fake driver with a second queue, semaphores and `VK_KHR_external_semaphore_fd`; the game enables timeline semaphores and uses a command buffer, a fence and two semaphores | submit routing on through the real loader: the order queue and the twin's command buffers get their dispatch pointers, frames 1 and 3 run on the twin's queue and cross over the loopback link (3 stand-in images), no wait the fake driver sees is unmet, every object is gone after teardown |
+  | routed | as twin_created, the fake driver with a second queue, semaphores and `VK_KHR_external_semaphore_fd`; the game enables timeline semaphores and uses a command buffer, a fence and two semaphores | submit routing on through the real loader: the order queue and the twin's command buffers get their dispatch pointers, frames 1 and 3 run on the twin's queue and cross over the FrameLink adapter (3 stand-in images; the fake driver reports Vulkan 1.3 with synchronization2, host-pointer import and surface capabilities; per crossing one copy-out on the twin's queue and one copy-in on the order queue, recorded only; a 3-slot host ring imported on both devices), no wait the fake driver sees is unmet, every object (buffers, memory, query pools too) is gone after teardown |
 
   Every case also checks that each acquire, submit and present reached the
   driver exactly once, the driver's results came back unchanged, everything
@@ -351,5 +451,6 @@ done
 
 - The twin device, and so submit routing and the present path, exist only
   on the fake driver; commands are not copied into the twin command buffers;
-  the link moves no pixels (loopback, no FrameLink adapter).
+  the link's copies are recorded and submitted only to the fake drivers (no
+  pixels have moved).
 - Nothing has run with a real driver or a real game.

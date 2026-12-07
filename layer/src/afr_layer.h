@@ -66,6 +66,8 @@ typedef struct O2gAfrDeviceInfo {
     uint64_t crossings;             // GPU1 frames' images sent to GPU0 over the link before their present
     uint64_t crossSkipped;          // GPU1 frames presented without crossing (see routeNote)
     uint64_t twinImages;            // live images on GPU1 that stand for swapchain images
+    uint64_t linkHostBytes;         // pinned host memory of the live links (core/link FrameLink, one per swapchain)
+    uint64_t linkCopies;            // copy-outs on GPU1 / copy-ins on GPU0 the links recorded
     char routeNote[128];
     char twinNote[256];
 } O2gAfrDeviceInfo;

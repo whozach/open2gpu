@@ -12,12 +12,14 @@
 #include <dlfcn.h>
 
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fake {
@@ -35,6 +37,7 @@ struct Obj {
 struct Device {
     Obj obj;  // must be first
     int pd = 0;
+    bool sync2 = false;  // synchronization2 enabled at creation
     std::vector<std::string> ext;
     Obj queues[2];                                        // index 0 of families 0 and 1
     std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<Obj>> more;  // other indices
@@ -96,7 +99,10 @@ struct Env {
     int failSubmitSkip = 0;       // ... after this many submits on it went through
     int failImportAt = -1;        // the n-th vkImportSemaphoreFdKHR (from 0) fails
     int imports = 0;
-    int failAllocOnDevice = -1;   // vkAllocateCommandBuffers on this device fails
+    bool failSubmitOnce = false;  // ... only that one submit fails
+    int failAllocOnDevice = -1;   // vkAllocateCommandBuffers on this device fails (from the game's first allocation on)
+    bool failAllocArmedByTest = false;     // ... from when the test sets gameAllocated itself
+    bool gameAllocated = false;
     int failImageOnDevice = -1;   // vkCreateImage on this device fails
     VkResult presentResult = VK_SUBOPTIMAL_KHR;  // what vkQueuePresentKHR returns
     int outOfDateAcquires = 0;    // the next n acquires return OUT_OF_DATE (a minimised window)
@@ -105,6 +111,14 @@ struct Env {
     // images and memory: handle -> device
     std::map<uint64_t, int> images, memory;
     std::map<uint64_t, uint64_t> boundTo;  // image -> memory
+    // the link's objects: buffers (handle -> device), host-pointer memory, recorded commands
+    std::map<uint64_t, int> buffers;
+    std::map<uint64_t, bool> hostMemory;            // memory imported from a host pointer
+    std::map<int, std::vector<std::string>> cbCmds;  // command buffer -> commands recorded since its begin
+    std::vector<std::string> copyLog;               // "Q<q> CB<n>: <commands>" for each submitted CB with commands
+    bool noSync2 = false;             // the GPUs do not support synchronization2 (configuration per game)
+    bool surfaceNoTransferDst = false;  // the surface does not allow transfer-destination swapchain images
+    int failHostImportOnDevice = -1;  // vkGetMemoryHostPointerPropertiesEXT fails on this device
     const void* belowLink = nullptr;  // the device link of the "layer below" the tested layer (set per game)
 
     void reset() {
@@ -134,17 +148,41 @@ struct Env {
         submitLog.clear();
         misuse.clear();
         failSubmitOnQueue = failImportAt = failAllocOnDevice = -1;
+        failAllocArmedByTest = false;
         failSubmitSkip = 0;
+        failSubmitOnce = false;
         failImageOnDevice = -1;
         presentResult = VK_SUBOPTIMAL_KHR;
         outOfDateAcquires = 0;
         slowPresents = false;
         hostWaitStall.clear();
+        buffers.clear();
+        hostMemory.clear();
+        cbCmds.clear();
+        copyLog.clear();
+        noSync2 = surfaceNoTransferDst = false;
+        failHostImportOnDevice = -1;
+        gameAllocated = false;
         images.clear();
         memory.clear();
         boundTo.clear();
         imports = 0;
+        acquireToken.clear();
+        copyNeeds.clear();
+        nextToken = 0;
+        sim.onRun = [this](int, const sim::Batch& b, const std::set<uint64_t>& deps) {
+            for (uint64_t c : b.cmdbufs) {
+                auto it = copyNeeds.find(c);
+                if (it != copyNeeds.end() && it->second && !deps.count(it->second))
+                    misuse.push_back("CB" + std::to_string(c) + " writes a swapchain image without waiting (through semaphores) for its acquire");
+            }
+        };
     }
+    // Happens-before for swapchain images: each acquire's token (per image index),
+    // and per command buffer that copies into a swapchain image the token it must wait for.
+    std::map<int, uint64_t> acquireToken;
+    std::map<uint64_t, uint64_t> copyNeeds;
+    uint64_t nextToken = 0;
     // Run the simulated GPUs until `done` or nothing can move.
     bool runUntil(const std::function<bool()>& done, bool presents = false, std::vector<int> stall = {}) {
         if (slowPresents && !presents) stall.push_back(kPresentQueue);
@@ -336,6 +374,13 @@ inline VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice p, const VkD
     d->obj = Obj{&E.keys[E.nextKey++], id};
     d->pd = pdIndex(p);
     for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) d->ext.emplace_back(ci->ppEnabledExtensionNames[i]);
+    for (auto* b = static_cast<const VkBaseInStructure*>(ci->pNext); b; b = b->pNext) {
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
+            d->sync2 |= reinterpret_cast<const VkPhysicalDeviceSynchronization2Features*>(b)->synchronization2 != 0;
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+            d->sync2 |= reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(b)->synchronization2 != 0;
+    }
+    if (d->sync2 && E.noSync2) E.misuse.push_back("synchronization2 enabled on a GPU without it");
     for (int qf = 0; qf < 2; ++qf) d->queues[qf] = Obj{kIcdMagic, id * 10 + qf};
     for (uint32_t i = 0; i < ci->queueCreateInfoCount; ++i) {
         uint32_t f = ci->pQueueCreateInfos[i].queueFamilyIndex & 1;
@@ -410,6 +455,18 @@ inline void submitToSim(VkQueue q, std::vector<sim::Batch> batches, VkFence f) {
         for (uint64_t c : b.cmdbufs) cbs += (cbs.empty() ? "" : ",") + std::string("CB") + std::to_string(c);
         logf(E.submitLog, "Q%d cb=[%s] wait=[%s] signal=[%s]", qid(q), cbs.c_str(), listOps(b.waits).c_str(),
              listOps(b.signals).c_str());
+        for (uint64_t c : b.cmdbufs) {
+            auto& cmds = E.cbCmds[static_cast<int>(c)];
+            for (auto& x : cmds) {  // a copy into a swapchain image: after this image's acquire
+                const size_t at = x.find("copyBufferToImage buffer");
+                const size_t sw = x.find("-> swap");
+                if (at == 0 && sw != std::string::npos) E.copyNeeds[c] = E.acquireToken[std::atoi(x.c_str() + sw + 7)];
+            }
+            if (cmds.empty()) continue;
+            std::string all;
+            for (auto& x : cmds) all += (all.empty() ? "" : "; ") + x;
+            logf(E.copyLog, "Q%d CB%d: %s", qid(q), static_cast<int>(c), all.c_str());
+        }
         for (auto& w : b.waits) w.sem = takeImport(w.sem);
         b.tag = b.cmdbufs.empty() ? -1 : static_cast<int>(b.cmdbufs[0]);  // the test finds the batch by its first CB
     }
@@ -418,7 +475,10 @@ inline void submitToSim(VkQueue q, std::vector<sim::Batch> batches, VkFence f) {
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) {
     logf(E.log, "QueueSubmit Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
-    if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) return VK_ERROR_DEVICE_LOST;
+    if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) {
+        if (E.failSubmitOnce) E.failSubmitOnQueue = -1;
+        return VK_ERROR_DEVICE_LOST;
+    }
     // a layer below finds its state through the dispatch pointer: one the loader never set is a crash there
     if (reinterpret_cast<Obj*>(q)->key == kIcdMagic) E.misuse.push_back("submit on a queue without a dispatch pointer");
     std::vector<sim::Batch> batches;
@@ -451,6 +511,10 @@ inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue q, uint32_t n, const V
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) {
     logf(E.log, "QueueSubmit2 Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
+    if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) {
+        if (E.failSubmitOnce) E.failSubmitOnQueue = -1;
+        return VK_ERROR_DEVICE_LOST;
+    }
     std::vector<sim::Batch> batches;
     for (uint32_t i = 0; i < n; ++i) {
         sim::Batch b;
@@ -595,6 +659,9 @@ inline VKAPI_ATTR VkResult VKAPI_CALL CreateCommandPool(VkDevice d, const VkComm
 }
 inline VKAPI_ATTR void VKAPI_CALL DestroyCommandPool(VkDevice d, VkCommandPool p, const VkAllocationCallbacks*) {
     if (p == VK_NULL_HANDLE) return;
+    const std::set<uint64_t> pending = E.sim.pendingCmdbufs();
+    for (auto& [c, pool] : E.cbPool)
+        if (pool == hnd(p) && pending.count(uint64_t(c))) E.misuse.push_back("destroy of a command pool with a pending CB" + std::to_string(c));
     for (auto& [c, pool] : E.cbPool)
         if (pool == hnd(p)) E.cbState[c] = -1;
     logf(E.log, "DestroyCommandPool D%d", dev(d)->obj.id);
@@ -607,7 +674,9 @@ inline VKAPI_ATTR VkResult VKAPI_CALL ResetCommandPool(VkDevice, VkCommandPool p
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo* ai,
                                                              VkCommandBuffer* out) {
-    if (dev(d)->obj.id == E.failAllocOnDevice) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    // (only once the game allocates: the link's own command buffers come first)
+    if (dev(d)->obj.id == 0 && !E.failAllocArmedByTest) E.gameAllocated = true;
+    if (dev(d)->obj.id == E.failAllocOnDevice && E.gameAllocated) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     std::string ids;
     for (uint32_t i = 0; i < ai->commandBufferCount; ++i) {
         int id = static_cast<int>(E.cmdbufs.size()) + 1;
@@ -630,6 +699,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer c, cons
     bool canReset = E.poolFlags[E.cbPool[cbid(c)]] & VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     if (st < 0 || st == 1 || (st != 0 && !canReset)) E.misuse.push_back("begin of CB" + std::to_string(cbid(c)) + " in state " + std::to_string(st));
     st = 1;
+    E.cbCmds[cbid(c)].clear();
     return VK_SUCCESS;
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL EndCommandBuffer(VkCommandBuffer c) {
@@ -641,7 +711,10 @@ inline VKAPI_ATTR VkResult VKAPI_CALL EndCommandBuffer(VkCommandBuffer c) {
 inline VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags) {
     int& st = E.cbState[cbid(c)];
     if (st < 0) E.misuse.push_back("reset of a freed CB");
+    if (st >= 0 && !(E.poolFlags[E.cbPool[cbid(c)]] & VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT))
+        E.misuse.push_back("reset of CB" + std::to_string(cbid(c)) + " from a pool without the reset flag");
     st = 0;
+    E.cbCmds[cbid(c)].clear();
     return VK_SUCCESS;
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice d, const VkImageCreateInfo* ci, const VkAllocationCallbacks*,
@@ -668,17 +741,29 @@ inline VKAPI_ATTR void VKAPI_CALL GetImageMemoryRequirements(VkDevice, VkImage, 
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice d, const VkMemoryAllocateInfo* ai,
                                                      const VkAllocationCallbacks*, VkDeviceMemory* out) {
-    if (ai->memoryTypeIndex != 1) E.misuse.push_back("image memory not device-local");
+    bool host = false;
+    for (auto* b = static_cast<const VkBaseInStructure*>(ai->pNext); b; b = b->pNext)
+        if (b->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) {
+            auto* hp = reinterpret_cast<const VkImportMemoryHostPointerInfoEXT*>(b);
+            host = true;
+            if (!hp->pHostPointer || (reinterpret_cast<uintptr_t>(hp->pHostPointer) & 4095) || (ai->allocationSize & 4095))
+                E.misuse.push_back("host pointer import not page aligned");
+        }
+    if (host ? ai->memoryTypeIndex != 2 : ai->memoryTypeIndex != 1)
+        E.misuse.push_back(host ? "host pointer import into a type that cannot take it" : "image memory not device-local");
     uint64_t h = 0x3E00000 + ++E.nextHandle;
     E.memory[h] = dev(d)->obj.id;
+    E.hostMemory[h] = host;
     *out = toHandle<VkDeviceMemory>(h);
-    logf(E.log, "AllocateMemory D%d type=%u", dev(d)->obj.id, ai->memoryTypeIndex);
+    logf(E.log, host ? "AllocateMemory D%d type=%u host" : "AllocateMemory D%d type=%u", dev(d)->obj.id,
+         ai->memoryTypeIndex);
     return VK_SUCCESS;
 }
 inline VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks*) {
     if (!m) return;
-    for (auto& [img, mem] : E.boundTo)
-        if (mem == hnd(m) && E.images.count(img)) E.misuse.push_back("memory freed before its image");
+    for (auto& [obj, mem] : E.boundTo)
+        if (mem == hnd(m) && (E.images.count(obj) || E.buffers.count(obj)))
+            E.misuse.push_back("memory freed before its image or buffer");
     E.memory.erase(hnd(m));
     logf(E.log, "FreeMemory D%d", dev(d)->obj.id);
 }
@@ -690,7 +775,10 @@ inline VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice d, VkImage i, VkD
 }
 inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* p) {
     *p = {};
-    p->memoryTypeCount = 2;
+    p->memoryTypeCount = 3;
+    p->memoryTypes[2].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                      VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // host pointer imports
+    p->memoryTypes[2].heapIndex = 1;
     p->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     p->memoryTypes[0].heapIndex = 1;
     p->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -703,8 +791,10 @@ inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceMemoryProperties(VkPhysicalDe
 inline VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR* ci,
                                                          const VkAllocationCallbacks*, VkSwapchainKHR* sc) {
     *sc = reinterpret_cast<VkSwapchainKHR>(uintptr_t(0x5C00 + ++E.nextSwapchain));
-    logf(E.log, "CreateSwapchainKHR D%d %ux%u -> S%llu", dev(d)->obj.id, ci->imageExtent.width, ci->imageExtent.height,
-         (unsigned long long)E.nextSwapchain);
+    logf(E.log, "CreateSwapchainKHR D%d %ux%u usage=0x%x -> S%llu", dev(d)->obj.id, ci->imageExtent.width,
+         ci->imageExtent.height, ci->imageUsage, (unsigned long long)E.nextSwapchain);
+    if ((ci->imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) && E.surfaceNoTransferDst)
+        E.misuse.push_back("swapchain usage the surface does not allow");
     return VK_SUCCESS;
 }
 inline VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice d, VkSwapchainKHR sc, const VkAllocationCallbacks*) {
@@ -738,9 +828,11 @@ inline VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImageKHR(VkDevice d, VkSwapchai
         return VK_ERROR_OUT_OF_DATE_KHR;
     }
     if (!E.runUntil([] { return E.sim.pending(kPresentQueue) < 3; }, true)) E.misuse.push_back("acquire: presents stuck");
-    if (sem != VK_NULL_HANDLE) E.sim.externalSignal(hnd(sem));
-    if (fence != VK_NULL_HANDLE) E.sim.fence(hnd(fence), true);
     *idx = E.nextImage++ % 3;
+    const uint64_t token = (1ull << 48) + ++E.nextToken;
+    E.acquireToken[int(*idx)] = sem != VK_NULL_HANDLE ? token : 0;  // a fence-only acquire: free on the host
+    if (sem != VK_NULL_HANDLE) E.sim.externalSignal(hnd(sem), 1, token);
+    if (fence != VK_NULL_HANDLE) E.sim.fence(hnd(fence), true);
     logf(E.log, "AcquireNextImageKHR D%d S%llu -> %u", dev(d)->obj.id, (unsigned long long)(scid(sc) - 0x5C00), *idx);
     return VK_SUCCESS;
 }
@@ -754,6 +846,146 @@ inline VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue q, const VkPresent
         s += "S" + std::to_string(scid(pi->pSwapchains[i]) - 0x5C00) + ":" + std::to_string(pi->pImageIndices[i]);
     logf(E.log, "QueuePresentKHR Q%d %s", qid(q), s.c_str());
     return E.presentResult;
+}
+
+// ---- the link's commands (core/link FrameLink): recorded, never run ------------------
+inline std::string imgName(uint64_t i) {
+    if (i >= 0x1A00 && i < 0x1A10) return "swap" + std::to_string(i - 0x1A00);
+    return E.images.count(i) ? "twin" + std::to_string(i & 0xFFFF) : "img?";
+}
+inline void record(VkCommandBuffer c, const std::string& cmd) {
+    if (E.cbState[cbid(c)] != 1) E.misuse.push_back(cmd + " recorded outside begin/end");
+    E.cbCmds[cbid(c)].push_back(cmd);
+}
+inline Device* deviceOfCb(VkCommandBuffer c) {
+    int pd = E.pools.count(E.cbPool[cbid(c)]) ? E.pools[E.cbPool[cbid(c)]] : -1;
+    for (auto& d : E.devices)
+        if (d->obj.id == pd) return d.get();
+    return nullptr;
+}
+inline VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer c, const VkDependencyInfo* di) {
+    Device* d = deviceOfCb(c);
+    if (!d || !d->sync2) E.misuse.push_back("vkCmdPipelineBarrier2 on a device without synchronization2");
+    std::string s = "barrier";
+    for (uint32_t i = 0; i < di->imageMemoryBarrierCount; ++i) {
+        const auto& b = di->pImageMemoryBarriers[i];
+        s += " " + imgName(hnd(b.image)) + ":" + std::to_string(b.oldLayout) + "->" + std::to_string(b.newLayout);
+    }
+    if (di->memoryBarrierCount) s += " memory";
+    record(c, s);
+}
+inline VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer c, VkImage img, VkImageLayout layout, VkBuffer buf,
+                                                       uint32_t n, const VkBufferImageCopy* r) {
+    char b[160];
+    std::snprintf(b, sizeof b, "copyImageToBuffer %s layout=%d -> buffer off=%llu %ux%u n=%u", imgName(hnd(img)).c_str(),
+                  layout, (unsigned long long)r[0].bufferOffset, r[0].imageExtent.width, r[0].imageExtent.height, n);
+    if (!E.buffers.count(hnd(buf))) E.misuse.push_back("copy into an unknown buffer");
+    record(c, b);
+}
+inline VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer c, VkBuffer buf, VkImage img, VkImageLayout layout,
+                                                       uint32_t n, const VkBufferImageCopy* r) {
+    char b[160];
+    std::snprintf(b, sizeof b, "copyBufferToImage buffer off=%llu -> %s layout=%d %ux%u n=%u",
+                  (unsigned long long)r[0].bufferOffset, imgName(hnd(img)).c_str(), layout, r[0].imageExtent.width,
+                  r[0].imageExtent.height, n);
+    if (!E.buffers.count(hnd(buf))) E.misuse.push_back("copy from an unknown buffer");
+    record(c, b);
+}
+inline VKAPI_ATTR void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer c, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy*) {
+    record(c, "copyBuffer");
+}
+inline VKAPI_ATTR void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool, uint32_t) {
+    record(c, "timestamp");
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice d, const VkBufferCreateInfo* ci, const VkAllocationCallbacks*,
+                                                   VkBuffer* out) {
+    bool ext = false;
+    for (auto* b = static_cast<const VkBaseInStructure*>(ci->pNext); b; b = b->pNext)
+        ext |= b->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    uint64_t h = 0xB000000 + ++E.nextHandle;
+    E.buffers[h] = dev(d)->obj.id;
+    *out = toHandle<VkBuffer>(h);
+    logf(E.log, "CreateBuffer D%d size=%llu external=%d", dev(d)->obj.id, (unsigned long long)ci->size, ext);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice d, VkBuffer b, const VkAllocationCallbacks*) {
+    if (!b) return;
+    if (!E.buffers.count(hnd(b))) E.misuse.push_back("destroy of an unknown buffer");
+    E.buffers.erase(hnd(b));
+    logf(E.log, "DestroyBuffer D%d", dev(d)->obj.id);
+}
+inline VKAPI_ATTR void VKAPI_CALL GetBufferMemoryRequirements(VkDevice, VkBuffer, VkMemoryRequirements* r) {
+    *r = {};
+    r->size = 1 << 20;
+    r->alignment = 4096;
+    r->memoryTypeBits = 0x7;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL BindBufferMemory(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize) {
+    if (E.buffers[hnd(b)] != dev(d)->obj.id || E.memory[hnd(m)] != dev(d)->obj.id)
+        E.misuse.push_back("buffer or memory of another device");
+    E.boundTo[hnd(b)] = hnd(m);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetMemoryHostPointerPropertiesEXT(VkDevice d, VkExternalMemoryHandleTypeFlagBits t,
+                                                                        const void*, VkMemoryHostPointerPropertiesEXT* p) {
+    if (dev(d)->obj.id == E.failHostImportOnDevice) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (t != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) E.misuse.push_back("host pointer of another handle type");
+    p->memoryTypeBits = 0x4;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateQueryPool(VkDevice, const VkQueryPoolCreateInfo*, const VkAllocationCallbacks*,
+                                                      VkQueryPool* out) {
+    *out = toHandle<VkQueryPool>(0x9000000 + ++E.nextHandle);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyQueryPool(VkDevice, VkQueryPool, const VkAllocationCallbacks*) {}
+inline VKAPI_ATTR void VKAPI_CALL ResetQueryPool(VkDevice, VkQueryPool, uint32_t, uint32_t) {}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t, void*,
+                                                          VkDeviceSize, VkQueryResultFlags) {
+    return VK_NOT_READY;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*,
+                                                      VkImageView* out) {
+    *out = toHandle<VkImageView>(0x7000000 + ++E.nextHandle);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*) {}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2* out) {
+    GetPhysicalDeviceProperties(p, &out->properties);
+    for (auto* b = static_cast<VkBaseOutStructure*>(out->pNext); b; b = b->pNext)
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)
+            reinterpret_cast<VkPhysicalDeviceExternalMemoryHostPropertiesEXT*>(b)->minImportedHostPointerAlignment = 4096;
+}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice p, VkPhysicalDeviceFeatures2* out) {
+    logf(E.log, "GetPhysicalDeviceFeatures2 P%d", pdIndex(p));
+    out->features = {};
+    for (auto* b = static_cast<VkBaseOutStructure*>(out->pNext); b; b = b->pNext) {
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
+            reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(b)->synchronization2 = !E.noSync2;
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+            reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(b)->synchronization2 = !E.noSync2;
+    }
+}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceExternalSemaphoreProperties(
+    VkPhysicalDevice, const VkPhysicalDeviceExternalSemaphoreInfo* in, VkExternalSemaphoreProperties* out) {
+    out->exportFromImportedHandleTypes = out->compatibleHandleTypes = out->externalSemaphoreFeatures = 0;
+    if (in->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT) {
+        out->compatibleHandleTypes = out->exportFromImportedHandleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        out->externalSemaphoreFeatures =
+            VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+    }
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice p, VkSurfaceKHR,
+                                                                             VkSurfaceCapabilitiesKHR* c) {
+    logf(E.log, "GetPhysicalDeviceSurfaceCapabilitiesKHR P%d", pdIndex(p));
+    *c = {};
+    c->minImageCount = 2;
+    c->maxImageCount = 3;
+    c->currentExtent = {640, 360};
+    c->maxImageArrayLayers = 1;
+    c->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                             (E.surfaceNoTransferDst ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    return VK_SUCCESS;
 }
 
 inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Gdpa(VkDevice, const char* n) {
@@ -803,6 +1035,23 @@ inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Gdpa(VkDevice, const char* n) {
         {"vkGetSwapchainImagesKHR", FAKE_FN(GetSwapchainImagesKHR)},
         {"vkAcquireNextImageKHR", FAKE_FN(AcquireNextImageKHR)},
         {"vkQueuePresentKHR", FAKE_FN(QueuePresentKHR)},
+        {"vkCmdPipelineBarrier2", FAKE_FN(CmdPipelineBarrier2)},
+        {"vkCmdPipelineBarrier2KHR", FAKE_FN(CmdPipelineBarrier2)},
+        {"vkCmdCopyImageToBuffer", FAKE_FN(CmdCopyImageToBuffer)},
+        {"vkCmdCopyBufferToImage", FAKE_FN(CmdCopyBufferToImage)},
+        {"vkCmdCopyBuffer", FAKE_FN(CmdCopyBuffer)},
+        {"vkCmdWriteTimestamp", FAKE_FN(CmdWriteTimestamp)},
+        {"vkCreateBuffer", FAKE_FN(CreateBuffer)},
+        {"vkDestroyBuffer", FAKE_FN(DestroyBuffer)},
+        {"vkGetBufferMemoryRequirements", FAKE_FN(GetBufferMemoryRequirements)},
+        {"vkBindBufferMemory", FAKE_FN(BindBufferMemory)},
+        {"vkGetMemoryHostPointerPropertiesEXT", FAKE_FN(GetMemoryHostPointerPropertiesEXT)},
+        {"vkCreateQueryPool", FAKE_FN(CreateQueryPool)},
+        {"vkDestroyQueryPool", FAKE_FN(DestroyQueryPool)},
+        {"vkResetQueryPool", FAKE_FN(ResetQueryPool)},
+        {"vkGetQueryPoolResults", FAKE_FN(GetQueryPoolResults)},
+        {"vkCreateImageView", FAKE_FN(CreateImageView)},
+        {"vkDestroyImageView", FAKE_FN(DestroyImageView)},
     };
     for (const F& e : t)
         if (!std::strcmp(n, e.n)) return e.f;
@@ -826,6 +1075,10 @@ inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Gipa(VkInstance inst, const char
         {"vkGetPhysicalDeviceMemoryProperties", FAKE_FN(GetPhysicalDeviceMemoryProperties)},
         {"vkEnumerateDeviceExtensionProperties", FAKE_FN(EnumerateDeviceExtensionProperties)},
         {"vkCreateDevice", FAKE_FN(CreateDevice)},
+        {"vkGetPhysicalDeviceProperties2", FAKE_FN(GetPhysicalDeviceProperties2)},
+        {"vkGetPhysicalDeviceFeatures2", FAKE_FN(GetPhysicalDeviceFeatures2)},
+        {"vkGetPhysicalDeviceExternalSemaphoreProperties", FAKE_FN(GetPhysicalDeviceExternalSemaphoreProperties)},
+        {"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", FAKE_FN(GetPhysicalDeviceSurfaceCapabilitiesKHR)},
     };
     for (const F& e : t)
         if (!std::strcmp(n, e.n)) return e.f;

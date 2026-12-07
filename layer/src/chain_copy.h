@@ -10,9 +10,11 @@
 
 #include <vulkan/vulkan.h>
 
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace o2g::layer {
