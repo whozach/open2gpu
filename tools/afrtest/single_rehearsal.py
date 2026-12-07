@@ -27,10 +27,10 @@ def fake_testing(tmp):
     shutil.copytree(os.path.join(FAKES, "tools"), os.path.join(t, "tools"))
     layer = os.path.join(tmp, "layer")
     os.makedirs(layer)
-    with open(os.path.join(layer, "o2g_layer.json"), "w") as f:
+    with open(os.path.join(layer, "VkLayer_open2gpu_afr.json"), "w") as f:   # the real manifest's file name
         f.write('{"file_format_version": "1.0.0", "layer": {"name": "VK_LAYER_OPEN2GPU_afr", '
-                '"library_path": "libo2g_afr_layer.so"}}\n')
-    with open(os.path.join(layer, "libo2g_afr_layer.so"), "w") as f:
+                '"library_path": "./libVkLayer_open2gpu_afr.so"}}\n')
+    with open(os.path.join(layer, "libVkLayer_open2gpu_afr.so"), "w") as f:
         f.write("SIMULATED layer library stand-in\n")
     return t, layer
 
@@ -57,14 +57,15 @@ def main():
         t, layer = fake_testing(tmp)
         env = runner_env(t, layer, sim)
         for cost in ("6ms", "12ms", "24ms"):
-            p = subprocess.run(["bash", os.path.join(HERE, "run_single_gpu.sh"), "--cost", cost, "--stage", "both",
-                                "--out", out], env=env, capture_output=True, text=True, timeout=900)
-            if p.returncode != 0:
-                print(f"run_single_gpu.sh {cost} failed (exit {p.returncode}):\n{p.stdout[-1500:]}{p.stderr[-800:]}")
-                return 1
+            for stage in ("c0", "both"):   # C0' (G4) and the timing runs (G3 then G5)
+                p = subprocess.run(["bash", os.path.join(HERE, "run_single_gpu.sh"), "--cost", cost, "--stage", stage,
+                                    "--out", out], env=env, capture_output=True, text=True, timeout=900)
+                if p.returncode != 0:
+                    print(f"run_single_gpu.sh {cost} {stage} failed (exit {p.returncode}):\n{p.stdout[-1500:]}{p.stderr[-800:]}")
+                    return 1
     with open(os.path.join(out, "SIMULATED"), "w") as f:
         f.write("single-GPU overhead rehearsal: run_single_gpu.sh with fake team tools and o2g_simrun; never evidence\n")
-    print(f"wrote {out} (3 costs x 30 runs through run_single_gpu.sh, SIMULATED)")
+    print(f"wrote {out} (3 costs x (2 C0' + 30 timing) runs through run_single_gpu.sh, SIMULATED)")
     return 0
 
 

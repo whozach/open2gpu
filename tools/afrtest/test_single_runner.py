@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU tests of run_single_gpu.sh (the single-GPU G3/G5 runner) with the fake team tools and fake afrtest of
+"""CPU tests of run_single_gpu.sh (the single-GPU G3/C0'/G5 runner) with the fake team tools and fake afrtest of
 single_fakes/ (o2g_simrun underneath): order of every call, ABBA, the arm's environment, what each run folder
 records, and every stop and refusal. No GPU, no driver, no real guard.
 
@@ -71,6 +71,12 @@ class Box:
                 time.sleep(0.05)
         threading.Thread(target=go, daemon=True).start()
 
+    def guard_env(self):
+        try:
+            return open(os.path.join(self.t, "guard_env.log")).read().splitlines()
+        except OSError:
+            return []
+
     def afr(self):
         return [c for c in self.calls if c.startswith("afrtest ")]
 
@@ -124,20 +130,66 @@ def tests(sim):
               and len(m["afrtest_sha256"]) == 64 and len(m["layer_sha256"]) == 64 and m["commit"]
               and "OPEN2GPU_AFR=1" in m["env"] and "VK_LOADER_DEBUG=layer" in m["env"], "run-meta.json records the run")
         r = os.path.join(b.series, "24ms/g5/r03-b")
-        check(all(os.path.exists(os.path.join(r, f)) for f in ("guard.rc", "guard.vm_running", "guard.vm_running.post",
+        check(all(os.path.exists(os.path.join(r, f)) for f in ("guard.rc", "guard.pre.rc", "guard.post.rc", "guard.vm_running", "guard.vm_running.post",
                                                                "loader.log", "app/frames.csv", "app/frames-detail.csv"))
-              and open(os.path.join(r, "guard.rc")).read() == "guard rc=0\n", "every run folder has the report's inputs")
+              and open(os.path.join(r, "guard.rc")).read() == "guard rc=0\n"
+              and open(os.path.join(r, "guard.pre.rc")).read() == "guard rc=0\n", "every run folder has the report's inputs")
         check(not os.path.exists(os.path.join(b.t, ".gpu-lock")), "slot released")
+        ge = b.guard_env()
+        check(len(ge) == 90 and all(x.endswith(" NVML=0 KIND=perf") for x in ge),
+              "every guard call (30 x pre, watch, post) gets GUARD_NVML=0 and RUN_KIND=perf")
         check(not any("verdict" in x.lower() for x in os.listdir(b.series)) and "Verdict" not in b.out,
               "verdict inputs only, no verdict text")
         rc = b.run("--cost", "24ms", "--stage", "g5")
         check(rc == 64 and "exists" in b.out and len(b.afr()) == 30, "a stage folder that exists: refused (no re-runs)")
 
+        # --- C0' (G4): RUN_KIND=correctness, --frames 300 --hash-every 1, both arms, allowed while a VM runs
+        b = box()
+        rc = b.run("--cost", "12ms", "--stage", "c0", "--dry-run")
+        check(rc == 0 and not b.calls and b.out.count("gpu-guard.sh pre") == 2 and "--hash-every 1" in b.out
+              and "GUARD_NVML=0" in b.out and "RUN_KIND=correctness" in b.out, f"c0 dry run: 2 runs printed (exit {rc})")
+        rc = b.run("--cost", "12ms", "--stage", "c0")
+        afr = b.afr()
+        check(rc == 0 and [c.split()[-1].split("/")[-2] for c in afr] == ["r01-a", "r01-b"]
+              and "AFR=1 " not in afr[0] and "AFR=1 " in afr[1], f"c0: r01-a then r01-b, OPEN2GPU_AFR=1 in B only (exit {rc})")
+        refuse = [c for c in b.calls if c.startswith("refuse")]
+        check(len(refuse) == 2 and all("KIND=correctness" in c and "--steps 584 --frames 300 --warmup 60 --inflight 2 "
+                                       "--ramp-s 1.5 --hash-every 1 --out" in c for c in refuse),
+              "c0: the refusal sees RUN_KIND=correctness and the C0' command")
+        ge = b.guard_env()
+        check(len(ge) == 6 and all(x.endswith(" NVML=0 KIND=correctness") for x in ge),
+              "c0: every guard call gets GUARD_NVML=0 and RUN_KIND=correctness")
+        m = b.meta("12ms/c0/r01-b")
+        rb = os.path.join(b.series, "12ms/c0/r01-b")
+        la = open(os.path.join(b.series, "12ms/c0/r01-a/loader.log")).read()
+        hashes = [r.split(",")[8] for r in open(os.path.join(rb, "app/frames-detail.csv")).read().splitlines()[1:]]
+        check(m["kind"] == "correctness" and m["stage"] == "c0" and "--hash-every 1" in m["command"]
+              and 'Insert instance layer "VK_LAYER_OPEN2GPU_afr"' in open(os.path.join(rb, "loader.log")).read()
+              and "VK_LAYER_OPEN2GPU_afr" not in la and "VkLayer_open2gpu_afr.json" in la and hashes and all(hashes),
+              "c0: run-meta says correctness; B's log inserts the layer, A's lists only the manifest file; every frame hashed")
+        rc = b.run("--cost", "12ms", "--stage", "c0")
+        check(rc == 64 and len(b.afr()) == 2, f"c0 folder exists: refused, no re-run (exit {rc})")
+        rc = b.run("--cost", "12ms", "--stage", "both")
+        check(rc == 0 and len(b.afr()) == 32, f"timing runs after C0' in the same series (exit {rc})")
+        b = box()
+        b.touch("GPU1_IN_VM")
+        rc = b.run("--cost", "24ms", "--stage", "c0")
+        r = os.path.join(b.series, "24ms/c0/r01-a")
+        check(rc == 0 and len(b.afr()) == 2 and open(os.path.join(r, "guard.vm_running")).read().strip() == "yes",
+              f"c0 while a VM runs: allowed, tagged vm_running yes (exit {rc})")
+        b = box()
+        b.touch("AFR_SLEEP", "2")
+        b.during_run("GPU1_IN_VM")
+        rc = b.run("--cost", "24ms", "--stage", "c0")
+        check(rc == 0 and len(b.afr()) == 2 and not os.path.exists(os.path.join(b.series, "24ms/c0/r01-a/guard.invalid")),
+              f"a VM starting during a C0' run: not invalid (correctness), the pair completes (exit {rc})")
+
         # --- refusals before anything starts
         for name, env in (("O2G_PACER set", {"O2G_PACER": "tick"}), ("OPEN2GPU_AFR inherited", {"OPEN2GPU_AFR": "1"}),
                           ("VK_LOADER_DEBUG set", {"VK_LOADER_DEBUG": "all"}),
                           ("VK_LOADER_LAYERS_DISABLE set", {"VK_LOADER_LAYERS_DISABLE": "~all~"}),
-                          ("O2G_GPU0 remap", {"O2G_GPU0": "0000:01:00.0"}), ("GPU_SAMPLING 5", {"GPU_SAMPLING": "5"})):
+                          ("O2G_GPU0 remap", {"O2G_GPU0": "0000:01:00.0"}), ("GPU_SAMPLING 5", {"GPU_SAMPLING": "5"}),
+                          ("GUARD_NVML=1", {"GUARD_NVML": "1"})):
             b = box()
             rc = b.run("--cost", "12ms", "--stage", "g3", **env)
             check(rc == 2 and not b.calls and not os.path.exists(b.series), f"{name}: refused, nothing called (exit {rc})")
@@ -175,7 +227,8 @@ def tests(sim):
         b = box()
         b.touch("PRE_RC", "1")
         rc = b.run("--cost", "12ms", "--stage", "g3")
-        check(rc == 3 and not b.afr(), f"guard pre refuses: nothing started (exit {rc})")
+        check(rc == 3 and not b.afr() and open(os.path.join(b.series, "12ms/g3/r01/guard.pre.rc")).read() == "guard rc=1\n",
+              f"guard pre refuses: nothing started, guard.pre.rc records it (exit {rc})")
         b = box()
         b.touch("POST_RC", "3")
         rc = b.run("--cost", "12ms", "--stage", "g3")
@@ -184,7 +237,8 @@ def tests(sim):
         b = box()
         b.touch("POST_RC", "2")
         rc = b.run("--cost", "12ms", "--stage", "g3")
-        check(rc == 0 and len(b.afr()) == 10, f"guard post rc 2 (correctable AER): logged, the series goes on (exit {rc})")
+        check(rc == 0 and len(b.afr()) == 10 and open(os.path.join(b.series, "12ms/g3/r10/guard.post.rc")).read()
+              == "guard rc=2\n", f"guard post rc 2 (correctable AER): guard.post.rc, the series goes on (exit {rc})")
         b = box()
         b.touch("AFR_RC", "1")
         rc = b.run("--cost", "12ms", "--stage", "g3")
@@ -244,10 +298,10 @@ def tests(sim):
 MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ("no ABBA", 'if [ $((i % 2)) -eq 1 ]; then runs+=', 'if true; then runs+='),
     ("arm B without the layer", 'if [ "$1" = b ]; then ENVW+=(OPEN2GPU_AFR=1); fi', ":"),
-    ("no loader debug", "RUN_KIND=perf GPU_SAMPLING=none VK_LOADER_DEBUG=layer", "RUN_KIND=perf GPU_SAMPLING=none"),
+    ("no loader debug", "RUN_KIND=$KIND GPU_SAMPLING=none VK_LOADER_DEBUG=layer", "RUN_KIND=$KIND GPU_SAMPLING=none"),
     ("no refusal call", '[ "$rrc" = 0 ] || { echo "REFUSED before', 'true || { echo "REFUSED before'),
     ("guard pre ignored", '[ "$grc" = 0 ] || { echo "STOP: guard pre', 'true || { echo "STOP: guard pre'),
-    ("no watch", 'env RUN_KIND=perf "$T/tools/gpu-guard.sh" watch "$run" "$pid"', "true"),
+    ("no watch", 'env "${GUARDW[@]}" "$T/tools/gpu-guard.sh" watch "$run" "$pid"', "true"),
     ("guard post rc 3 goes on", 'if [ "$prc" -ge 3 ]; then', 'if [ "$prc" -ge 4 ]; then'),
     ("invalid run goes on", 'if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then', "if false; then"),
     ("failed run goes on", 'if [ "$arc" != 0 ]; then echo "FAILED', 'if false; then echo "FAILED'),
@@ -261,6 +315,15 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ("no idle gap", '[ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || sleep "$w"', ":"),
     ("dry run runs", 'if [ "$DRY" = 1 ]; then', "if false; then"),
     ("exit code not recorded", '"exit_code": $arc,', '"exit_code": 0,'),
+    ("c0 as a timing kind", "c0) KIND=correctness ;;", "c0) KIND=perf ;;"),
+    ("c0 without hashes", "--ramp-s 1.5 --hash-every 1 --out", "--ramp-s 1.5 --out"),
+    ("c0 with the timing frame count", "--frames 300 --warmup", "--frames 2000 --warmup"),
+    ("c0 only one arm", 'runs+=("c0 r01-a a" "c0 r01-b b")', 'runs+=("c0 r01-a a")'),
+    ("guard with NVML", "GUARDW=(RUN_KIND=$KIND GUARD_NVML=0)", "GUARDW=(RUN_KIND=$KIND)"),
+    ("guard always told perf", "GUARDW=(RUN_KIND=$KIND GUARD_NVML=0)", "GUARDW=(RUN_KIND=perf GUARD_NVML=0)"),
+    ("GUARD_NVML=1 accepted", "case ${GUARD_NVML-0} in 0) ;;", "case ${GUARD_NVML-0} in *) ;;"),
+    ("no guard.pre.rc", 'echo "guard rc=$grc" > "$run/guard.pre.rc"', ":"),
+    ("no guard.post.rc", 'echo "guard rc=$prc" > "$run/guard.post.rc"', ":"),
     ("GPU_STOP not checked before a run", '[ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists - stopping', 'true || { echo "'),
 ]
 

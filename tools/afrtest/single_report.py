@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Open2GPU: the single-GPU overhead report (noise gate N0 and O1-O3 of the single-GPU runbook's
-pre-registered criteria). Exact order-statistic interval, no random numbers: an independent re-implementation
-must give the same numbers (numbers.tsv).
+"""Open2GPU: the single-GPU overhead report (correctness C0', noise gate N0 and O1-O3 of the single-GPU
+runbook's pre-registered criteria, and the overall claim "AFR off costs nothing"). Exact order-statistic
+interval, no random numbers: an independent re-implementation must give the same numbers (numbers.tsv).
 
 usage: single_report.py SERIES [--allow-simulated]
 Layout (one folder per cost, each cost its own series; run_single_gpu.sh writes it):
   SERIES/<cost>/g3/rNN/            10 runs of the A-arm command (noise gate N0)
   SERIES/<cost>/g5/rNN-a/, rNN-b/  10 pairs in ABBA order, A = no layer, B = the layer loaded with AFR off
+  SERIES/<cost>/c0/rNN-a/, rNN-b/  C0' pairs (--frames 300 --hash-every 1, RUN_KIND=correctness), NN = 01..
   cost: 6ms | 12ms | 24ms (steps 291 | 584 | 1169); NN = 01..10
-Each run folder: app/frames.csv, app/frames-detail.csv, app/summary.json (afrtest), guard.rc,
+Each run folder: app/frames.csv, app/frames-detail.csv, app/summary.json (afrtest), guard.pre.rc (must be 0),
+guard.post.rc (0 or 2; both required), guard.rc (= post),
 guard.vm_running (yes|no), loader.log (VK_LOADER_DEBUG=layer output), run-meta.json (exit_code, kind, commit,
 afrtest_sha256, layer_sha256, desktop_shared).
 Counted frames = the frames listed in app/frames.csv (never 'frame >= warmup': with --ramp-s the ramp frames
@@ -23,9 +25,16 @@ metric only if both are below its gate. Decision per metric: d(2) > margin FAIL;
 d(9) - d(2) > 2 x margin INCONCLUSIVE; else d(9) > margin FAIL; else PASS.
 Verdict scenes: 12ms and 24ms (both required). 6ms is a verdict scene only if its own N0 passes for every
 metric; otherwise it is shown for the record, no verdict.
-Exit: 0 every metric of every verdict scene PASS; 1 any FAIL or INCONCLUSIVE in a verdict scene; 2 NO VERDICT
-(a verdict scene missing or incomplete, bad layout or input); 7 simulated input (refused); 8 simulated with
---allow-simulated (rules computed, no verdict).
+C0' (every cost, every pair in c0/; every run counts, no replacements): per pair, the hash column of
+app/frames-detail.csv compared by frame number over the frames listed in each run's app/frames.csv. A pair
+PASSes with equal counted-frame counts, at least 200 common frames, a hash for every common frame in both runs
+and zero differences; any difference, a missing hash or fewer than 200 common frames is a FAIL. A missing or
+invalid C0' run (or no c0/ for a cost) is NO VERDICT. C0' = FAIL if any pair fails, else NO VERDICT if anything
+is missing, else PASS.
+Overall claim (first line): FAIL if C0' or any metric of a verdict scene FAILs; PASS if C0' and every metric of
+every verdict scene PASS; otherwise INCONCLUSIVE (exit 2 when something was missing or invalid).
+Exit: 0 PASS; 1 FAIL or INCONCLUSIVE; 2 no verdict (something missing or invalid, bad layout or input, none
+FAIL); 7 simulated input (refused); 8 simulated with --allow-simulated (rules computed, no verdict).
 SPDX-License-Identifier: MIT
 """
 import csv
@@ -45,6 +54,8 @@ N0_GATES = {"median": 1.0, "p99": 3.0, "low1": 3.0}  # % max-min spread of 10 ru
 LAYER = "VK_LAYER_OPEN2GPU_afr"
 METRICS = ("median", "p99", "low1")
 SAME_IN_A_COST = ("commit", "afrtest_sha256", "layer_sha256")
+C0_FIXED = dict(FIXED, frames=300, hash_every=1)
+C0_MIN_COMMON = 200
 
 
 class BadInput(Exception):
@@ -127,14 +138,15 @@ def spread(vals):
     return 100.0 * (max(vals) - min(vals)) / median(vals)
 
 
-def run_invalid(run, cost, arm):
-    """Why a run cannot be used (decided before its metrics are read), or ''. arm: 'g3', 'a' or 'b'."""
+def run_invalid(run, cost, arm, kind="perf"):
+    """Why a run cannot be used (decided before its metrics are read), or ''. arm: 'g3', 'a' or 'b'.
+    kind 'correctness' (C0'): the C0' command, and a VM may run (the runbook allows it); every other rule holds."""
     try:
         cfg = load_json(os.path.join(run, "app", "summary.json")).get("config") or {}
         meta = load_json(os.path.join(run, "run-meta.json"))
     except BadInput as e:
         return str(e)
-    want = dict(FIXED, steps=COSTS[cost])
+    want = dict(C0_FIXED if kind == "correctness" else FIXED, steps=COSTS[cost])
     for k, v in want.items():
         have = cfg.get(k)
         try:
@@ -148,8 +160,8 @@ def run_invalid(run, cost, arm):
         return "exit code not recorded"
     if rc != 0:
         return f"exit code {rc}"
-    if meta.get("kind") != "perf":
-        return f"run kind {meta.get('kind')!r} (a timing run is 'perf')"
+    if meta.get("kind") != kind:
+        return f"run kind {meta.get('kind')!r} (this stage needs {kind!r})"
     if meta.get("desktop_shared") not in ("yes", "no"):
         return "desktop-shared tag not recorded"
     for k in SAME_IN_A_COST:
@@ -162,10 +174,18 @@ def run_invalid(run, cost, arm):
         return "guard.rc missing or unreadable"
     if g not in (0, 2):
         return f"guard rc={g}"
+    for name, ok in (("guard.pre.rc", (0,)), ("guard.post.rc", (0, 2))):
+        try:
+            with open(os.path.join(run, name)) as f:
+                gv = int(f.read().split("=")[-1])
+        except (OSError, ValueError):
+            return f"{name} missing or unreadable"
+        if gv not in ok:
+            return f"{name} rc={gv}"
     for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):
-        if os.path.lexists(os.path.join(run, mark)):
+        if os.path.lexists(os.path.join(run, mark)) and (kind == "perf" or mark != "GPU1_IN_VM"):
             return f"marked {mark}"
-    for name in ("guard.vm_running", "guard.vm_running.post"):
+    for name in ("guard.vm_running", "guard.vm_running.post") if kind == "perf" else ():
         try:
             with open(os.path.join(run, name)) as f:
                 vm = f.read().strip()
@@ -187,6 +207,84 @@ def run_invalid(run, cost, arm):
     return ""
 
 
+def counted_hashes(run):
+    """{frame: hash} for the counted frames (app/frames.csv); a frame without a hash maps to ''."""
+    fp, dp = os.path.join(run, "app", "frames.csv"), os.path.join(run, "app", "frames-detail.csv")
+    try:
+        with open(fp, newline="", encoding="utf-8") as f:
+            counted = [int(r["frame"]) for r in csv.DictReader(f)]
+        hashes = {}
+        with open(dp, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                hashes[int(r["frame"])] = (r["hash"] or "").strip()
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, csv.Error) as e:
+        raise BadInput(f"{run}: broken frame log ({type(e).__name__})") from None
+    if counted != sorted(set(counted)):
+        raise BadInput(f"{run}: frames.csv is not in frame order or repeats a frame")
+    return {x: hashes.get(x, "") for x in counted}
+
+
+def c0_pair(a, b):
+    """(PASS|FAIL, why) for one C0' pair of valid runs."""
+    ha, hb = counted_hashes(a), counted_hashes(b)
+    common = sorted(set(ha) & set(hb))
+    if len(ha) != len(hb):
+        return "FAIL", f"counted frames differ ({len(ha)} A, {len(hb)} B)"
+    if len(common) < C0_MIN_COMMON:
+        return "FAIL", f"{len(common)} common frames (at least {C0_MIN_COMMON})"
+    nohash = [x for x in common if not ha[x] or not hb[x]]
+    if nohash:
+        return "FAIL", f"{len(nohash)} common frames without a hash (first: frame {nohash[0]})"
+    diff = [x for x in common if ha[x] != hb[x]]
+    if diff:
+        return "FAIL", f"{len(diff)} of {len(common)} common frames hash differently (first: frame {diff[0]})"
+    return "PASS", f"{len(common)} common frames, 0 differ"
+
+
+def report_c0(series, cost, lines):
+    """C0' for one cost: 'PASS' | 'FAIL' | 'NO VERDICT'."""
+    base = os.path.join(series, cost, "c0")
+    lines.append(f"## {cost} C0' (steps {COSTS[cost]})")
+    if not os.path.isdir(base):
+        lines.append(f"- c0/: missing (C0' runs for every cost)")
+        lines.append(f"{cost} C0': NO VERDICT")
+        return "NO VERDICT"
+    names = sorted(os.listdir(base))
+    nums = sorted({n[:3] for n in names if len(n) == 5 and n[0] == "r" and n[1:3].isdigit() and n[3:] in ("-a", "-b")})
+    problems = [f"c0/{n}: not a C0' run name (rNN-a|b)" for n in names if n[:3] not in nums or n[3:] not in ("-a", "-b")]
+    want = [f"r{i:02d}" for i in range(1, len(nums) + 1)]
+    if nums != want:
+        problems.append(f"c0 pairs {', '.join(nums) or 'none'}: they must be r01.. with no gap")
+    results, metas = [], {}
+    for n in nums:
+        ok = True
+        for arm in "ab":
+            run = os.path.join(base, f"{n}-{arm}")
+            if not os.path.isdir(run):
+                problems.append(f"c0/{n}-{arm}: missing")
+                ok = False
+                continue
+            why = run_invalid(run, cost, arm, "correctness")
+            if why:
+                problems.append(f"c0/{n}-{arm}: invalid ({why})")
+                ok = False
+            else:
+                metas[n + arm] = load_json(os.path.join(run, "run-meta.json"))
+        if ok:
+            res, why = c0_pair(os.path.join(base, f"{n}-a"), os.path.join(base, f"{n}-b"))
+            results.append(res)
+            lines.append(f"{cost} C0' {n}: {res} ({why})")
+    for k in SAME_IN_A_COST:
+        seen = sorted({str(md.get(k)) for md in metas.values()})
+        if len(seen) > 1:
+            problems.append(f"C0' runs differ in {k}: {', '.join(seen)} (one build)")
+    for p in problems:
+        lines.append(f"- {p}")
+    out = "FAIL" if "FAIL" in results else "NO VERDICT" if problems or not results else "PASS"
+    lines.append(f"{cost} C0': {out}")
+    return out
+
+
 def decide(d, margin, n0_ok):
     s = sorted(d)
     lo, hi = s[1], s[N_PAIRS - 2]
@@ -204,7 +302,7 @@ def fmt(x):
 
 
 def report_cost(series, cost, rows, lines):
-    """Returns ('PASS' | 'NOT PASS' | 'NO VERDICT', every N0 passed)."""
+    """Timing (G3/G5) of one cost: ('PASS' | 'FAIL' | 'INCONCLUSIVE' | 'NO VERDICT', every N0 passed)."""
     base = os.path.join(series, cost)
     problems = []
     g3dir, g5dir = os.path.join(base, "g3"), os.path.join(base, "g5")
@@ -216,7 +314,7 @@ def report_cost(series, cost, rows, lines):
             if name not in want:
                 problems.append(f"{sub}/{name}: not a run of this series")
     for name in sorted(os.listdir(base)):
-        if name not in ("g3", "g5"):
+        if name not in ("g3", "g5", "c0"):
             problems.append(f"{name}: not part of the series layout")
     metas = {}
 
@@ -260,7 +358,7 @@ def report_cost(series, cost, rows, lines):
     if problems or any(len(v) != N_N0 for v in g3vals.values()) or any(len(v) != N_PAIRS for v in pairs.values()):
         lines.append(f"{cost}: NO VERDICT - every planned run must be valid (no replacement runs)")
         return "NO VERDICT", False
-    out, all_n0 = "PASS", True
+    found, all_n0 = set(), True
     for m in METRICS:
         s3, sa = spread(g3vals[m]), spread(avals[m])
         n0_ok = s3 < N0_GATES[m] and sa < N0_GATES[m]
@@ -272,8 +370,9 @@ def report_cost(series, cost, rows, lines):
         lines.append(f"{cost} {m}: [d(2), d(9)] = [{lo:+.3f}%, {hi:+.3f}%], margin +{MARGINS[m]:.1f}%, "
                      f"N0 spread G3 {s3:.3f}% / G5-A {sa:.3f}% ({'pass' if n0_ok else 'FAIL'} < {N0_GATES[m]:.1f}%): "
                      f"{verdict}")
-        if verdict != "PASS":
-            out = "NOT PASS"
+        found.add(verdict.split()[0])
+    out = "FAIL" if "FAIL" in found else "INCONCLUSIVE" if "INCONCLUSIVE" in found else "PASS"
+    lines.append(f"{cost}: {out}")
     return out, all_n0
 
 
@@ -298,9 +397,13 @@ def main(argv):
         print(f"Verdict: REFUSED - simulated input ({len(sim)} folders); never a verdict")
         return 7
     rows, lines = [], []
-    results, scenes, record = {}, [], []
+    results, scenes, record, c0 = {}, [], [], {}
     try:
+        for c in COSTS:
+            c0[c] = report_c0(series, c, lines)
         for c in [c for c in COSTS if c in costs]:
+            if c not in VERDICT_COSTS and not any(os.path.isdir(os.path.join(series, c, s)) for s in ("g3", "g5")):
+                continue   # a cost with C0' runs only: no timing scene
             results[c], n0_all = report_cost(series, c, rows, lines)
             if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):
                 scenes.append(c)
@@ -315,17 +418,21 @@ def main(argv):
         for r in rows:
             f.write("\t".join(r) + "\n")
     missing = [c for c in VERDICT_COSTS if c not in results]
+    c0_all = "FAIL" if "FAIL" in c0.values() else "PASS" if all(v == "PASS" for v in c0.values()) else "NO VERDICT"
+    parts = [f"C0' {c0_all}"] + [f"{c}: {results[c]}" for c in scenes] + [f"{c}: verdict scene missing" for c in missing]
     rec = f"; for the record, no verdict: {', '.join(f'{c} ({results[c]})' for c in record)}" if record else ""
+    every = [c0_all] + [results[c] for c in scenes]
+    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec
     if stray:
         v, rc = f"NO VERDICT (single GPU) - not a pre-registered cost: {', '.join(stray)}", 2
-    elif missing:
-        v, rc = f"NO VERDICT (single GPU) - verdict scene missing: {', '.join(missing)}", 2
-    elif any(results[c] == "NO VERDICT" for c in scenes):
-        v, rc = "NO VERDICT (single GPU) - " + ", ".join(f"{c}: {results[c]}" for c in scenes) + rec, 2
-    elif all(results[c] == "PASS" for c in scenes):
-        v, rc = "PASS (single GPU, pass-through costs nothing within the margins) at " + ", ".join(scenes) + rec, 0
+    elif "FAIL" in every:
+        v, rc = "FAIL " + what, 1
+    elif not missing and all(x == "PASS" for x in every):
+        v, rc = "PASS " + what, 0
+    elif missing or "NO VERDICT" in every:
+        v, rc = "INCONCLUSIVE, no verdict " + what, 2
     else:
-        v, rc = "NOT PASS (single GPU) - " + ", ".join(f"{c}: {results[c]}" for c in scenes) + rec, 1
+        v, rc = "INCONCLUSIVE " + what, 1
     if sim:
         print(f"Verdict: SIMULATED (rules computed: {v}; NOT a verdict)")
         rc = 8

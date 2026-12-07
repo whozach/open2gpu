@@ -6,6 +6,7 @@
 T=$(cd "$(dirname "$0")/.." && pwd)
 mode=$1 dir=${2:-}
 echo "guard $mode ${dir##*/series/} ${3:-}" >> "$T/calls.log"
+echo "$mode NVML=${GUARD_NVML-unset} KIND=${RUN_KIND-unset}" >> "$T/guard_env.log"
 vm() { [ -e "$T/GPU1_IN_VM" ] && echo yes || echo no; }
 case $mode in
   pre) mkdir -p "$dir"; vm > "$dir/guard.vm_running"

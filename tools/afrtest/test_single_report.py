@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CPU tests of single_report.py (the single-GPU overhead report): the metric and interval definitions on
-known answers, the decision order, and the report on a simulated series (single_rehearsal.py) with every
-validity rule broken once.
+known answers, the decision order, C0' and the overall claim, and the report on a simulated series
+(single_rehearsal.py) with every validity rule broken once.
 
 usage: python3 -I test_single_report.py PATH/TO/o2g_simrun [--mutants]
   --mutants: also break single_report.py in copies (MUTANTS) and require these tests to fail on each.
@@ -65,20 +65,40 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("B without the layer accepted", 'if arm == "b" and not inserted:', "if False:"),
     ("an A-arm run with the layer accepted", 'if arm != "b" and named:', "if False:"),
     ("a running VM accepted", 'if vm != "no":', "if False:"),
-    ("VM state at the end ignored", 'for name in ("guard.vm_running", "guard.vm_running.post"):', 'for name in ("guard.vm_running",):'),
+    ("VM state at the end ignored", 'for name in ("guard.vm_running", "guard.vm_running.post") if', 'for name in ("guard.vm_running",) if'),
     ("marks ignored", 'for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):', "for mark in ():"),
     ("guard rc 3 accepted", "if g not in (0, 2):", "if g > 3:"),
+    ("guard pre rc ignored", '(("guard.pre.rc", (0,)), ("guard.post.rc", (0, 2)))', '(("guard.post.rc", (0, 2)),)'),
+    ("guard post rc ignored", '(("guard.pre.rc", (0,)), ("guard.post.rc", (0, 2)))', '(("guard.pre.rc", (0,)),)'),
+    ("guard pre rc 1 accepted", '("guard.pre.rc", (0,))', '("guard.pre.rc", (0, 1))'),
     ("config not checked", "        if not same:\n            return f\"config", "        if False:\n            return f\"config"),
     ("a failed program accepted", "    if rc != 0:\n        return f\"exit code", "    if False:\n        return f\"exit code"),
     ("a missing exit code accepted", "    if not isinstance(rc, int) or isinstance(rc, bool):\n        return \"exit code not recorded\"",
      "    if False:\n        return \"exit code not recorded\""),
-    ("run kind ignored", 'if meta.get("kind") != "perf":', "if False:"),
+    ("run kind ignored", 'if meta.get("kind") != kind:', "if False:"),
     ("desktop tag ignored", 'if meta.get("desktop_shared") not in ("yes", "no"):', "if False:"),
-    ("two builds in one series accepted", "if len(seen) > 1:", "if False:"),
+    ("two builds in one series accepted", "if len(seen) > 1:\n            problems.append(f\"runs differ",
+     "if False:\n            problems.append(f\"runs differ"),
+    ("two builds in one C0' accepted", "if len(seen) > 1:\n            problems.append(f\"C0' runs differ",
+     "if False:\n            problems.append(f\"C0' runs differ"),
     ("replacement runs accepted", "            if name not in want:", "            if False:"),
     ("6ms always a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if True:"),
     ("6ms never a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if c in VERDICT_COSTS:"),
-    ("a verdict scene may be missing", "    elif missing:", "    elif False:"),
+    ("C0' ignored in the claim", "every = [c0_all] + [results[c] for c in scenes]", "every = [results[c] for c in scenes]"),
+    ("a cost without C0' passes", 'else "PASS" if all(v == "PASS" for v in c0.values())',
+     'else "PASS" if all(v != "FAIL" for v in c0.values())'),
+    ("C0' hash differences ignored", "    if diff:\n", "    if False:\n"),
+    ("C0' missing hash accepted", "    if nohash:\n", "    if False:\n"),
+    ("C0' too few common frames accepted", "if len(common) < C0_MIN_COMMON:", "if False:"),
+    ("C0' frame counts not compared", "if len(ha) != len(hb):", "if False:"),
+    ("C0' only the first pair counts", 'out = "FAIL" if "FAIL" in results else', 'out = "FAIL" if results[:1] == ["FAIL"] else'),
+    ("C0' gap in the pairs accepted", "    if nums != want:\n", "    if False:\n"),
+    ("C0' with a VM refused", '("guard.vm_running", "guard.vm_running.post") if kind == "perf" else ()',
+     '("guard.vm_running", "guard.vm_running.post")'),
+    ("C0' read with the timing command", 'want = dict(C0_FIXED if kind == "correctness" else FIXED,', "want = dict(FIXED,"),
+    ("C0' FAIL hidden by a missing part", '    elif "FAIL" in every:\n', "    elif False:\n"),
+    ("a C0'-only cost read as a timing scene", "continue   # a cost with C0' runs only", "pass   #"),
+    ("INCONCLUSIVE reported as no verdict", 'elif missing or "NO VERDICT" in every:', "elif True:"),
     ("simulated input not refused", "if sim and not allow_sim:", "if False:"),
     ("simulated rules give a verdict", "        rc = 8\n", "        pass\n"),
     ("counted frames from frames-detail.csv", "t = [pres[x] for x in counted]", "t = [pres[x] for x in sorted(pres)]"),
@@ -171,7 +191,7 @@ def main():
               f"simulated series refused (exit {rc}), no numbers written")
         rc, out = report(base, "--allow-simulated")
         check(rc == 8 and "Verdict: SIMULATED (rules computed: PASS" in out and "\nVerdict: PASS" not in out
-              and "for the record, no verdict: 6ms (NOT PASS)" in out,
+              and "for the record, no verdict: 6ms (FAIL)" in out and "C0' PASS" in out,
               f"--allow-simulated: rules computed, never a verdict (exit {rc})")
         for needle in ("6ms median:", "FAIL (overhead shown)", "N0 spread", "12ms p99:", "24ms low1:"):
             check(needle in out, f"the report names {needle!r}")
@@ -215,14 +235,17 @@ def main():
         shutil.copytree(base, real)
         unsimulate(real)
         rc, out = report(real)
-        check(rc == 0 and "Verdict: PASS (single GPU, pass-through costs nothing within the margins) at 12ms, 24ms; "
-              "for the record, no verdict: 6ms (NOT PASS)" in out,
-              f"unmarked copy: 12 and 24 ms decide; 6 ms (its N0 fails) is for the record only (exit {rc})")
+        check(rc == 0 and "Verdict: PASS (single GPU, AFR off costs nothing within the margins) - C0' PASS, 12ms: PASS, "
+              "24ms: PASS; for the record, no verdict: 6ms (FAIL)" in out,
+              f"unmarked copy: C0', 12 and 24 ms decide; 6 ms (its N0 fails) is for the record only (exit {rc})")
+        check(all(f"{c} C0' r01: PASS (" in out for c in ("6ms", "12ms", "24ms")), "C0' read for every cost")
         only = os.path.join(tmp, "only")
         shutil.copytree(real, only)
-        shutil.rmtree(os.path.join(only, "6ms"))
+        for sub in ("g3", "g5"):
+            shutil.rmtree(os.path.join(only, "6ms", sub))   # 6 ms keeps its C0' runs (C0' needs every cost)
         rc, out = report(only)
-        check(rc == 0 and "Verdict: PASS (single GPU" in out, f"12 ms and 24 ms only: PASS (exit {rc})")
+        check(rc == 0 and "Verdict: PASS (single GPU" in out and "for the record" not in out,
+              f"C0' for every cost, timing at 12 ms and 24 ms only: PASS (exit {rc})")
 
         def broken(name, change, want_rc, needle):
             t = os.path.join(tmp, name.replace(" ", "-"))
@@ -278,6 +301,10 @@ def main():
         broken("GPU1_IN_VM mark", write(f"{G}/GPU1_IN_VM", "x\n"), 2, "marked GPU1_IN_VM")
         broken("guard rc 3", write(f"{A}/guard.rc", "guard rc=3\n"), 2, "guard rc=3")
         broken("guard rc missing", rm(f"{B}/guard.rc"), 2, "guard.rc missing")
+        broken("guard pre rc 1", write(f"{A}/guard.pre.rc", "guard rc=1\n"), 2, "guard.pre.rc rc=1")
+        broken("guard pre rc missing", rm(f"{G}/guard.pre.rc"), 2, "guard.pre.rc missing")
+        broken("guard post rc 3", write(f"{B}/guard.post.rc", "guard rc=3\n"), 2, "guard.post.rc rc=3")
+        broken("guard post rc missing", rm(f"{A}/guard.post.rc"), 2, "guard.post.rc missing")
         broken("other steps", cfg(B, steps=600), 2, "config steps=600 (the series fixes 584)")
         broken("calibrated run", cfg(A, steps=None), 2, "config steps=None")
         broken("pacer tick", cfg(G, pacer="tick"), 2, "config pacer=tick")
@@ -310,7 +337,8 @@ def main():
         slower("24ms/g3/r05")(t)
         rc, out = report(t)
         check(rc == 1 and "24ms median:" in out and "(FAIL < 1.0%): INCONCLUSIVE" in out
-              and "Verdict: NOT PASS (single GPU) - 12ms: PASS, 24ms: NOT PASS" in out,
+              and "Verdict: INCONCLUSIVE (single GPU, AFR off costs nothing within the margins) - C0' PASS, 12ms: PASS, "
+                  "24ms: INCONCLUSIVE" in out,
               f"a noisy G3 (one run 2% slower): the 24 ms median is INCONCLUSIVE, never PASS (exit {rc})")
 
         def meta(rel, **kw):
@@ -332,19 +360,22 @@ def main():
         broken("another commit in one run", meta(A, commit="0" * 40), 2, "runs differ in commit")
         broken("another layer build in one run", meta(B, layer_sha256="f" * 64), 2, "runs differ in layer_sha256")
         broken("a VM at the end of a run", write(f"{B}/guard.vm_running.post", "yes\n"), 2, "guard.vm_running.post 'yes'")
-        broken("a verdict scene missing", lambda t: shutil.rmtree(os.path.join(t, "24ms")), 2, "verdict scene missing: 24ms")
+        broken("a verdict scene missing", lambda t: shutil.rmtree(os.path.join(t, "24ms")), 2, "24ms: verdict scene missing")
         t = os.path.join(tmp, "noisy-g5a")
         shutil.copytree(only, t)
         slower("12ms/g5/r06-a")(t)  # both runs of pair 6 2% slower: its difference stays, only the A-run spread grows
         slower("12ms/g5/r06-b")(t)
         rc, out = report(t)
         ln = [x for x in out.splitlines() if x.startswith("12ms median:")]
-        check(rc == 1 and ln and "G5-A 2." in ln[0] and "(FAIL < 1.0%): INCONCLUSIVE" in ln[0] and "12ms: NOT PASS" in out,
+        check(rc == 1 and ln and "G5-A 2." in ln[0] and "(FAIL < 1.0%): INCONCLUSIVE" in ln[0] and "12ms: INCONCLUSIVE" in out,
               f"a noisy G5 A-arm (pair 6 2% slower in both arms): N0 fails on the A-runs only, INCONCLUSIVE (exit {rc})")
 
         def as_6ms(t, b_slower=None):  # a 6 ms scene whose N0 passes: the 12 ms runs relabelled
-            shutil.copytree(os.path.join(t, "12ms"), os.path.join(t, "6ms"))
+            for sub in ("g3", "g5"):
+                shutil.copytree(os.path.join(t, "12ms", sub), os.path.join(t, "6ms", sub))
             for dp, dn, fn in os.walk(os.path.join(t, "6ms")):
+                if os.path.relpath(dp, t).startswith(os.path.join("6ms", "c0")):
+                    continue
                 if "run-meta.json" in fn:
                     cfg(os.path.relpath(dp, t), steps=291)(t)
                     meta(os.path.relpath(dp, t), steps=291, cost="6ms")(t)
@@ -356,13 +387,111 @@ def main():
         shutil.copytree(only, t)
         as_6ms(t)
         rc, out = report(t)
-        check(rc == 0 and "at 6ms, 12ms, 24ms" in out, f"6 ms with its N0 passing is a verdict scene (exit {rc})")
+        check(rc == 0 and "C0' PASS, 6ms: PASS, 12ms: PASS, 24ms: PASS" in out,
+              f"6 ms with its N0 passing is a verdict scene (exit {rc})")
         t = os.path.join(tmp, "six-fail")
         shutil.copytree(only, t)
         as_6ms(t, 1.05)
         rc, out = report(t)
-        check(rc == 1 and "Verdict: NOT PASS (single GPU) - 6ms: NOT PASS, 12ms: PASS, 24ms: PASS" in out
+        check(rc == 1 and "Verdict: FAIL (single GPU, AFR off costs nothing within the margins) - C0' PASS, 6ms: FAIL, "
+              "12ms: PASS, 24ms: PASS" in out
               and "for the record" not in out, f"6 ms verdict scene with an overhead: NOT PASS (exit {rc})")
+
+        # --- C0' (correctness): every cost, every pair counts
+        CA, CB = "12ms/c0/r01-a", "12ms/c0/r01-b"
+
+        def detail_edit(rel, fn):  # fn(rows of frames-detail.csv, counted frame numbers) changes rows in place
+            def g(t):
+                p = os.path.join(t, rel, "app", "frames-detail.csv")
+                rows = list(csv.DictReader(open(p, newline="")))
+                counted = [int(r["frame"]) for r in csv.DictReader(open(os.path.join(t, rel, "app", "frames.csv")))]
+                fn(rows, counted)
+                with open(p, "w", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                    w.writeheader()
+                    w.writerows(rows)
+            return g
+
+        def set_hash(frame_pick, value):
+            def fn(rows, counted):
+                want = frame_pick(counted)
+                for r in rows:
+                    if int(r["frame"]) == want:
+                        r["hash"] = value
+            return fn
+
+        def common_frame(t):  # a frame counted in both runs of the 12 ms pair
+            fa = {int(r["frame"]) for r in csv.DictReader(open(os.path.join(t, CA, "app", "frames.csv")))}
+            fb = [int(r["frame"]) for r in csv.DictReader(open(os.path.join(t, CB, "app", "frames.csv")))]
+            return sorted(fa & set(fb))[100]
+
+        def c0_case(name, change, want_rc, needles):
+            t = os.path.join(tmp, "c0-" + name.replace(" ", "-").replace("'", ""))
+            shutil.copytree(only, t)
+            change(t)
+            rc, out = report(t)
+            ok = rc == want_rc and all(n in out for n in needles)
+            check(ok, f"C0' {name}: exit {rc} (want {want_rc})" + ("" if ok else f"\n{out[:1500]}"))
+
+        def one_hash_differs(t):
+            fr = common_frame(t)
+            detail_edit(CB, set_hash(lambda c: fr, "0000000000000000"))(t)
+        c0_case("one frame hashes differently", one_hash_differs, 1,
+                ["Verdict: FAIL (single GPU", "C0' FAIL", "12ms C0' r01: FAIL (1 of ", "hash differently"])
+
+        def one_hash_missing(t):
+            fr = common_frame(t)
+            detail_edit(CA, set_hash(lambda c: fr, ""))(t)
+        c0_case("a common frame without a hash", one_hash_missing, 1, ["C0' FAIL", "1 common frames without a hash"])
+        c0_case("counted frames differ", cut_frames(CB, 290), 1, ["C0' FAIL", "counted frames differ (300 A, 290 B)"])
+
+        def shifted(t):  # B's counted frames moved 150 frames later: only ~150 frames in common, every hash equal
+            fp = os.path.join(t, CB, "app", "frames.csv")
+            rows = list(csv.DictReader(open(fp, newline="")))
+            for r in rows:
+                r["frame"] = str(int(r["frame"]) + 150)
+            with open(fp, "w", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                w.writeheader()
+                w.writerows(rows)
+        c0_case("fewer than 200 common frames", shifted, 1, ["C0' FAIL", "common frames (at least 200)"])
+        c0_case("no c0 runs for a cost", lambda t: shutil.rmtree(os.path.join(t, "12ms", "c0")), 2,
+                ["Verdict: INCONCLUSIVE, no verdict (single GPU", "C0' NO VERDICT", "c0/: missing"])
+        c0_case("arm B without the layer", write(f"{CB}/loader.log", "no layer\n"), 2,
+                ["C0' NO VERDICT", "c0/r01-b: invalid (layer-loaded proof"])
+        c0_case("A naming the layer", write(f"{CA}/loader.log", 'Insert instance layer "VK_LAYER_OPEN2GPU_afr"\n'), 2,
+                ["C0' NO VERDICT", "c0/r01-a: invalid (layer-loaded proof"])
+        c0_case("a timing kind", meta(CB, kind="perf"), 2, ["run kind 'perf' (this stage needs 'correctness')"])
+        c0_case("2000 frames", cfg(CA, frames=2000), 2, ["c0/r01-a: invalid (config frames=2000 (the series fixes 300))"])
+        c0_case("no hashing", cfg(CB, hash_every=0), 2, ["config hash_every=0 (the series fixes 1)"])
+        c0_case("guard.invalid", write(f"{CB}/guard.invalid", "x\n"), 2, ["c0/r01-b: invalid (marked guard.invalid)"])
+
+        def vm_running(t):
+            for rel in (CA, CB):
+                for n in ("guard.vm_running", "guard.vm_running.post"):
+                    write(f"{rel}/{n}", "yes\n")(t)
+            write(f"{CA}/GPU1_IN_VM", "x\n")(t)
+        c0_case("with a VM running (allowed)", vm_running, 0, ["Verdict: PASS (single GPU", "12ms C0' r01: PASS"])
+
+        def second_pair(fail):
+            def f(t):
+                for a in "ab":
+                    shutil.copytree(os.path.join(t, f"12ms/c0/r01-{a}"), os.path.join(t, f"12ms/c0/r02-{a}"))
+                if fail:
+                    fr = common_frame(t)
+                    detail_edit("12ms/c0/r02-b", set_hash(lambda c: fr, "0000000000000000"))(t)
+            return f
+        c0_case("a second clean pair", second_pair(False), 0, ["12ms C0' r02: PASS", "Verdict: PASS (single GPU"])
+        c0_case("a second pair that fails (every run counts)", second_pair(True), 1,
+                ["12ms C0' r01: PASS", "12ms C0' r02: FAIL", "Verdict: FAIL (single GPU"])
+        c0_case("a gap in the pairs", lambda t: [shutil.copytree(os.path.join(t, f"12ms/c0/r01-{a}"),
+                                                                 os.path.join(t, f"12ms/c0/r03-{a}")) for a in "ab"], 2,
+                ["c0 pairs r01, r03: they must be r01.. with no gap", "C0' NO VERDICT"])
+        c0_case("half a pair", lambda t: shutil.copytree(os.path.join(t, CA), os.path.join(t, "12ms/c0/r02-a")), 2,
+                ["c0/r02-b: missing"])
+        c0_case("a stray name", lambda t: shutil.copytree(os.path.join(t, CA), os.path.join(t, "12ms/c0/extra")), 2,
+                ["c0/extra: not a C0' run name"])
+        c0_case("another build in one C0' run", meta(CB, layer_sha256="f" * 64), 2, ["C0' runs differ in layer_sha256"])
 
         def sim_summary(t):
             p = os.path.join(t, G, "app", "summary.json")

@@ -15,10 +15,14 @@ run=$(basename "$(dirname "$out")"); stage=$(basename "$(dirname "$(dirname "$ou
 i=$((10#$(echo "$run" | sed -n 's/^r\([0-9][0-9]\).*/\1/p')))
 if [ "$stage" = g3 ]; then seed=$((1000 * ci + i)); else seed=$((1000 * ci + 100 + 2 * i)); fi
 if [ "${OPEN2GPU_AFR:-}" = 1 ]; then seed=$((seed + 1)); else pct=5; fi
-if [ "${VK_LOADER_DEBUG:-}" = layer ]; then
+if [ "${VK_LOADER_DEBUG:-}" = layer ]; then  # the real loader's wording (loader 1.4.363, checked with no GPU)
   echo "SIMULATED loader output"
+  for m in "${VK_ADD_IMPLICIT_LAYER_PATH:-/nonexistent}"/*.json; do   # both arms: the manifest FILE is listed
+    [ -e "$m" ] && echo "[Vulkan Loader] LAYER:                $m"
+  done
   if [ "${OPEN2GPU_AFR:-}" = 1 ] && ls "${VK_ADD_IMPLICIT_LAYER_PATH:-/nonexistent}"/*.json >/dev/null 2>&1; then
-    echo 'LAYER: Insert instance layer "VK_LAYER_OPEN2GPU_afr" (simulated)'
+    echo '[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_OPEN2GPU_afr" (simulated)'
+    echo '[Vulkan Loader] INFO | LAYER:   Inserted device layer "VK_LAYER_OPEN2GPU_afr" (simulated)'
   fi
 fi
 [ -e "$T/AFR_IGNORE_TERM" ] && trap '' TERM
