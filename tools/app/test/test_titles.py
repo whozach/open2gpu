@@ -337,6 +337,55 @@ class TestTitles(Base):
         self.assertEqual(seen["ok"], len({f for f in files if f.startswith("ok-")}))
         self.assertEqual(seen["reject"], len({f for f in files if f.startswith("bad-")}))
 
+    def test_same_decision_as_the_core_tool(self):
+        """titles.decide() gives what the render build's own decide() gives (core/profile/o2g_profile decide), for
+        every title of every ok-*.json case: its exe as written, in other ASCII case, with a non-ASCII letter
+        changed in case, an exe no entry has, every API. The tool is $O2G_PROFILE_TOOL, else compiled here from
+        core/profile (CPU only; skipped without a C++ compiler)."""
+        import shutil
+        import subprocess
+        import tempfile
+        d = Path(os.environ.get("O2G_TITLE_CASES") or ROOT / "core/profile/cases")
+        tool = os.environ.get("O2G_PROFILE_TOOL", "")
+        tmp = tempfile.mkdtemp(prefix="o2g-decide-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        if not tool:
+            cxx = shutil.which(os.environ.get("CXX", "c++")) or shutil.which("g++") or shutil.which("clang++")
+            src = ROOT / "core/profile"
+            if not cxx or not (src / "o2g_profile.cpp").is_file() or not d.is_dir():
+                self.skipTest("no C++ compiler or no core/profile sources")
+            tool = os.path.join(tmp, "o2g_profile")
+            r = subprocess.run([cxx, "-std=c++17", "-O1", "-I", str(ROOT / "core"), str(src / "o2g_profile.cpp"),
+                                str(src / "title_profile.cpp"), "-o", tool], capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        n = 0
+        cases = sorted(d.glob("ok-*.json"))
+        self.assertTrue(cases)
+        # one more: a file name with a non-ASCII letter (only ASCII case is ignored, by both)
+        doc = json.loads((d / "ok-base.json").read_text(encoding="utf-8"))
+        doc["titles"][0]["match"]["exe"] = "\u00c9bauche.exe"
+        extra = Path(tmp) / "ok-nonascii.json"
+        extra.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        cases.append(extra)
+        for case in cases:
+            titles = self.T.parse(case.read_bytes())
+            exes = {e["match"]["exe"] for e in titles} or {"Nothing.exe"}
+            names = set()
+            for x in exes:
+                names |= {x, x.upper(), x.lower(), x.swapcase(), "Other-" + x}
+                names |= {x.replace(c, c.upper()) for c in x if not c.isascii() and c.upper() != c}
+            for exe in sorted(names):
+                for api in self.T.APIS:
+                    out = subprocess.run([tool, "decide", str(case), "--exe", exe, "--api", api],
+                                         capture_output=True, text=True, timeout=30).stdout
+                    on, why = self.T.decide(exe, api, titles)
+                    want = {"allowed": "afr on: allowed", "refused": "afr off: refused", "untested": "afr off: untested",
+                            "none": "afr off: no title profile entry"}[why]
+                    self.assertTrue(out.startswith(want) and (on == out.startswith("afr on")),
+                                    f"{case.name} {exe!r} {api}: app {why}, tool {out.strip()!r}")
+                    n += 1
+        self.assertGreater(n, 100)
+
     # ---------- what the app does with it ----------
     def test_a_refused_title_still_starts_on_one_gpu(self):
         from o2gapp import launcher, profiles, safety

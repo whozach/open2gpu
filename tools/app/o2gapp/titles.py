@@ -467,6 +467,17 @@ def match(name, titles=None):
             if e["match"]["exe"].translate(_ASCII_LOWER) == low]
 
 
+def decide(exe, api, titles=None):
+    """What the render build decides for `exe` (the program's file name) with `api`, as core/profile's decide():
+    (two_gpus, why) with why = "allowed" | "refused" | "untested" | "none" (no entry: one GPU). The first entry
+    with the same API and the same file name, ASCII case ignored, decides; only "allowed" splits frames."""
+    key = str(exe).translate(_ASCII_LOWER)
+    for e in (titles if titles is not None else current()):
+        if e["api"] == api and e["match"]["exe"].translate(_ASCII_LOWER) == key:
+            return e["afr"] == "allowed", e["afr"]
+    return False, "none"
+
+
 def for_profile(p, titles=None):
     """The entries for a profile: by its .exe (Windows games), or by the program of its command (Linux games)."""
     if p.kind == "wine":
