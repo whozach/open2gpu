@@ -34,8 +34,17 @@ keeps its upstream `LICENSE` and bundled licence files unchanged.
 Not affiliated with NVIDIA, AMD, Khronos, Valve or Microsoft, nor with the DXVK or vkd3d-proton projects;
 product names belong to their owners.
 
+## Project artwork
+
+| File | Where it comes from | Licence |
+|---|---|---|
+| `tools/app/packaging/open2gpu.svg` (the app icon, also the window and menu icon) | Written by hand as SVG code for this project, in the commit that added the app window (2026-12-06): a rounded square with two rounded bars and a bridge, in the app's own colours. No image generator, font, clip art, icon set or other picture was used or traced. | MIT, like the rest of the repository (the file says so). |
+
+Not checked: whether a similar mark is registered by someone else (part of the project name check, not done
+here).
+
 ## Open points
 
 - Binary releases (fork DLLs, an AppImage that bundles Python or PySide6) are not covered here. They are
   not made; if they ever are, each needs its own notices and licence texts, and this file grows with them.
-- The app icon (`tools/app/packaging/open2gpu.svg`) has no provenance note yet.
+  What a binary release needs is listed in [docs/release-binaries.md](docs/release-binaries.md).
