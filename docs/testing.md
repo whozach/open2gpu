@@ -76,6 +76,16 @@ temporary clone at base and requires exactly head's tree. Read-only on the
 fork; `--upstream` and `--license` go into `README.txt`. Its tests, on
 synthetic repositories: `python3 tools/ci/test_export_fork_patches.py`.
 
+Published series live in `patches/<fork>/` (`patches/README.md`: the folder
+convention, with the upstream `LICENSE` next to each series).
+`scripts/check-patches.py` checks them: a known fork and its licence (DXVK
+zlib, vkd3d-proton LGPL-2.1-or-later) in `README.txt` and `LICENSE`, no other
+files, `SHA256SUMS`, `series` and `BASE` consistent, every patch a
+zero-commit `format-patch` file by a GitHub noreply author, and no home path,
+other e-mail address or blocklist entry in a patch header or added line. An
+empty `patches/` passes; `release-check.sh` runs it. Its tests, on series
+exported from a synthetic fork: `python3 tools/ci/test_check_patches.py`.
+
 ## App and bench tests in CI
 
 `tools/ci/app-tests.sh` runs the app tests (`python3 -m test.run`) and the
