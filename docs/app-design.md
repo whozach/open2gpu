@@ -300,11 +300,11 @@ and is not passed to a launch.
 |---|---|---|---|
 | ok | both GPUs answer | GPU cards | allowed (other checks still apply) |
 | GPU work stopped | the stop file `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the GPU guard's folder) | amber banner; GPU readings paused, no NVML call at all | refused |
-| GPU1 in a virtual machine | the file `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to `GPU_STOP`) | amber banner (also on Games and Setup guide); GPU0 alone is read, no NVML call or sysfs read names GPU1 | refused, every launch (also "off" and smoke tests: they load the same DLLs, which list the GPUs) |
+| GPU1 in a virtual machine | the file `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to `GPU_STOP`), or `GPU1_VM_ONLY` next to it (GPU1 kept for a virtual machine for good) | amber banner (also on Games and Setup guide); GPU0 alone is read, no NVML call or sysfs read names GPU1 | refused, every launch (also "off" and smoke tests: they load the same DLLs, which list the GPUs) |
 | GPU down | a GPU's reading fails ("No answer" on its card), one NVML call has waited more than 5 s (the GPU is named), or only 1 of 2 GPUs is visible | red banner | refused |
 | no data | NVML missing or cannot open | amber line | allowed |
 
-  `run.sh` also checks the stop file and `GPU1_IN_VM` itself when it starts, and the GPU guard wraps every run
+  `run.sh` also checks the stop file, `GPU1_IN_VM` and `GPU1_VM_ONLY` itself when it starts, and the GPU guard wraps every run
   (section 4 of the app README). A run that is already going when `GPU_STOP` appears is not stopped by
   the app (it never signals a process on its own): readings pause, no new run starts, and Stop still works
   with the guard's post check (`test/test_e2e.py`, `test_gpu_stop_mid_run`).

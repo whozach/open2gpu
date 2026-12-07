@@ -15,7 +15,8 @@ is $O2G_GPU_STOP_FILE, else `GPU_STOP` in the folder above the guard's own folde
 
 GPU1_IN_VM: while it exists, GPU1 is handed to a virtual machine. No run starts (as with GPU_STOP), and
 `o2g-bench gpus` lists GPU0 alone: no NVML call names GPU1 and no sysfs file of it is read. Its place is
-$O2G_GPU1_IN_VM_FILE, else next to GPU_STOP. Only whoever runs the machine makes and removes it; the tools never do.
+$O2G_GPU1_IN_VM_FILE, else next to GPU_STOP. GPU1_VM_ONLY next to it (GPU1 kept for a virtual machine for
+good) counts the same. Only whoever runs the machine makes and removes them; the tools never do.
 """
 import os
 import subprocess
@@ -44,6 +45,7 @@ def resolve(path=None, disabled=False):
 
 STOP_NAME = "GPU_STOP"
 VM_NAME = "GPU1_IN_VM"
+VM_ONLY_NAME = "GPU1_VM_ONLY"
 
 
 def stop_file(guard=None):
@@ -65,9 +67,19 @@ def vm_file(guard=None):
     return os.path.join(os.path.dirname(f), VM_NAME) if f else ""
 
 
-def gpu1_in_vm(guard=None):
+def vm_files(guard=None):
+    """GPU1_IN_VM (vm_file) and GPU1_VM_ONLY next to it; [] when there is no way to know."""
     f = vm_file(guard)
-    return bool(f) and os.path.exists(f)
+    return [f, os.path.join(os.path.dirname(f), VM_ONLY_NAME)] if f else []
+
+
+def vm_file_set(guard=None):
+    """The first of vm_files() that exists, else ''."""
+    return next((f for f in vm_files(guard) if os.path.exists(f)), "")
+
+
+def gpu1_in_vm(guard=None):
+    return bool(vm_file_set(guard))
 
 
 def check_stop(guard=None):
@@ -76,7 +88,8 @@ def check_stop(guard=None):
     if f and os.path.exists(f):
         raise GuardError(f"{STOP_NAME} is set ({f}): no GPU run starts until it is removed")
     if gpu1_in_vm(guard):
-        raise GuardError(f"{VM_NAME} is set ({vm_file(guard)}): GPU1 is handed to a virtual machine; "
+        f = vm_file_set(guard)
+        raise GuardError(f"{os.path.basename(f)} is set ({f}): GPU1 is handed to a virtual machine; "
                          "no GPU run starts and nothing touches GPU1 until it is removed")
 
 

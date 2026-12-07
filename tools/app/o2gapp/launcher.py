@@ -25,6 +25,7 @@ REFUSED_TAG = "open2gpu: refused: "
 STOP_NAME = "GPU_STOP"       # while this file exists, no GPU run starts
 VM_NAME = "GPU1_IN_VM"       # while this file exists, GPU1 belongs to a virtual machine: nothing touches it,
                              # no run starts (made and removed only by whoever runs the machine, never by the app)
+VM_ONLY_NAME = "GPU1_VM_ONLY"  # the same, for a GPU1 kept for a virtual machine for good; next to GPU1_IN_VM
 REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs
@@ -151,9 +152,22 @@ def vm_file_for(guard):
     return str(Path(stop).parent / VM_NAME) if stop else ""
 
 
-def gpu1_in_vm(guard):
-    """The GPU1_IN_VM file's path while it exists, else ''."""
+def vm_files_for(guard):
+    """Every file that hands GPU1 to a virtual machine: GPU1_IN_VM (vm_file_for) and GPU1_VM_ONLY next to it."""
     f = vm_file_for(guard)
+    return [f, str(Path(f).parent / VM_ONLY_NAME)] if f else []
+
+
+def vm_file_set(guard):
+    """The first of vm_files_for() that exists, else vm_file_for() (where GPU1_IN_VM would be; '' = unknown).
+    The app's GPU1-in-a-VM state is "this path exists"."""
+    files = vm_files_for(guard)
+    return next((f for f in files if os.path.exists(f)), files[0] if files else "")
+
+
+def gpu1_in_vm(guard):
+    """The path of the GPU1_IN_VM or GPU1_VM_ONLY file while one exists, else ''."""
+    f = vm_file_set(guard)
     return f if f and os.path.exists(f) else ""
 
 
@@ -180,7 +194,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
     stopf = stop_file_for(guard)
     if check and stopf and os.path.exists(stopf):
         errs.append(t("launch.stop_set", path=stopf))
-    vmf = vm_file_for(guard)
+    vmf = vm_file_set(guard)
     if check and vmf and os.path.exists(vmf):
         errs.append(t("launch.gpu1_in_vm", path=vmf))
     if check and not procs.current().supported:
@@ -273,7 +287,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
         wrapped = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + wrapped
     out = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.",
            "set -u", f"cd {q(str(run_dir))} || exit 1"]
-    for f, name in ((stopf, STOP_NAME), (vmf, VM_NAME)):     # either may appear after planning
+    for f, name in [(stopf, STOP_NAME)] + [(v, Path(v).name) for v in vm_files_for(guard)]:   # any may appear after planning
         if f:
             out += [f"if [ -e {q(f)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=name))}; "
                     f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']

@@ -79,6 +79,35 @@ class TestGpu1InVm(Base):
         self.vm.write_text("Windows VM\n")
         self.assertEqual(launcher.gpu1_in_vm(""), str(self.vm))
 
+    def test_gpu1_vm_only_counts_the_same(self):
+        """GPU1_VM_ONLY (GPU1 kept for a virtual machine for good) next to GPU1_IN_VM: the same state."""
+        from o2gapp import checks, launcher, live, profiles
+        only = self.vm.parent / "GPU1_VM_ONLY"
+        self.assertEqual(launcher.vm_files_for(""), [str(self.vm), str(only)])
+        self.assertEqual(launcher.vm_file_set(""), str(self.vm))             # neither: where GPU1_IN_VM would be
+        self.assertEqual(launcher.gpu1_in_vm(""), "")
+        only.write_text("x")
+        self.assertEqual(launcher.vm_file_set(""), str(only))
+        self.assertEqual(launcher.gpu1_in_vm(""), str(only))
+        st = checks.gpu1_vm_state(profiles.Settings())
+        self.assertTrue(st["set"])
+        self.assertEqual(st["path"], str(only))
+        p = profiles.Profile(id="n", name="N", kind="native", command="true", enabled=False)
+        errs = launcher.plan(p, self.fake_build()).errors
+        self.assertTrue([e for e in errs if str(only) in e], errs)
+        sm = live.GpuSampler(lambda r: None, vm_file=lambda: launcher.vm_file_set(""))
+        self.assertTrue(sm.vm_set())
+        self.vm.write_text("x")                                               # both: GPU1_IN_VM is named first
+        self.assertEqual(launcher.vm_file_set(""), str(self.vm))
+        only.unlink()
+        self.vm.unlink()
+        self.assertFalse(sm.vm_set())
+        g = self.root / "t3/tools/guard.sh"
+        os.environ.pop("O2G_GPU1_IN_VM_FILE")
+        self.assertEqual(launcher.vm_files_for(str(g)), [str(self.root / "t3/GPU1_IN_VM"),
+                                                         str(self.root / "t3/GPU1_VM_ONLY")])
+        self.assertEqual(launcher.vm_files_for(""), [])
+
     # ---------- launches ----------
     def test_every_launch_is_refused(self):
         from o2gapp import launcher, profiles
@@ -114,17 +143,24 @@ class TestGpu1InVm(Base):
         pl = launcher.plan(p, s)
         self.assertEqual(pl.errors, [])
         self.assertIn("GPU1_IN_VM", pl.script)
-        self.vm.write_text("x")
-        r = launcher.Runner()
-        rec = r.start(pl, p)
-        for _ in range(100):
-            if not r.active():
-                break
-            time.sleep(0.05)
-        rec = launcher.read_record(rec["dir"])
-        self.assertEqual(rec["state"], "refused")
-        self.assertIn("GPU1_IN_VM", rec["refused"])
-        self.assertFalse((Path(rec["dir"]) / "ran").exists())
+        self.assertIn("GPU1_VM_ONLY", pl.script)
+        for f in (self.vm, self.vm.parent / "GPU1_VM_ONLY"):
+            with self.subTest(f.name):
+                pl = launcher.plan(p, s)
+                self.assertEqual(pl.errors, [])
+                f.write_text("x")
+                r = launcher.Runner()
+                rec = r.start(pl, p)
+                for _ in range(100):
+                    if not r.active():
+                        break
+                    time.sleep(0.05)
+                rec = launcher.read_record(rec["dir"])
+                self.assertEqual(rec["state"], "refused")
+                self.assertIn(f.name, rec["refused"])
+                self.assertFalse((Path(rec["dir"]) / "ran").exists())
+                f.unlink()
+                time.sleep(1.1)                                 # the next run gets its own folder (one per second)
 
     # ---------- GPU readings ----------
     def test_sampler_never_asks_about_gpu1(self):

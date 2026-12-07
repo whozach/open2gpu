@@ -353,7 +353,22 @@ class GuardHook(unittest.TestCase):
         os.environ.pop("O2G_GPU_STOP_FILE")
         os.environ.pop("O2G_GPU1_IN_VM_FILE", None)
         self.assertEqual(guard.vm_file("/x/testing/tools/g.sh"), "/x/testing/GPU1_IN_VM")
+        self.assertEqual(guard.vm_files("/x/testing/tools/g.sh"), ["/x/testing/GPU1_IN_VM", "/x/testing/GPU1_VM_ONLY"])
         self.assertFalse(guard.gpu1_in_vm("/x/testing/tools/g.sh"))
+
+    def test_gpu1_vm_only_refuses_the_same(self):
+        from o2gbench import guard
+        only = os.path.join(self.dir, "GPU1_VM_ONLY")
+        os.environ["O2G_GPU1_IN_VM_FILE"] = os.path.join(self.dir, "GPU1_IN_VM")
+        self.addCleanup(os.environ.pop, "O2G_GPU1_IN_VM_FILE", None)
+        made = FakeNvml.made
+        open(only, "w").close()
+        self.assertTrue(guard.gpu1_in_vm())
+        for extra in (["--guard", self.guard(0, 0)], ["--no-guard"]):
+            with self.assertRaisesRegex(guard.GuardError, "GPU1_VM_ONLY is set"):
+                self.run_cli(extra)
+        self.assertEqual(FakeNvml.made, made)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "run", "guard.calls")))
 
     def test_stop_file_next_to_guard_folder(self):
         from o2gbench import guard
@@ -633,15 +648,16 @@ class SeriesRunnerGpu1InVm(unittest.TestCase):
 
     def test_refused_while_the_file_exists(self):
         import tempfile
-        for with_stop_file in (True, False):
-            with self.subTest(next_to_gpu_stop=with_stop_file), tempfile.TemporaryDirectory() as d:
-                vm = os.path.join(d, "GPU1_IN_VM")
+        for with_stop_file, name in ((True, "GPU1_IN_VM"), (False, "GPU1_IN_VM"), (True, "GPU1_VM_ONLY"),
+                                     (False, "GPU1_VM_ONLY")):
+            with self.subTest(next_to_gpu_stop=with_stop_file, file=name), tempfile.TemporaryDirectory() as d:
+                vm = os.path.join(d, name)
                 extra = {"O2G_GPU_STOP_FILE": os.path.join(d, "GPU_STOP")} if with_stop_file \
-                    else {"O2G_GPU1_IN_VM_FILE": vm}
+                    else {"O2G_GPU1_IN_VM_FILE": os.path.join(d, "GPU1_IN_VM")}
                 open(vm, "w").close()
                 r = self.run_series(d, extra)
                 self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
-                self.assertIn("GPU1_IN_VM is set", r.stderr)
+                self.assertIn(name + " is set", r.stderr)
                 self.assertFalse(os.path.exists(os.path.join(d, "started")))
                 os.remove(vm)                                         # the control: the same call starts it
                 self.run_series(d, extra)

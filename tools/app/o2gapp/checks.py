@@ -69,7 +69,7 @@ def check_settings(s, sys_pci=None):
 def gpu1_vm_state(s):
     """Where GPU1_IN_VM would be and whether it is set: {"path", "set", "text"}. While it is set, GPU1 belongs
     to a virtual machine: nothing from Open2GPU touches it and no run starts."""
-    f = launcher.vm_file_for(launcher.guard_for(s))
+    f = launcher.vm_file_set(launcher.guard_for(s))
     if not f:
         return {"path": "", "set": False, "text": t("check.vm_unknown")}
     on = os.path.exists(f)

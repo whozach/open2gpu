@@ -23,7 +23,7 @@
 #   --no-guard         run without a guard (must be explicit)
 #   Stop file: while $O2G_GPU_STOP_FILE (default: GPU_STOP in the folder above the guard's folder)
 #   exists, nothing starts, and the series ends before its next GPU run. The same for GPU1_IN_VM
-#   ($O2G_GPU1_IN_VM_FILE, else next to GPU_STOP: GPU1 is handed to a virtual machine).
+#   ($O2G_GPU1_IN_VM_FILE, else next to GPU_STOP: GPU1 is handed to a virtual machine) and GPU1_VM_ONLY next to it.
 #   --gap-seconds N    idle time between GPU runs (default 10)
 # Env:   GPU_SAMPLING (docs/nvml-policy.md: no NVML call to GPU1 unless asked)
 #          none   no NVML at all: `--no-nvml` (sysfs link/AER only; util/VRAM/power not measured) (default)
@@ -98,7 +98,10 @@ VMF=${O2G_GPU1_IN_VM_FILE:-}
 [[ -z $VMF && -n $STOPF ]] && VMF="$(dirname "$STOPF")/GPU1_IN_VM"
 stop_set() {
     [[ -n $STOPF && -e $STOPF ]] && { echo "GPU_STOP is set ($STOPF): no GPU run starts" >&2; return 0; }
-    [[ -n $VMF && -e $VMF ]] && { echo "GPU1_IN_VM is set ($VMF): GPU1 is handed to a virtual machine; no GPU run starts" >&2; return 0; }
+    local v
+    for v in ${VMF:+"$VMF" "$(dirname "$VMF")/GPU1_VM_ONLY"}; do
+        [[ -e $v ]] && { echo "$(basename "$v") is set ($v): GPU1 is handed to a virtual machine; no GPU run starts" >&2; return 0; }
+    done
     return 1
 }
 stop_set && exit 6

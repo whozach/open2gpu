@@ -449,7 +449,7 @@ def cmd_gpus(a):
     nvml = nv.Nvml(gpu1_nvml=a.gpu1_nvml, gpu0_only=vm)
     print(f"driver {nvml.driver_version()}")
     if vm:
-        print(f"GPU1 is handed to a virtual machine ({gd.VM_NAME} is set): not listed, not read")
+        print(f"GPU1 is handed to a virtual machine ({os.path.basename(gd.vm_file_set(os.environ.get('O2G_GPU_GUARD') or None))} is set): not listed, not read")
     for i in range(nvml.count()):
         m = nvml.mem(i) or {}
         r = nvml.sample(i)

@@ -599,7 +599,7 @@ class Backend(QObject):
         return launcher.stop_file_for(launcher.guard_for(self._settings))
 
     def vm_file(self):
-        return launcher.vm_file_for(launcher.guard_for(self._settings))
+        return launcher.vm_file_set(launcher.guard_for(self._settings))
 
     def _update_gpu_state(self):
         st, text = self.sampler.health()
