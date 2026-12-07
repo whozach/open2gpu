@@ -8,7 +8,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from o2gbench import cli, frames, nvml, stats  # noqa: E402
+from o2gbench import cli, frames, nvml, report, stats  # noqa: E402
 
 DATA = os.path.join(HERE, "data")
 T0 = 5_000_000_000
@@ -222,6 +222,34 @@ class Summary(unittest.TestCase):
         # GPU window follows the frames (T0 .. T0+1.03 s): 11 samples per GPU
         self.assertEqual(s["gpus"]["0"]["samples"], 11)
         self.assertTrue(any("llama.cpp-server" in n for n in s["notes"]))
+        self.assertNotIn("simulated", s)
+
+    def test_simulated_run_is_marked(self):
+        """A command that wrote a simulated run (o2g_simrun: SIMULATED file or "simulated": true in its
+        summary.json) gives a summary marked simulated, in the JSON, the text and the table."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            self.assertFalse(cli.simulated_app(t))
+            with open(os.path.join(t, "summary.json"), "w") as f:
+                f.write('{"simulated": false}')
+            self.assertFalse(cli.simulated_app(t))
+            with open(os.path.join(t, "summary.json"), "w") as f:
+                f.write('{"simulated": true}')
+            self.assertTrue(cli.simulated_app(t))
+            os.remove(os.path.join(t, "summary.json"))
+            open(os.path.join(t, "SIMULATED"), "w").close()
+            self.assertTrue(cli.simulated_app(t))
+        fr = frames.read_frames(d("metrics_frames.csv"))
+        meta = {"t_idle_ns": T0 - 1, "t_start_ns": T0, "t_end_ns": T0 + 1_100_000_000,
+                "gpu_info": {"0": {"name": "g"}, "1": {"name": "g"}}, "pinned": None, "driver": "1", "simulated": True}
+        ap = argparse.ArgumentParser()
+        cli.add_run_opts(ap)
+        s = cli.build_summary("sim", "/nonexistent", [], fr, meta, ap.parse_args([]))
+        self.assertIs(s["simulated"], True)
+        self.assertEqual(s["notes"][0], cli.SIMULATED_NOTE)
+        self.assertTrue(s["driver"].startswith("SIMULATED"))
+        self.assertTrue(report.summary_text(s).startswith("SIMULATED"))
+        self.assertIn("sim (SIMULATED)", report.results_table([s]))
 
 
 if __name__ == "__main__":

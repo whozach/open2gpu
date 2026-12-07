@@ -18,7 +18,8 @@ def _table(header, rows):
 def summary_text(s):
     cfg = s.get("config") or {}
     run = s.get("run") or {}
-    out = [f"o2g-bench  {s.get('label', '')}  mode={cfg.get('mode', '?')}  gpus={cfg.get('gpus')}  "
+    out = ["SIMULATED - not a measurement (frames from a model, no GPU)"] if s.get("simulated") else []
+    out += [f"o2g-bench  {s.get('label', '')}  mode={cfg.get('mode', '?')}  gpus={cfg.get('gpus')}  "
            f"scene={cfg.get('scene') or '-'}  res={cfg.get('resolution') or '-'}",
            f"command exit={run.get('exit_code')}  wall={_f(run.get('wall_s'), 2)} s  frames from {run.get('frame_source')}"
            f"  skip={_f(run.get('skip_s'), 1)} s  driver {s.get('driver') or '-'}", ""]
@@ -90,7 +91,7 @@ def results_table(summaries, base=0, noise_pct=3.0):
                 return "-"
             x = s["avg_fps"] / ref["avg_fps"]
             return f"{x:.2f}x" + (" (noise)" if abs(x - 1) * 100 < noise_pct and s is not ref else "")
-        rows.append([s.get("label"), cfg.get("mode"), ",".join(str(x) for x in cfg.get("gpus") or []),
+        rows.append([s.get("label") + (" (SIMULATED)" if s.get("simulated") else ""), cfg.get("mode"), ",".join(str(x) for x in cfg.get("gpus") or []),
                      _f(s.get("avg_fps")), _f(s.get("fps_1pct_low")), _f(s.get("fps_0p1pct_low")),
                      _f(s.get("p99_ms"), 2), _f(s.get("interval_cv"), 3), s.get("runts", "-")]
                     + [_f((g.get(k) or {}).get("util_avg"), 0, "%") for k in gpu_ids]
@@ -106,4 +107,7 @@ def results_table(summaries, base=0, noise_pct=3.0):
         vals = {(s.get("config") or {}).get(k) for s in summaries}
         if len(vals) > 1:
             notes.append(f"warning: {k} differs between runs: {sorted(str(v) for v in vals)}")
+    sim = [s.get("label") for s in summaries if s.get("simulated")]
+    if sim:
+        notes.insert(0, f"SIMULATED runs (frames from a model, no GPU; not a measurement): {', '.join(map(str, sim))}")
     return "\n".join(md + [""] + notes)

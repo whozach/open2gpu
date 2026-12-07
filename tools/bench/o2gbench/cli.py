@@ -154,6 +154,21 @@ def find_mangohud_log(rundir):
     return max(logs, key=os.path.getmtime) if logs else None
 
 
+SIMULATED_NOTE = "SIMULATED: the frames come from a model (o2g_simrun), not from a GPU; not a measurement"
+
+
+def simulated_app(appdir):
+    """True when the command wrote a simulated run (docs/rehearsal.md): a SIMULATED file, or
+    "simulated": true in its summary.json."""
+    if os.path.exists(os.path.join(appdir, "SIMULATED")):
+        return True
+    try:
+        with open(os.path.join(appdir, "summary.json")) as f:
+            return json.load(f).get("simulated") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def build_summary(label, rundir, gpu_rows, frames, meta, args):
     """Combine frame stats and GPU stats into the METRICS.md summary dict."""
     s = {"schema": SCHEMA, "label": label}
@@ -220,6 +235,10 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
     for k, d in g.items():
         if (d.get("idle_util_avg") or 0) >= 20:
             notes.append(f"GPU{k} was {d['idle_util_avg']:.0f}% busy before the command started (desktop or other apps)")
+    if meta.get("simulated"):
+        s["simulated"] = True
+        s["driver"] = "SIMULATED (no GPU)"
+        notes.insert(0, SIMULATED_NOTE)
     s["notes"] = notes
     return s
 
@@ -359,7 +378,8 @@ def cmd_run(a, quiet=False):
             "nvml_calls": None if no_nvml else nvml.nvml_calls(),
             "gpu_processes": procs, "guard": {"path": redact(guard) if guard else None, "pre_rc": guard_pre,
                                               "post_rc": guard_post},
-            "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+            "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "simulated": simulated_app(appdir)}
     with open(os.path.join(rundir, "run-meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
     s = build_summary(label, rundir, rows, frames, meta, a)

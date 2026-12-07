@@ -292,6 +292,10 @@ MESSAGES = {
 
     # ---------- run report, report.md (report.py) ----------
     "rpt.title": "{app} run report",
+    "rpt.simulated": "**SIMULATED run: the frames come from a model (o2g_simrun), not from a GPU. This is a "
+                     "rehearsal of the tools, not a measurement; do not quote its numbers.**",
+    "rpt.simulated_row": "Simulated",
+    "rpt.simulated_value": "yes: not a measurement",
     "rpt.intro_run": "Run `{run}` of profile **{profile}**.",
     "rpt.intro_made": "Made by the {app} app {version}. Paths are shown relative to the run folder or as a name "
                       "with a short hash; no personal paths.",

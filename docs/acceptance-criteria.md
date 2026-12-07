@@ -1,0 +1,144 @@
+# Pre-registered acceptance criteria (PREREG-1)
+
+This page fixes, before any GPU data for these series exists, what counts as
+"tick is better than ema" and "split 2:3 is better than 1:1", how many runs are
+needed, which runs may be left out, and how the numbers are compared. It was
+written while GPU runs were stopped, so no result could shape it. The series'
+reports quote the version (`PREREG-1`) and the commit that holds this page.
+
+Rules for the rules:
+
+- The numbers below are the constants in `tools/afrtest/p1b_report.py`
+  (`PAIRS`, `MAX_REPLACE`, `MIN_FRAMES`, `COSTS`, `PREREG_NUMBERS`). The docs
+  test (`tools/afrtest/test_docs.py`) fails when this page and the code differ.
+- A change to any number or rule is a new version (`PREREG-2`), committed
+  before the first run of the series it applies to. A series is judged only
+  by the version committed before its first run.
+- Only the claims below can be made from these series. A finding outside
+  them (another metric, a subset of runs, another cost) is reported as an
+  observation, never as a result.
+- A loss counts as much as a win: the opposite of every claim is tested by
+  the same rules and reported.
+- Simulated runs (`o2g_simrun`, [rehearsal.md](rehearsal.md)) never count:
+  the report refuses them (exit 7), and `--allow-simulated` gives exit 8 and
+  no verdict.
+
+## The two series
+
+| | tick vs ema | split 2:3 vs 1:1 |
+|---|---|---|
+| runner | `tools/afrtest/run_pacer_compare.sh` (part `repeat`) | `tools/afrtest/run_split_claim.sh` |
+| report | `p1b_report.py claim-pacer OUTDIR` | `p1b_report.py claim-split OUTDIR` |
+| arm A (reference) | ema | 1:1 |
+| arm B (claimed better) | tick at the tick rate (`--tick-hz 165`) | 2:3 |
+| fixed | AFR on both GPUs, split 2:3, 2 frames in flight | AFR on both GPUs, 2 frames in flight, the same pacer in both arms |
+| costs (scene steps, frames) | 6 ms (291, 900), 12 ms (584, 600), 24 ms (1169, 300) | the same |
+| run folders | `OUTDIR/repeat/<cost>-afr-2-3-<tick\|ema>-r<N>` | `OUTDIR/split/<cost>-afr-<1-1\|2-3>-r<N>` |
+
+## Method (both series)
+
+1. **Pairs.** A pair is the A run and the B run of one cost and one repeat
+   number. Within a repeat the arm that runs first alternates (odd repeats:
+   B first for tick vs ema, A first for the split; even repeats: the other
+   way), so drift over the session falls on both arms evenly.
+2. **Number of pairs.** Exactly the first **5** valid pairs per cost, in
+   repeat order, are used. Pairs after them are never read, even if they
+   exist.
+3. **Validity, decided before any metric is read.** A run is invalid if:
+   - its exit code is not 0;
+   - the GPU guard after it returned 2 or more (`guard.rc`);
+   - its folder is marked `DISTURBED` (someone used the desktop, a note in
+     the session log);
+   - its configuration differs from the arm's (pacer, split);
+   - it has fewer than **95%** of its configured frames counted;
+   - it is an AFR run with frames from one GPU only;
+   - it is simulated.
+   A pair with an invalid run is dropped and listed in the report with its
+   reason. A dropped pair may be replaced by repeats 6 and 7 only: at most
+   **2** replacement pairs per cost. Fewer than 5 valid pairs: that cost is
+   INCOMPLETE and no claim is made at it.
+4. **No outlier removal by value.** A run with a low or high number stays in.
+   Spikes, stalls and slow frames are part of what is measured.
+5. **Paired ratios.** For each pair the ratio B / A of the metric (or the
+   difference B - A for latency). The result is the median over the 5 pairs.
+6. **Primary claim test.** A claim holds at one cost when all three are true:
+   - the median ratio reaches the effect size in the table below;
+   - a one-sided exact sign test over the 5 pairs gives p <= **0.05**: with
+     5 pairs only 5 of 5 pairs favouring B passes (p = 1/32 = 0.031); 4 of 5
+     gives p = 0.188;
+   - every guard rail of that cost holds.
+7. **General claim.** A claim may be stated in general only when it holds at
+   every cost (6, 12 and 24 ms). Otherwise it is stated with the costs where
+   it holds, or not at all.
+8. **The opposite claim.** The same test with A and B swapped. When it holds
+   it is reported as a result ("OPPOSITE of ...") next to the claim.
+
+## Display-equivalent metrics (tick vs ema)
+
+tick shows frames only on its tick grid; ema shows them when they are ready.
+A raw interval CV would compare the pacer's grid with free-running
+timestamps, which the display then rounds anyway. Both arms are therefore
+compared on what a FIFO display at the tick rate would show: each frame
+appears on the first refresh at or after its present time, and at least one
+refresh after the previous frame. For a tick run this changes nothing. From
+those shown times, over the counted frames: the interval CV (`dcv`) and the
+1% low fps (`dlow1`, 1000 / the mean of the slowest 1% of intervals).
+
+A **tick runt** is a frame shown for less than one tick period minus **0.5**
+ms. The bench's generic runt (an interval under half the median) is not used
+for tick runs: between half the refresh rate and the refresh rate tick shows
+frames for 1 or 2 ticks, and where 2 is the median every 1-tick frame would
+count (found on simulated runs, [rehearsal.md](rehearsal.md)). The bench's
+count is still printed for the record.
+
+## Claims and guard rails
+
+| claim or rail | metric | rule (B / A unless noted) | name in the code |
+|---|---|---|---|
+| P1 tick is smoother | display interval CV | median ratio <= **0.80** | `P1_dcv_ratio` |
+| P2 tick has better 1% lows | display 1% low fps | median ratio >= **1.05** | `P2_dlow1_ratio` |
+| rail, 12 and 24 ms | avg fps | median ratio >= **0.97** | `T_fps_ratio` |
+| rail, 6 ms | tick avg fps | median >= **0.985** x the tick rate | `T_cap_ratio` |
+| rail | latency p99 | median B - A <= **1** tick period | `lat99_ticks` |
+| rail | tick runts in arm B | 0 over the 5 pairs | `runt_margin_ms` = **0.5** |
+| S1 2:3 is faster | avg fps | median ratio >= **1.03** | `S1_fps_ratio` |
+| S2 2:3 has better 1% lows | 1% low fps | median ratio >= **1.05** | `S2_low1_ratio` |
+| rail | interval CV | median ratio <= **1.10** | `S_cv_ratio` |
+| rail | latency p99 | median B - A <= **1** tick period | `lat99_ticks` |
+| rail | runts | B <= A over the 5 pairs | |
+
+At 6 ms the GPUs together can render faster than the tick rate, so tick caps
+the rate there by design; its rail is "tick runs at its tick rate", not
+"tick as fast as ema".
+
+## Numbers
+
+Checked against the code by the docs test:
+
+| name | value |
+|---|---|
+| `PAIRS` | 5 |
+| `MAX_REPLACE` | 2 |
+| `MIN_FRAMES` | 0.95 |
+| `COSTS` | 6ms, 12ms, 24ms |
+| `alpha` | 0.05 |
+| `P1_dcv_ratio` | 0.80 |
+| `P2_dlow1_ratio` | 1.05 |
+| `T_fps_ratio` | 0.97 |
+| `T_cap_ratio` | 0.985 |
+| `S1_fps_ratio` | 1.03 |
+| `S2_low1_ratio` | 1.05 |
+| `S_cv_ratio` | 1.10 |
+| `lat99_ticks` | 1 |
+| `runt_margin_ms` | 0.5 |
+
+## What the report prints
+
+`claims.txt` in the series folder: one row per cost for every claim, every
+rail and every opposite claim that holds (HOLDS / FAILS, SUPPORTED / NOT
+SUPPORTED, with the median, the number of pairs favouring B and p); the
+pairs not used and why; one line per claim saying where it may be stated;
+and the verdict: COMPLETE (exit 0: these rows are the result, nothing else
+may be claimed from the series) or INCOMPLETE (exit 2: not enough valid
+pairs, no claim). The report never reads a number to decide which runs to
+use.

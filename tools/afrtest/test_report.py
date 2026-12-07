@@ -6,8 +6,14 @@ made-up numbers, and checks the verdict and exit code:
   good data -> PASS (0); one hash differs -> C0 FAIL (1); a tick run off the
   grid -> T1 FAIL (1); tick throughput 5% under ema -> T4 FAIL (1); a cost
   group missing -> INCOMPLETE (2); one present woken 4 ms late -> T2 FAIL
-  with the runt counted as after a late wake-up; the advisory line names
-  refresh / N and never says it is applied.
+  with the runt counted as after a late wake-up; tick runs shown mostly for 2
+  ticks and sometimes 1 -> T2 PASS (a 1-tick frame is not a runt); the advisory
+  line names refresh / N and never says it is applied.
+Then the pre-registered claims (claim-pacer, claim-split; docs/acceptance-criteria.md) on
+synthetic pairs: supported at every cost; one pair against -> not supported at that cost
+(sign test); an invalid pair dropped and listed, a replacement pair used, never more than
+2; repeats after the first 5 valid pairs never read; a guard rail failing; the opposite
+claim reported; config mismatch; the split claims.
 Usage: tools/afrtest/test_report.py   SPDX-License-Identifier: MIT
 """
 import json
@@ -23,7 +29,7 @@ REPORT = os.path.join(HERE, "p1b_report.py")
 
 
 def mk(run, pacer, fps, low, cv, hz=165.0, frames=300, grid=True, hashes=False, bad_hash_at=None, seed=1,
-       late_at=None):
+       late_at=None, ticks=None):
     rng = random.Random(seed)
     os.makedirs(os.path.join(run, "app"), exist_ok=True)
     with open(os.path.join(run, "summary.json"), "w") as f:
@@ -37,7 +43,9 @@ def mk(run, pacer, fps, low, cv, hz=165.0, frames=300, grid=True, hashes=False, 
         d.write("frame,present_ns,gpu,hash,share0,cost_ns,sleep_late_ns\n")
         c.write("frame,present_ns,gpu\n")
         for i in range(frames):
-            if pacer == "tick":
+            if pacer == "tick" and ticks:
+                t += per * ticks[i % len(ticks)]
+            elif pacer == "tick":
                 t += per * (1 if fps >= hz * 0.98 else rng.choice([1, 1, 2]))
                 if not grid:
                     t += rng.uniform(0.6e6, 2.5e6)
@@ -51,7 +59,7 @@ def mk(run, pacer, fps, low, cv, hz=165.0, frames=300, grid=True, hashes=False, 
             c.write(f"{i},{int(t) + late},{i % 2}\n")
 
 
-def build(root, *, bad_hash=False, off_grid=False, slow_tick=False, drop_24=False, late_wake=False):
+def build(root, *, bad_hash=False, off_grid=False, slow_tick=False, drop_24=False, late_wake=False, two_tick=False):
     mk(f"{root}/check/check-gpu1", "off", 80, 70, 0.02, hashes=True)
     mk(f"{root}/check/check-afr-2-3-tick", "tick", 130, 82, 0.3, hashes=True, bad_hash_at=150 if bad_hash else None)
     for r in (1, 2, 3):
@@ -61,7 +69,8 @@ def build(root, *, bad_hash=False, off_grid=False, slow_tick=False, drop_24=Fals
             ft = min(165, fe) * (0.95 if slow_tick and c != "6ms" else 1.0)
             mk(f"{root}/repeat/{c}-afr-2-3-tick-r{r}", "tick", ft, min(165, le) * 0.7, 0.3,
                grid=not (off_grid and c == "12ms" and r == 1), seed=r,
-               late_at=200 if late_wake and c == "6ms" and r == 2 else None)
+               late_at=200 if late_wake and c == "6ms" and r == 2 else None,
+               ticks=[2, 2, 1, 2, 2, 2] if two_tick and c == "12ms" else None)
             mk(f"{root}/repeat/{c}-afr-2-3-ema-r{r}", "ema", fe, le, 0.024)
 
 
@@ -77,8 +86,11 @@ cases = [
     ("tick 5% slower than ema", {"slow_tick": True}, 1, ["| T4 | 12ms tick throughput | FAIL", "-5.0%"]),
     ("24 ms runs missing", {"drop_24": True}, 2, ["MISSING", "24ms: tick 0 / ema 0", "Verdict: INCOMPLETE"]),
     ("one late wake-up in a tick run", {"late_wake": True}, 1,
-     ["| T2 | tick runts | FAIL | 1 in 9 tick runs (1 right after a late wake-up of the present thread, 0 other)",
+     ["| T2 | tick runts (shown < 1 tick - 0.5 ms) | FAIL | 1 in 9 tick runs (1 right after a late wake-up of the "
+      "present thread, 0 other; bench runts < 0.5 x median, for the record: 1)",
       "| T1 | tick intervals on the grid | PASS"]),
+    ("tick shows frames for 2 ticks, sometimes 1", {"two_tick": True}, 0,
+     ["| T2 | tick runts (shown < 1 tick - 0.5 ms) | PASS | 0 in 9 tick runs", "Verdict: PASS"]),
 ]
 fails = 0
 for name, kw, want_rc, needles in cases:
@@ -95,5 +107,142 @@ for name, kw, want_rc, needles in cases:
         fails += not ok
     finally:
         shutil.rmtree(root)
-print(f"report test: {len(cases) - fails} passed, {fails} failed")
+
+
+# ----------------------------------------------------------------- pre-registered claims
+def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=300, hz=165.0, guard=None):
+    """One run of a claim series: bench summary numbers as given, frames.csv on the tick grid
+    (ticks = the pattern of whole ticks between frames) or free-running at fps with +-jitter."""
+    rng = random.Random(seed)
+    os.makedirs(os.path.join(run, "app"), exist_ok=True)
+    with open(os.path.join(run, "summary.json"), "w") as f:
+        json.dump({"avg_fps": fps, "fps_1pct_low": low, "interval_cv": cv, "runts": 0, "frames": frames,
+                   "frames_per_gpu": {"0": frames // 2, "1": frames - frames // 2}}, f)
+    tick = pacer == "tick"
+    cfg = {"pacer": pacer, "tick_hz": str(hz) if tick else "null", "tick_div": "1" if tick else "null",
+           "warmup": "30", "frames": str(frames), "mode": "afr", "split": split}
+    with open(os.path.join(run, "app", "summary.json"), "w") as f:
+        json.dump({"config": cfg, "latency_ms_p50": lat99 - 2, "latency_ms_p99": lat99}, f)
+    if guard is not None:
+        with open(os.path.join(run, "guard.rc"), "w") as f:
+            f.write(f"guard rc={guard}\n")
+    per = 1e9 / hz
+    t = per * 1000
+    with open(os.path.join(run, "app", "frames.csv"), "w") as c:
+        c.write("frame,present_ns,gpu\n")
+        for i in range(frames):
+            t += per * ticks[i % len(ticks)] if ticks else 1e9 / fps * (1 + rng.uniform(-jitter, jitter))
+            c.write(f"{30 + i},{int(round(t))},{i % 2}\n")
+
+
+# per cost: tick pattern (whole ticks) and fps, and the ema arm's free-running fps
+PACER_COSTS = {"6ms": ([1], 165.0, 150.0), "12ms": ([2], 82.5, 82.0), "24ms": ([4], 41.25, 41.0)}
+
+
+def build_pacer_claims(root, repeats=5, against=None, guard=None, rail_fail=None, opposite=False, mismatch=None,
+                       late_bad=False):
+    for cost, (ticks, ftick, fema) in PACER_COSTS.items():
+        for r in range(1, repeats + 1):
+            tk = [1, 3] if (against == (cost, r) or opposite or (late_bad and r > 5)) else ticks
+            if opposite:
+                tk = [x * ticks[0] for x in (1, 3)]
+            mkc(f"{root}/repeat/{cost}-afr-2-3-tick-r{r}", "tick", "1:1" if mismatch == (cost, r) else "2:3",
+                ftick, ftick * 0.9, 0.0, 30.0 if rail_fail == cost else 20.0, ticks=tk, seed=r,
+                guard=(guard or {}).get((cost, r)))
+            if opposite:  # ema exactly on the grid (2 ticks... as steady as it gets): the opposite claim holds
+                mkc(f"{root}/repeat/{cost}-afr-2-3-ema-r{r}", "ema", "2:3", ftick, ftick * 0.9, 0.0, 20.0,
+                    ticks=ticks, seed=100 + r)
+            else:
+                mkc(f"{root}/repeat/{cost}-afr-2-3-ema-r{r}", "ema", "2:3", fema, fema * 0.7, 0.2, 20.0,
+                    jitter=0.3, seed=100 + r)
+
+
+def build_split_claims(root, repeats=5, slower_at=None):
+    for cost, (ticks, ftick, _) in PACER_COSTS.items():
+        for r in range(1, repeats + 1):
+            base = 100.0 / int(cost[:-2]) * 6
+            fb = base * (0.95 if slower_at == cost else 1.06)
+            mkc(f"{root}/split/{cost}-afr-1-1-r{r}", "tick", "1:1", base, base * 0.7, 0.10, 20.0, ticks=ticks, seed=r)
+            mkc(f"{root}/split/{cost}-afr-2-3-r{r}", "tick", "2:3", fb, base * 0.7 * (0.95 if slower_at == cost else 1.08),
+                0.10, 20.0, ticks=ticks, seed=r)
+
+
+def claims(mode, root):
+    p = subprocess.run([sys.executable, REPORT, mode, root], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+P1 = "P1 tick is smoother (display interval CV)"
+P2 = "P2 tick has better 1% lows (display)"
+claim_cases = [
+    ("claims: tick better at every cost", "claim-pacer", build_pacer_claims, {}, 0,
+     [f"Claim {P1}: SUPPORTED at every cost", f"Claim {P2}: SUPPORTED at every cost",
+      "5/5 pairs favour it, sign test p=0.031", "| 6ms | rail: tick at its tick rate | HOLDS",
+      "| 12ms | rail: avg fps | HOLDS", "| 24ms | rail: runts | HOLDS | B 0, A 0", "Verdict: COMPLETE"], ["OPPOSITE"]),
+    ("claims: one pair against at 12 ms", "claim-pacer", build_pacer_claims, {"against": ("12ms", 3)}, 0,
+     [f"| 12ms | {P1} | NOT SUPPORTED |", "4/5 pairs favour it, sign test p=0.188",
+      f"Claim {P1}: supported at 6ms, 24ms only (state with those costs)"], []),
+    ("claims: an invalid pair, no replacement", "claim-pacer", build_pacer_claims, {"guard": {("12ms", 2): 2}}, 2,
+     ["- 12ms r2: pair dropped (guard rc=2)", "| - | missing | INCOMPLETE | 12ms: 4 valid pairs (need 5)",
+      "Verdict: INCOMPLETE"], ["Verdict: COMPLETE"]),
+    ("claims: an invalid pair, replaced by repeat 6", "claim-pacer", build_pacer_claims,
+     {"guard": {("12ms", 2): 2}, "repeats": 6}, 0,
+     ["- 12ms r2: pair dropped (guard rc=2)", f"Claim {P1}: SUPPORTED at every cost", "Verdict: COMPLETE"], ["INCOMPLETE"]),
+    ("claims: never more than 2 replacements", "claim-pacer", build_pacer_claims,
+     {"guard": {("12ms", 1): 2, ("12ms", 2): 3, ("12ms", 3): 2}, "repeats": 8}, 2,
+     ["- 12ms r3: pair dropped (guard rc=2)", "- 12ms: repeat 8 ignored (only 2 replacement pairs allowed)",
+      "12ms: 4 valid pairs (need 5)"], []),
+    ("claims: repeats after the first 5 valid pairs are never read", "claim-pacer", build_pacer_claims,
+     {"repeats": 7, "late_bad": True}, 0, [f"Claim {P1}: SUPPORTED at every cost", "5/5 pairs favour it"], ["6/7", "r6"]),
+    ("claims: a guard rail fails at 24 ms", "claim-pacer", build_pacer_claims, {"rail_fail": "24ms"}, 0,
+     ["| 24ms | rail: latency p99 ms | FAILS | median difference +10.00 (need <= +6.06)",
+      f"| 24ms | {P1} | NOT SUPPORTED |", "; a guard rail failed",
+      f"Claim {P1}: supported at 6ms, 12ms only"], []),
+    ("claims: the opposite holds", "claim-pacer", build_pacer_claims, {"opposite": True}, 0,
+     [f"| 12ms | OPPOSITE of {P1} | SUPPORTED |", f"Claim {P1}: NOT SUPPORTED (do not state it)"], []),
+    ("claims: a config mismatch drops the pair", "claim-pacer", build_pacer_claims,
+     {"mismatch": ("6ms", 4), "repeats": 6}, 0, ["- 6ms r4: pair dropped (config split=1:1 (want 2:3))"], []),
+    ("claims: split 2:3 better at every cost", "claim-split", build_split_claims, {}, 0,
+     ["Claim S1 2:3 is faster (avg fps): SUPPORTED at every cost", "Claim S2 2:3 has better 1% lows: SUPPORTED at every cost",
+      "| 12ms | rail: interval CV | HOLDS | median ratio 1.000", "Verdict: COMPLETE"], ["OPPOSITE"]),
+    ("claims: split 2:3 slower at 24 ms", "claim-split", build_split_claims, {"slower_at": "24ms"}, 0,
+     ["| 24ms | S1 2:3 is faster (avg fps) | NOT SUPPORTED |", "| 24ms | OPPOSITE of S1 2:3 is faster (avg fps) | SUPPORTED |",
+      "Claim S1 2:3 is faster (avg fps): supported at 6ms, 12ms only"], []),
+]
+for name, mode, fn, kw, want_rc, needles, absent in claim_cases:
+    root = tempfile.mkdtemp(prefix="o2g-claims-")
+    try:
+        fn(root, **kw)
+        rc, out = claims(mode, root)
+        missing = [n for n in needles if n not in out]
+        present = [n for n in absent if n in out]
+        ok = rc == want_rc and not missing and not present
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: rc {rc} (want {want_rc})" + (f", missing {missing}" if missing else "")
+              + (f", should not say {present}" if present else ""))
+        if not ok:
+            print(out)
+        fails += not ok
+    finally:
+        shutil.rmtree(root)
+sys.path.insert(0, HERE)
+import p1b_report  # noqa: E402
+sp = [p1b_report.sign_p(k, 5) for k in range(6)]
+ok = abs(sp[5] - 1 / 32) < 1e-12 and abs(sp[4] - 6 / 32) < 1e-12 and sp[0] == 1.0
+print(f"{'ok  ' if ok else 'FAIL'} sign test: P(X>=k), n=5: {[round(x, 4) for x in sp]} (5/5 is the only result with p <= 0.05)")
+fails += not ok
+# the FIFO display model: frames presented twice as fast as the display each wait for the next refresh
+fd = tempfile.mkdtemp(prefix="o2g-display-")
+try:
+    os.makedirs(os.path.join(fd, "app"))
+    per = 1e9 / 165.0
+    with open(os.path.join(fd, "app", "frames.csv"), "w") as f:
+        f.write("frame,present_ns,gpu\n" + "".join(f"{i},{int(per * (1000 + i * 0.5) + 1000)},{i % 2}\n" for i in range(200)))
+    cv, low = p1b_report.display_stats(fd, 165.0)
+    ok = cv < 1e-9 and abs(low - 165.0) < 1e-6
+    print(f"{'ok  ' if ok else 'FAIL'} display model: 2 frames per refresh are shown one per refresh (cv {cv:.4f}, 1% low {low:.1f})")
+    fails += not ok
+finally:
+    shutil.rmtree(fd)
+n = len(cases) + len(claim_cases) + 2
+print(f"report test: {n - fails} passed, {fails} failed")
 sys.exit(1 if fails else 0)

@@ -29,8 +29,13 @@ part() {  # name, command...: each part is its own runner; the stop file is chec
   case " $PARTS " in *" $name "*) ;; *) return 0 ;; esac
   [ ! -e "$O2G_STOP_FILE" ] || { echo "STOP: $O2G_STOP_FILE exists - stopping before $name"; exit 3; }
   echo "=== $name start $(date +%T)"
-  "$@" > "$OUT/$name.out" 2>&1 || { echo "=== $name FAILED (rc $?, see $OUT/$name.out)"; tail -3 "$OUT/$name.out"; exit 1; }
-  echo "=== $name end $(date +%T)"
+  local rc=0
+  "$@" > "$OUT/$name.out" 2>&1 || rc=$?
+  # rc 7: the runs ran but the part's own report refused simulated input (docs/rehearsal.md); the
+  # acceptance report below refuses the whole folder the same way, so go on to the next part.
+  if [ "$rc" -eq 3 ]; then echo "=== $name STOPPED (rc 3: guard, stop file or O2G_PRERUN; see $OUT/$name.out)"; tail -3 "$OUT/$name.out"; exit 3; fi
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 7 ]; then echo "=== $name FAILED (rc $rc, see $OUT/$name.out)"; tail -3 "$OUT/$name.out"; exit 1; fi
+  echo "=== $name end $(date +%T)$([ "$rc" -eq 7 ] && echo ' (its report refused simulated input)')"
   sleep "$IDLE_GAP"  # the next part's runner starts with no memory of this one's last run
 }
 

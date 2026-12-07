@@ -2,23 +2,29 @@
 """Open2GPU: the user docs are real (CPU only).
 
 Checks docs/using-open2gpu.md, docs/troubleshooting.md, docs/glossary.md,
-docs/architecture.md, docs/portability.md and CONTRIBUTING.md against the code:
+docs/architecture.md, docs/portability.md, docs/rehearsal.md,
+docs/acceptance-criteria.md and CONTRIBUTING.md against the code:
   1. every O2G_* name in them is read somewhere: getenv() in core/ or
      tools/afrtest/src, the app's FORK_ENV (what it sends to the DXVK build),
+     os.environ in the Python tools or ${...} in the shell tools under tools/,
      or, when O2G_FORK_SRC points at a DXVK build checkout, its getEnvVar();
      and the "read by" claims hold (the DXVK-build names are in FORK_ENV,
      O2G_PACER_DIV is not; the afrtest names are in the C++ getenv set);
-  2. every --option is in `afrtest --help`, except a short list of other
-     tools' options, each only on a line that names its tool;
-  3. every documented afrtest command line parses (run as
-     `afrtest --print-config <args>`, exit 0; --list lines are skipped);
+  2. every --option is in `afrtest --help` or `o2g_simrun --help`, except a
+     short list of other tools' options, each only on a line that names its
+     tool, and the options of the rehearsal and report scripts, each found in
+     that script's source;
+  3. every documented afrtest and o2g_simrun command line parses (run as
+     `--print-config <args>`, exit 0; --list lines are skipped);
   4. documented values and defaults, read back with --print-config;
   5. the app's dry run (`tools/app/open2gpu env <profile>`, temporary XDG
      folders) prints what the docs say, and nothing O2G_* when a profile is off;
   6. every relative link and #anchor resolves;
   7. quoted figures appear in the result file they are cited from;
   8. no maintainer-specific text (PCI addresses, home paths, monitor names)
-     and no patent or legal wording (the README carries the one sentence).
+     and no patent or legal wording (the README carries the one sentence);
+  9. the pre-registered numbers in docs/acceptance-criteria.md (table
+     "Numbers") are exactly the constants in tools/afrtest/p1b_report.py.
 
 afrtest runs only with --print-config first (exits after parsing, touches no
 GPU) and with the Vulkan loader pointed at no driver as a second guard.
@@ -37,7 +43,9 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 B = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "afrtest", "afrtest")
 DOCS = ["docs/using-open2gpu.md", "docs/troubleshooting.md", "docs/glossary.md",
-        "docs/architecture.md", "docs/portability.md", "CONTRIBUTING.md"]
+        "docs/architecture.md", "docs/portability.md", "docs/rehearsal.md", "docs/acceptance-criteria.md",
+        "CONTRIBUTING.md"]
+SIM = os.path.join(os.path.dirname(B), "o2g_simrun")
 
 NO_DRIVER = {"VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
              "VK_LOADER_LAYERS_DISABLE": "~all~", "VK_INSTANCE_LAYERS": "", "DISABLE_LAYER_NV_OPTIMUS_1": "1"}
@@ -54,6 +62,11 @@ OTHER_TOOL_OPTS = {"--summary": "vulkaninfo", "--query-gpu": "nvidia-smi", "--fo
                    "--build": "cmake", "--test-dir": "ctest", "--minutes": "o2g_soak",
                    "--seeds": "o2g_split_property_tests", "--cases": "test_reader_fuzz", "--seed": "test_reader_fuzz",
                    "--history": "prepush-scan"}
+# Options of the repo's Python tools quoted in the docs: option -> the source files that must have it.
+SCRIPT_OPTS = {"--allow-simulated": ["tools/afrtest/p1b_report.py", "tools/afrtest/frame_log_analysis.py"],
+               "--simrun": ["tools/afrtest/rehearse.py"], "--parts": ["tools/afrtest/rehearse.py"],
+               "--repeats": ["tools/afrtest/rehearse.py"], "--realtime": ["tools/afrtest/rehearse.py"],
+               "--help": ["tools/afrtest/src/simrun.cpp"]}
 
 # (doc, figure as written, source doc it is cited from)
 FIGURES = [
@@ -97,10 +110,10 @@ def read(rel):
         return f.read()
 
 
-def afrtest(args, extra_env=None):
+def afrtest(args, extra_env=None, binary=None):
     env = dict(BASE_ENV)
     env.update(extra_env or {})
-    p = subprocess.run([B, "--print-config"] + args, env=env, capture_output=True, timeout=10)
+    p = subprocess.run([binary or B, "--print-config"] + args, env=env, capture_output=True, timeout=10)
     return p.returncode, p.stdout.decode(errors="replace").strip(), p.stderr.decode(errors="replace")
 
 
@@ -153,7 +166,16 @@ if fork_src:
     check(fork_names, f"DXVK build source has O2G getEnvVar calls ({fork_src})")
 
 doc_names = set(re.findall(r"\bO2G_[A-Z0-9_]+\b", alltext))
-known = cpp_names | fork_env | (fork_names or set())
+tool_names = set()  # read by the Python and shell tools
+for dp, dn, fs in os.walk(os.path.join(ROOT, "tools")):
+    dn[:] = [x for x in dn if x not in ("__pycache__", "test", "tests")]
+    for f in fs:
+        if f.endswith((".py", ".sh")) and not f.startswith("test_"):
+            src = open(os.path.join(dp, f), encoding="utf-8", errors="replace").read()
+            tool_names.update(re.findall(r'environ(?:\.get\(|\[)\s*"(O2G_[A-Z0-9_]+)"', src))
+            tool_names.update(re.findall(r'getenv\(\s*"(O2G_[A-Z0-9_]+)"', src))
+            tool_names.update(re.findall(r'\$\{(O2G_[A-Z0-9_]+)', src))
+known = cpp_names | fork_env | tool_names | (fork_names or set())
 for n in sorted(doc_names):
     check(n in known, f"{n} is in the docs but read nowhere (C++ getenv, app FORK_ENV, DXVK build)")
 for n in sorted(DXVK_READS):
@@ -173,11 +195,20 @@ hp = subprocess.run([B, "--help"], env=BASE_ENV, capture_output=True, timeout=10
 helptext = hp.stdout.decode(errors="replace")
 check(hp.returncode == 0 and "--print-config" in helptext, "afrtest --help")
 help_opts = set(re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", helptext))
+sp = subprocess.run([SIM, "--help"], env=BASE_ENV, capture_output=True, timeout=10)
+simhelp = sp.stdout.decode(errors="replace")
+check(sp.returncode == 0 and "SIMULATED" in simhelp and "--sim-realtime" in simhelp, "o2g_simrun --help")
+help_opts |= set(re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", simhelp))
+for opt, srcs in SCRIPT_OPTS.items():
+    for src in srcs:
+        check(opt in read(src), f"{opt}: the docs say {src} takes it, its source does not")
 for d, t in texts.items():
     for line in t.splitlines():
         for opt in re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", line):
             if opt in OTHER_TOOL_OPTS:
                 check(OTHER_TOOL_OPTS[opt] in line, f"{d}: {opt} on a line without {OTHER_TOOL_OPTS[opt]}")
+            elif opt in SCRIPT_OPTS:
+                pass  # checked against the script's source above
             else:
                 check(opt in help_opts, f"{d}: {opt} is not an afrtest option")
 
@@ -187,13 +218,13 @@ for d, t in texts.items():
     for block in re.findall(r"```[a-z]*\n(.*?)```", t, re.S):
         for line in block.splitlines():
             line = line.split("#", 1)[0].strip()
-            if not line.startswith("build/afrtest/afrtest"):
+            if not line.startswith(("build/afrtest/afrtest", "build/afrtest/o2g_simrun")):
                 continue
             argv = shlex.split(line)[1:]
             if "--list" in argv:
                 continue  # would open the Vulkan instance
             cmds += 1
-            rc, out, err = afrtest(argv)
+            rc, out, err = afrtest(argv, binary=SIM if line.startswith("build/afrtest/o2g_simrun") else None)
             c = config(out)
             check(rc == 0 and c, f"{d}: `{line}` -> rc {rc} {err.strip()[:120]}")
             if "--gpus" in argv and c:
@@ -300,7 +331,23 @@ for d, t in texts.items():
         for m in re.finditer(pat, t):
             check(False, f"{d}: {what}: {m.group(0)!r}")
 
+# 9. the pre-registered numbers: the doc's table "Numbers" = the constants in p1b_report.py
+sys.path.insert(0, os.path.join(ROOT, "tools", "afrtest"))
+import p1b_report  # noqa: E402
+ac = texts["docs/acceptance-criteria.md"]
+sec = ac.split("\n## Numbers", 1)[1].split("\n## ", 1)[0] if "\n## Numbers" in ac else ""
+table = dict(re.findall(r"^\| `(\w+)` \| ([^|]+?) \|$", sec, re.M))
+code = {"PAIRS": p1b_report.PAIRS, "MAX_REPLACE": p1b_report.MAX_REPLACE, "MIN_FRAMES": p1b_report.MIN_FRAMES,
+        "COSTS": ", ".join(p1b_report.COSTS)}
+code.update(p1b_report.PREREG_NUMBERS)
+check(set(table) == set(code), f"acceptance-criteria.md Numbers: names {sorted(set(table) ^ set(code))} differ from the code")
+for k, v in code.items():
+    if k in table:
+        same = table[k] == v if isinstance(v, str) else abs(float(table[k]) - float(v)) < 1e-12
+        check(same, f"acceptance-criteria.md: {k} = {table[k]} in the doc, {v} in p1b_report.py")
+check(p1b_report.PREREG in ac.split("\n", 1)[0], f"acceptance-criteria.md title names {p1b_report.PREREG}")
+
 print(f"docs check: {len(DOCS)} docs, {len(doc_names)} O2G names, {cmds} afrtest commands, "
-      f"{len(FIGURES)} figures, fork source {'checked' if fork_names is not None else 'not given'}; "
+      f"{len(FIGURES)} figures, {len(table)} pre-registered numbers, fork source {'checked' if fork_names is not None else 'not given'}; "
       f"{checks} checks, {fails} failed")
 sys.exit(1 if fails else 0)

@@ -2,7 +2,7 @@
 # Env: O2G_GUARD (required: path to the team's GPU guard script),
 #      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
 #      O2G_PRERUN,
-#      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
+#      RAMP_S (1.5), IDLE_GAP (10), BENCH_IDLE_S (3: s the bench samples before each run), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
 #      O2G_AFRTEST (afrtest binary; default build/afrtest/afrtest),
 #      PACER (tick | ema | off; unset = afrtest's default: tick with 2 GPUs, off with 1). Passed to
@@ -74,6 +74,7 @@ prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 # ended, and ramps its load up and down over RAMP_S s (afrtest --ramp-s).
 GUARD=${O2G_GUARD:-}
 RAMP_S=${RAMP_S:-1.5}
+BENCH_IDLE_S=${BENCH_IDLE_S:-3}  # the bench samples this long before each run starts
 IDLE_GAP=${IDLE_GAP:-${GAP:-10}}  # GAP: same setting, older name
 LAST_END=0
 idle_gap() {
@@ -109,7 +110,7 @@ run() {  # label, mode, afrtest args...   (needs OUT; BG_CMD = command started n
   [ "$NVML_GAP" = 0 ] || sleep "$NVML_GAP"  # keep the guard's query and the sampler's apart
   if [ -n "${BG_CMD:-}" ]; then ( eval "$BG_CMD" ) & bg=$!; fi
   "$BENCH" run "${SAMPLING_ARGS[@]}" "${BENCH_GUARD_ARGS[@]}" --label "$label" --out "$OUT/$label" --mode "$mode" --scene raymarch-v1 \
-      --resolution 2560x1440 --idle-seconds 3 --timeout 120 -- "$B" "$@" --ramp-s "$RAMP_S" --out '{APPDIR}' \
+      --resolution 2560x1440 --idle-seconds "$BENCH_IDLE_S" --timeout 120 -- "$B" "$@" --ramp-s "$RAMP_S" --out '{APPDIR}' \
       > "$OUT/$label.log" 2>&1 || brc=$?
   if [ -n "$bg" ]; then wait "$bg" || echo "background load exit $? ($label)"; fi
   [ "$NVML_GAP" = 0 ] || sleep "$NVML_GAP"

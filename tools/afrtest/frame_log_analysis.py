@@ -24,6 +24,8 @@ DETAIL.csv = an afrtest frames-detail.csv; TRACE.csv = its submit-trace.csv. Usa
   tools/afrtest/frame_log_analysis.py submits RUN/app/frames-detail.csv ...
   tools/afrtest/frame_log_analysis.py late RUN/app/frames-detail.csv [--warmup N]
   tools/afrtest/frame_log_analysis.py trace RUN/app/submit-trace.csv
+A file from a simulated run (a SIMULATED file next to it, docs/rehearsal.md) is refused (exit 7)
+unless --allow-simulated is given; the output then starts with a SIMULATED line.
 SPDX-License-Identifier: MIT
 """
 import csv
@@ -262,10 +264,29 @@ def trace(path, thr_ms):
             f"{c} x{sum(1 for e in slow if e['call'] == c)}" for c in other))
 
 
+def _simulated(path):
+    """A SIMULATED marker next to the file or in a folder above it (up to 3 levels: run/app/file)."""
+    d = os.path.dirname(os.path.abspath(path))
+    for _ in range(4):
+        if os.path.lexists(os.path.join(d, "SIMULATED")):
+            return True
+        d = os.path.dirname(d)
+    return False
+
+
 def main(argv):
+    allow = "--allow-simulated" in argv
+    argv = [a for a in argv if a != "--allow-simulated"]
     if len(argv) < 2 or argv[0] not in ("submits", "late", "trace"):
         print(__doc__)
         return 2
+    files = [a for a in argv[1:] if not a.startswith("--") and a.endswith(".csv")]
+    if any(_simulated(f) for f in files):
+        if not allow:
+            print("REFUSED - simulated input (o2g_simrun), not a measurement; --allow-simulated reads it for a "
+                  "rehearsal (docs/rehearsal.md)", file=sys.stderr)
+            return 7
+        print("SIMULATED INPUT - a rehearsal, not a measurement; nothing below is a result.")
     try:
         if argv[0] == "submits":
             submits(argv[1:], float(os.environ.get("THR", "1.0")))

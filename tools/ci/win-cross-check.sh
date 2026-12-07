@@ -3,7 +3,7 @@
 #
 # Cross-builds the parts of core/ that need no Vulkan (pacers, split, router,
 # frame limits, metrics, frame log, frame ring, submit trace, platform layer)
-# and the CPU test programs with a mingw-w64 clang; syntax-checks the Vulkan
+# the CPU test programs and o2g_simrun with a mingw-w64 clang; syntax-checks the Vulkan
 # parts and afrtest when the Vulkan headers are installed; and, when a Wine
 # binary is given, runs the tests headless with every graphics DLL disabled
 # (console programs: no window, no GPU): the C++ tests, the Python ring reader
@@ -57,6 +57,15 @@ for t in "${TESTS[@]}" "${TOOLS[@]}"; do
   [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
   echo "ok   build o2g_$t.exe"
 done
+# o2g_simrun needs no Vulkan: afrtest's command line (args.cpp) on simulated timings (docs/rehearsal.md).
+if log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -I"$R/tools/afrtest/src" -static -pthread "$R/tools/afrtest/src/simrun.cpp" \
+         "$R/tools/afrtest/src/args.cpp" "${objs[@]}" -o "$OUT/o2g_simrun.exe" 2>&1); then
+  w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+  [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+  echo "ok   build o2g_simrun.exe"
+else
+  echo "FAIL build o2g_simrun.exe"; echo "$log" | grep -E "error" | head -5; fail=1
+fi
 lobjs=()
 for s in "${LINKSRC[@]}"; do
   o="$OUT/obj/$(basename "$s" .cpp).o"
@@ -123,6 +132,13 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
   out=$(echo "$out" | tr -d '\r')
   if [ "$rc" = 0 ]; then echo "ok   run o2g_link_health_unit.exe: $(echo "$out" | grep -v '^\s*$' | tail -1)"
   else echo "FAIL run o2g_link_health_unit.exe (rc $rc)"; echo "$out" | grep -E "FAIL|error" | head -8; fail=1; fi
+  # o2g_simrun under Wine: its settings, then a short simulated run whose summary says simulated.
+  out=$(run "$OUT/o2g_simrun.exe" --gpus gpu0,gpu1 --print-config 2>&1 | tr -d '\r')
+  sd="$pfx/simrun-out"
+  run "$OUT/o2g_simrun.exe" --gpus gpu0,gpu1 --split 2:3 --steps 584 --frames 200 --warmup 10 --out "Z:$sd" >/dev/null 2>&1; rc=$?
+  if [ "$rc" = 0 ] && [[ $out == *"simulated 1"* ]] && grep -q '"simulated": true' "$sd/summary.json" 2>/dev/null && [ -e "$sd/SIMULATED" ]; then
+    echo "ok   run o2g_simrun.exe: $out; a 200-frame run marked simulated"
+  else echo "FAIL run o2g_simrun.exe (rc $rc): $out"; fail=1; fi
   # The Python ring reader (run here, on the host) against rings the Windows writer makes under Wine.
   if command -v python3 >/dev/null; then
     tool="$OUT/ring-tool-wine.sh"

@@ -31,10 +31,15 @@ foreach(s fullscreen.vert scene.frag)
   list(APPEND SHADER_INCS ${out})
 endforeach()
 
-add_executable(afrtest src/main.cpp src/scene.cpp ${SHADER_INCS})
+add_executable(afrtest src/main.cpp src/args.cpp src/scene.cpp ${SHADER_INCS})
 target_include_directories(afrtest PRIVATE ${SHADER_OUT})
 target_link_libraries(afrtest PRIVATE o2g::core o2g::link)
 target_compile_options(afrtest PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+
+# o2g_simrun: afrtest's run files from SIMULATED GPU timings (CPU only; docs/rehearsal.md).
+add_executable(o2g_simrun src/simrun.cpp src/args.cpp)
+target_link_libraries(o2g_simrun PRIVATE o2g::core)
+target_compile_options(o2g_simrun PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
 # CPU-only command-line tests (afrtest exits after parsing; no Vulkan instance).
 enable_testing()
@@ -48,5 +53,8 @@ add_test(NAME afrtest_reader_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/te
 add_test(NAME afrtest_submit_trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_submit_trace.py $<TARGET_FILE:o2g_submit_trace_tests>)
 add_test(NAME framefeed_ring_py COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../framefeed/test_frame_ring.py $<TARGET_FILE:o2g_frame_ring_tool>)
 add_test(NAME framefeed_ring_py_in_place COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../framefeed/test_frame_ring.py $<TARGET_FILE:o2g_frame_ring_tool> --in-place)
-set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs PROPERTIES
+# The end-to-end rehearsal on simulated timings: real runners, bench, reports, app readers (docs/rehearsal.md).
+add_test(NAME afrtest_rehearsal COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_rehearsal.py $<TARGET_FILE:o2g_simrun>)
+set_tests_properties(afrtest_rehearsal PROPERTIES TIMEOUT 600)
+set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

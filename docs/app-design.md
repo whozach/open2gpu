@@ -276,6 +276,9 @@ Run record (`run.json`) fields read from the run's files once the run has ended,
 `guard_pre_rc` and `guard_rc` (from `log.txt` tags), `pacer_result` (the build's last "O2G: pacer"
 line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile frame time, `max_ms`,
 `share` per GPU). Records written by older versions get them the first time the run list is read.
+A run folder from the rehearsal (`"simulated": true` in `run.json`, or a `SIMULATED` file in the folder;
+[rehearsal.md](rehearsal.md)) is listed like any run; its report starts with a "SIMULATED run" line and
+has a Simulated row, so an exported report cannot pass for a measurement.
 
 ## 7. Later (notes only)
 

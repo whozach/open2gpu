@@ -124,6 +124,7 @@ Frame fields are computed from the intervals between consecutive frames, after `
 | `config` | `mode` (single/afr), `gpus`, `resolution`, `scene`, `pin` |
 | `driver` | NVIDIA driver version |
 | `run`, `env`, `notes` | exit code, wall time, frame source, sampler CPU %, processes holding VRAM (names only), warnings such as a GPU already busy before launch |
+| `simulated` | present and `true` only when the program wrote its frames from a model, not a GPU (`app/SIMULATED`, or `"simulated": true` in `app/summary.json`; [docs/rehearsal.md](../../docs/rehearsal.md)); `driver` then says `SIMULATED (no GPU)`, the first note says so, and `o2g-bench table` labels the run `(SIMULATED)` |
 
 The command line is stored with the home folder replaced by `~`. `env.gpu_processes` lists process names of
 other GPU users (only with `O2G_PROC_LIST=1`; off by default, because listing GPU processes can block

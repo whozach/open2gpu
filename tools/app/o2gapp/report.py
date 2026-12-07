@@ -125,6 +125,12 @@ def _guard_text(rec):
     return t(key, pre=_rc(pre), post=_rc(post))
 
 
+def _simulated(rec, run_dir):
+    """A simulated run (docs/rehearsal.md): "simulated": true in run.json, or a SIMULATED file in the
+    run folder (o2g_simrun writes one next to its frame files)."""
+    return rec.get("simulated") is True or (Path(run_dir) / "SIMULATED").exists()
+
+
 def build(run_dir, scrub=None):
     """The Markdown report for one run folder (str). Raises FileNotFoundError without run.json."""
     run_dir = Path(run_dir)
@@ -145,12 +151,17 @@ def build(run_dir, scrub=None):
     def row(key, value):
         return f"| {t(key)} | {value} |"
 
+    sim = _simulated(rec, run_dir)
     L = ["# " + t("rpt.title", app=brand.NAME), ""]
+    if sim:
+        L += [t("rpt.simulated"), ""]
     L += [t("rpt.intro_run", run=rec.get("id", run_dir.name), profile=sc.text(rec.get("profile_name", "?"))),
           t("rpt.intro_made", app=brand.NAME, version=brand.VERSION), ""]
 
     L += ["## " + t("rpt.h_result"), "", "| | |", "|---|---|"]
     state = rec.get("state", "?")
+    if sim:
+        L.append(row("rpt.simulated_row", t("rpt.simulated_value")))
     L.append(row("rpt.state", t("rpt.state_by_user", state=state) if rec.get("stopped_by_user") else state))
     if rec.get("refused"):
         L.append(row("rpt.refused", sc.text(rec["refused"])))
