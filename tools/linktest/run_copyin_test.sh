@@ -10,7 +10,10 @@
 # records run.log; the guard's pre check can stop the start, its post check
 # writes STOP in the run folder (never the testing folder's GPU_STOP); a
 # failed copy check fails the run; timeout sends one TERM and a linktest
-# that ignores it is reported, not signalled again.
+# that ignores it is reported, not signalled again; GPU1_IN_VM, GPU1_VM_ONLY
+# or fewer than two GPUs on the nvidia driver refuse the run (exit 2, nothing
+# started, no run folder), and GPU1_IN_VM appearing during the guard's pre
+# check stops the start.
 set -u
 script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -x "$script" ] || { echo "usage: $0 <run-copyin.sh>"; exit 2; }
@@ -31,6 +34,7 @@ touch "$T/IDLE_PAIR_READY"
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
 echo "$1 $2" >>"$(dirname "$0")/../guard.log"
+[ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_TOUCH-}" ] && touch "$STUB_GUARD_PRE_TOUCH"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
 [ "$1" = pre ] && { echo "pre: healthy (stand-in)"; exit 0; }
 case ${STUB_GUARD_POST_RC-0} in
@@ -63,6 +67,10 @@ exit 2
 EOF
 chmod +x "$T/tools/gpu-guard.sh" "$W/bin/linktest"
 export STUB_OUT=$W
+# the nvidia driver's folder: two GPUs bound (names only; the script lists, never opens)
+export DRVDIR=$W/drv
+mkdir -p "$DRVDIR/0000:01:00.0" "$DRVDIR/0000:07:00.0" "$DRVDIR/module"
+touch "$DRVDIR/bind" "$DRVDIR/new_id"
 LT=$W/bin/linktest
 base=(--testing-dir="$T" --linktest="$LT")
 
@@ -70,7 +78,7 @@ base=(--testing-dir="$T" --linktest="$LT")
 out=$W/run-dry
 "$script" "${base[@]}" --out="$out" --seconds=5 --dry-run >"$W/dry.txt" 2>&1
 check "dry run exits 0" [ $? = 0 ]
-check "dry run shows the stop file" has "$W/dry.txt" "--stop-file=$T/GPU_STOP"
+check "dry run shows the stop files" grep -qF -- "--stop-file=$T/GPU_STOP\\,$T/GPU1_IN_VM " "$W/dry.txt"  # %q escapes the comma
 check "dry run shows the result file" has "$W/dry.txt" "--out=$out/copyin.json"
 check "dry run shows copyin and its options" has "$W/dry.txt" "copyin --seconds=5 --bytes=14745600 --slots=2"
 check "dry run: one TERM, no KILL" has "$W/dry.txt" "timeout --signal=TERM 60 env"
@@ -112,6 +120,30 @@ done
 check "relative testing dir: refused (2)" [ $? = 2 ]
 "$script" "${base[@]}" --out=run >/dev/null 2>&1
 check "relative run folder: refused (2)" [ $? = 2 ]
+# the second GPU not usable: GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver
+touch "$T/GPU1_IN_VM"
+"$script" "${base[@]}" --out="$out" >"$W/v1.txt" 2>&1
+check "GPU1_IN_VM: refused (2)" [ $? = 2 ]
+check "GPU1_IN_VM: says why" has "$W/v1.txt" "refused: $T/GPU1_IN_VM exists"
+"$script" "${base[@]}" --out="$out" --dry-run >"$W/v1d.txt" 2>&1
+check "GPU1_IN_VM: dry run exits 0" [ $? = 0 ]
+check "GPU1_IN_VM: dry run says a run is refused" has "$W/v1d.txt" "GPU1_IN_VM exists (the second GPU is in a virtual machine): a real run would be refused"
+rm -f "$T/GPU1_IN_VM"
+touch "$T/GPU1_VM_ONLY"
+"$script" "${base[@]}" --out="$out" >"$W/v2.txt" 2>&1
+check "GPU1_VM_ONLY: refused (2)" [ $? = 2 ]
+check "GPU1_VM_ONLY: says why" has "$W/v2.txt" "refused: $T/GPU1_VM_ONLY exists"
+rm -f "$T/GPU1_VM_ONLY"
+mv "$DRVDIR/0000:07:00.0" "$W/drv-gpu1"
+"$script" "${base[@]}" --out="$out" >"$W/v3.txt" 2>&1
+check "one GPU on the driver: refused (2)" [ $? = 2 ]
+check "one GPU on the driver: says why" has "$W/v3.txt" "copyin needs two GPUs; 1 bound to the nvidia driver"
+"$script" "${base[@]}" --out="$out" --dry-run >"$W/v3d.txt" 2>&1
+check "one GPU: dry run says a run is refused" has "$W/v3d.txt" "1 bound to the nvidia driver ($DRVDIR): a real run would be refused"
+DRVDIR=$W/no-such-driver "$script" "${base[@]}" --out="$out" >"$W/v4.txt" 2>&1
+check "no nvidia driver folder: refused (2)" [ $? = 2 ]
+check "no nvidia driver folder: says 0" has "$W/v4.txt" "copyin needs two GPUs; 0 bound"
+mv "$W/drv-gpu1" "$DRVDIR/0000:07:00.0"
 check "refusals start nothing" [ ! -e "$W/linktest.args" ]
 check "refusals run no guard" [ ! -e "$T/guard.log" ]
 check "refusals write no run folder" [ ! -e "$out" ]
@@ -123,7 +155,7 @@ out=$W/run-ok
 check "run exits 0" [ $? = 0 ]
 check "linktest ran copyin" has "$W/linktest.args" "^copyin$"
 for a in --seconds=3 --bytes=65536 --slots=3 --rate=82 --verify-every=4 --queue=gfx --gpu1=0000:07:00.0 \
-         "--stop-file=$T/GPU_STOP" "--out=$out/copyin.json"; do
+         "--stop-file=$T/GPU_STOP,$T/GPU1_IN_VM" "--out=$out/copyin.json"; do
     check "linktest got $a" has "$W/linktest.args" "^$a\$"
 done
 check "linktest got no layer variable" lacks "$W/linktest.env" "^(OPEN2GPU_|VK_LOADER_LAYERS_|VK_ADD_IMPLICIT_LAYER_PATH|VK_INSTANCE_LAYERS)"
@@ -156,6 +188,15 @@ check "guard pre refuses: exit 1" [ $? = 1 ]
 check "guard pre refuses: STOP" has "$out/STOP" "STOP: guard pre rc=3"
 check "guard pre refuses: linktest not run" [ ! -e "$W/linktest.args" ]
 check "guard pre refuses: no post" [ "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre " ]
+
+# 5b. GPU1_IN_VM appears while the guard's pre check runs: STOP, linktest not run
+rm -f "$T/guard.log" "$W/linktest.args"
+out=$W/run-vm-pre
+STUB_GUARD_PRE_TOUCH=$T/GPU1_IN_VM "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "GPU1_IN_VM during guard pre: exit 1" [ $? = 1 ]
+check "GPU1_IN_VM during guard pre: STOP" has "$out/STOP" "STOP: $T/GPU1_IN_VM appeared before the start"
+check "GPU1_IN_VM during guard pre: linktest not run" [ ! -e "$W/linktest.args" ]
+rm -f "$T/GPU1_IN_VM"
 
 # 6. the guard's post check says stop: STOP in the run folder only
 out=$W/run-post

@@ -192,6 +192,14 @@ void testSafety() {
         CHECK(!rw.decide(xcb).ok);
     }
     CHECK(manifestLibrary(kFakeManifest) == "/b/layer/libo2g_fake_icd.so" && manifestLibrary("{}").empty());
+    // --afr=hooks: two GPUs below the layer, from its instance record
+    CHECK(hooksGpuRefusal(true, 1, 2).empty());
+    CHECK(hooksGpuRefusal(true, 3, 4).empty());
+    CHECK(hooksGpuRefusal(true, 1, 1).find("needs two GPUs") != std::string::npos);
+    CHECK(hooksGpuRefusal(true, 1, 1).find("the layer lists 1") != std::string::npos);
+    CHECK(hooksGpuRefusal(true, 1, 0).find("the layer lists 0") != std::string::npos);
+    CHECK(hooksGpuRefusal(true, 0, 2).find("hook was not called") != std::string::npos);  // no record: not two
+    CHECK(hooksGpuRefusal(false, 1, 2).find("gave none") != std::string::npos);
 }
 
 void testFrames() {

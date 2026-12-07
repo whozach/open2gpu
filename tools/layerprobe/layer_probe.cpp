@@ -270,9 +270,12 @@ void run(const Args& a, Report& r) {
     if (!okOr(r, vkCreateInstance(&ici, nullptr, &vk.inst), "vkCreateInstance", lost)) return;
     r.layerLoaded = !mappedPath("libVkLayer_open2gpu_afr").empty();
     PFN_o2gAfrLayerDumpJson dump = nullptr;
+    PFN_o2gAfrLayerInstanceInfo instanceInfo = nullptr;
     if (r.layerLoaded)
-        if (void* h = dlopen(mappedPath("libVkLayer_open2gpu_afr").c_str(), RTLD_NOW | RTLD_NOLOAD))
+        if (void* h = dlopen(mappedPath("libVkLayer_open2gpu_afr").c_str(), RTLD_NOW | RTLD_NOLOAD)) {
             dump = reinterpret_cast<PFN_o2gAfrLayerDumpJson>(dlsym(h, "o2gAfrLayerDumpJson"));
+            instanceInfo = reinterpret_cast<PFN_o2gAfrLayerInstanceInfo>(dlsym(h, "o2gAfrLayerInstanceInfo"));
+        }
     auto dumpNow = [&](void* inst, void* dev) {
         std::string s;
         if (!dump) return s;
@@ -314,6 +317,14 @@ void run(const Args& a, Report& r) {
     if (n && !okOr(r, vkEnumeratePhysicalDevices(vk.inst, &n, pds.data()), "vkEnumeratePhysicalDevices", lost))
         return finishInstance();
     r.shown = n;
+    // --afr=hooks (stages S2, S3) puts a twin on the second GPU: refused, before
+    // any device, when the layer lists fewer than two GPUs below it
+    if (a.afr == "hooks") {
+        O2gAfrInstanceInfo ii{};
+        const bool answered = instanceInfo && instanceInfo(vk.inst, &ii) == 0;
+        const std::string why = hooksGpuRefusal(answered, ii.enumerateCalls, ii.gpusBelow);
+        if (!why.empty()) return r.fail(kRefused, why), finishInstance();
+    }
     if (!n) return r.fail(kWrongGpu, "no GPU shown"), finishInstance();
     int pick = -1;
     std::string firstNoPci;

@@ -26,8 +26,15 @@
 #
 # Rules this script keeps:
 # - Nothing starts while <testing-dir>/GPU_STOP exists or without
-#   <testing-dir>/IDLE_PAIR_READY; linktest also gets --stop-file=<testing-dir>/GPU_STOP
-#   (it refuses before opening Vulkan, and ends the copies if the file appears).
+#   <testing-dir>/IDLE_PAIR_READY; linktest also gets
+#   --stop-file=<testing-dir>/GPU_STOP,<testing-dir>/GPU1_IN_VM (it refuses
+#   before opening Vulkan, and ends the copies if either file appears).
+# - GPU1 only: the run copies into the second GPU, so nothing starts (exit 2,
+#   no run folder) while <testing-dir>/GPU1_IN_VM exists (the second GPU is
+#   handed to a virtual machine), while <testing-dir>/GPU1_VM_ONLY exists (it
+#   is kept for one), or when fewer than two GPUs are bound to the nvidia
+#   driver (the names in $DRVDIR, default /sys/bus/pci/drivers/nvidia: a
+#   folder listing, no GPU file is opened).
 # - The guard (<testing-dir>/tools/gpu-guard.sh) runs before and after, with
 #   the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
 # - The layer's and the loader's layer variables never reach linktest: refused
@@ -82,6 +89,23 @@ if [ -n "$gpu1" ]; then ispci "$gpu1" || die "--gpu1 is not a PCI address: $gpu1
 grace=${O2G_COPYIN_GRACE_S:-30}
 isnum "$grace" && [ "$grace" -ge 1 ] || die "O2G_COPYIN_GRACE_S must be a number >= 1"
 
+# GPUs bound to the nvidia driver: the PCI names in its driver folder (listed, never opened).
+nvidia_gpus() {
+    local n=0 e
+    for e in "${DRVDIR:-/sys/bus/pci/drivers/nvidia}"/[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]; do
+        [ -e "$e" ] && n=$((n + 1))
+    done
+    echo "$n"
+}
+# Why the second GPU cannot be used now ("" when it can).
+no_gpu1() {
+    if [ -e "$T/GPU1_IN_VM" ]; then echo "$T/GPU1_IN_VM exists (the second GPU is in a virtual machine)"; return; fi
+    if [ -e "$T/GPU1_VM_ONLY" ]; then echo "$T/GPU1_VM_ONLY exists (the second GPU is kept for a virtual machine)"; return; fi
+    local n
+    n=$(nvidia_gpus)
+    [ "$n" -ge 2 ] || echo "copyin needs two GPUs; $n bound to the nvidia driver (${DRVDIR:-/sys/bus/pci/drivers/nvidia})"
+}
+
 layer_vars() {
     env | sed -n 's/^\(OPEN2GPU_[A-Za-z0-9_]*\|DISABLE_OPEN2GPU_AFR\|VK_ADD_IMPLICIT_LAYER_PATH\|VK_IMPLICIT_LAYER_PATH\|VK_LOADER_LAYERS_[A-Za-z0-9_]*\|VK_INSTANCE_LAYERS\|O2G_PROBE_[A-Za-z0-9_]*\|O2G_LAYER_[A-Za-z0-9_]*\)=.*/\1/p'
 }
@@ -94,7 +118,7 @@ for v in OPEN2GPU_AFR OPEN2GPU_AFR_TEST_HOOKS OPEN2GPU_AFR_CONTENT DISABLE_OPEN2
 done
 
 lt_args=(copyin "--seconds=$seconds" "--bytes=$bytes" "--slots=$slots" "--rate=$rate" "--verify-every=$every"
-         "--queue=$queue" "--stop-file=$T/GPU_STOP" "--out=$out/copyin.json")
+         "--queue=$queue" "--stop-file=$T/GPU_STOP,$T/GPU1_IN_VM" "--out=$out/copyin.json")
 [ -n "$gpu0" ] && lt_args+=("--gpu0=$gpu0")
 [ -n "$gpu1" ] && lt_args+=("--gpu1=$gpu1")
 cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "$lt" "${lt_args[@]}")
@@ -107,8 +131,10 @@ if [ "$dry" = 1 ]; then
     echo "# run-copyin (dry run: nothing is started or written)"
     echo "run folder: $out"
     echo "testing dir: $T"
-    echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent"
+    echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent, $T/GPU1_IN_VM and $T/GPU1_VM_ONLY absent, two GPUs on the nvidia driver"
     if [ -e "$T/GPU_STOP" ]; then echo "now: $T/GPU_STOP exists: a real run would be refused"; fi
+    why=$(no_gpu1)
+    if [ -n "$why" ]; then echo "now: $why: a real run would be refused"; fi
     if [ ! -e "$T/IDLE_PAIR_READY" ]; then echo "now: $T/IDLE_PAIR_READY missing: a real run would be refused"; fi
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "linktest: $lt sha256 ${lt_sha:-(no file)}"
@@ -123,6 +149,8 @@ fi
 
 [ -e "$T/IDLE_PAIR_READY" ] || die "refused: $T/IDLE_PAIR_READY does not exist"
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
+why=$(no_gpu1)
+[ -z "$why" ] || die "refused: $why"
 [ -x "$lt" ] || die "linktest not executable: $lt"
 [ -x "$T/tools/gpu-guard.sh" ] || die "guard not executable: $T/tools/gpu-guard.sh"
 mkdir -p "$out" || die "cannot make $out"
@@ -145,12 +173,14 @@ if [ "$pre" != 0 ]; then
     echo "end_utc=$(utc_now)" >>"$log"
     exit 1
 fi
-# the stop file may have appeared while the guard looked
-if [ -e "$T/GPU_STOP" ]; then
-    echo "STOP: $T/GPU_STOP appeared before the start" >"$out/STOP"
-    echo "end_utc=$(utc_now)" >>"$log"
-    exit 1
-fi
+# a stop file may have appeared while the guard looked
+for f in "$T/GPU_STOP" "$T/GPU1_IN_VM"; do
+    if [ -e "$f" ]; then
+        echo "STOP: $f appeared before the start" >"$out/STOP"
+        echo "end_utc=$(utc_now)" >>"$log"
+        exit 1
+    fi
+done
 
 "${cmd[@]}" >>"$out/copyin.log" 2>&1 &
 tpid=$!

@@ -202,7 +202,8 @@ the fake driver's vendor ID (`kTestDriverVendorID`); on real GPUs it stays
 planned. Lifting that takes a build with `O2G_LAYER_ALLOW_REAL_TWIN` **and**,
 checked again at every `vkCreateDevice` (`src/real_twin_gate.h`):
 `O2G_LAYER_REAL_OK_FILE` naming an existing file by absolute path, no
-`GPU_STOP` file in that file's folder, and, if `O2G_LAYER_STOP_FILE` is set,
+`GPU_STOP` file and no `GPU1_IN_VM` file (the second GPU handed to a virtual
+machine) in that file's folder, and, if `O2G_LAYER_STOP_FILE` is set,
 no file there. The variables alone never unlock a default build. Such a build
 waits for the second GPU to be back and the DXVK fork's step F gate; the
 present path stays limited to the test driver even then. Tested on the fake

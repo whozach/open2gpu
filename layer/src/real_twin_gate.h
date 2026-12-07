@@ -10,7 +10,9 @@
 //      file (someone said yes for this machine);
 //   3. there is no GPU_STOP file in that file's folder (the stop flag the
 //      testers keep next to it);
-//   4. if O2G_LAYER_STOP_FILE is set, the file it names does not exist.
+//   4. there is no GPU1_IN_VM file in that folder either (the second GPU is
+//      handed to a virtual machine: nothing may touch it);
+//   5. if O2G_LAYER_STOP_FILE is set, the file it names does not exist.
 // The environment alone never unlocks a default build.
 #pragma once
 
@@ -53,6 +55,10 @@ inline RealTwinVerdict realTwinGate(bool buildAllows, const char* okFile, const 
     const std::string dir = ok.substr(0, ok.find_last_of('/'));
     if (kind(dir + "/GPU_STOP") != PathKind::Missing) {
         v.note = pre + " and GPU_STOP exists next to the OK file";
+        return v;
+    }
+    if (kind(dir + "/GPU1_IN_VM") != PathKind::Missing) {
+        v.note = pre + " and GPU1_IN_VM exists next to the OK file (the second GPU is in a virtual machine)";
         return v;
     }
     if (stopFile && *stopFile && kind(stopFile) != PathKind::Missing) {

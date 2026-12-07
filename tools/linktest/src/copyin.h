@@ -483,6 +483,37 @@ struct CopyInRun {
     std::string error;                    // a failure outside the copies (opening the GPU, ...)
 };
 
+// --stop-file: one file or several, comma-separated (the GPU stop flag, and
+// the flag that the second GPU is handed to a virtual machine). Empty names
+// are skipped.
+inline std::vector<std::string> splitCopyInStopFiles(const std::string& text) {
+    std::vector<std::string> out;
+    size_t p = 0;
+    while (p <= text.size()) {
+        size_t q = text.find(',', p);
+        if (q == std::string::npos) q = text.size();
+        if (q > p) out.push_back(text.substr(p, q - p));
+        p = q + 1;
+    }
+    return out;
+}
+
+// The first of those files that exists ("" when none does).
+inline std::string firstCopyInStopFile(const std::vector<std::string>& files,
+                                       const std::function<bool(const std::string&)>& exists) {
+    for (const std::string& f : files)
+        if (exists(f)) return f;
+    return "";
+}
+
+// The GPU list has fewer than two GPUs (the context's "need 2 GPUs" error):
+// copyin copies into the second GPU, so the run is refused, not failed. ""
+// for any other error.
+inline std::string copyInGpuCountRefusal(const std::string& contextError) {
+    if (contextError.rfind("need 2 GPUs", 0) != 0) return "";
+    return "refused: copyin copies into the second GPU and fewer than two are visible (" + contextError + ")";
+}
+
 inline bool copyInRunOk(const CopyInRun& run) {
     if (!run.refusal.empty() || !run.error.empty() || run.results.size() != run.sizes.size() || run.sizes.empty())
         return false;

@@ -17,7 +17,11 @@
 # --surface=headless (the default: no gamescope) and xcb; the guard's text
 # in guard.txt and a STOP file when its post check says stop (never the
 # testing folder's GPU_STOP); the side watch running until the guard's post
-# check returns; a timeout's record (rc 124 and the probe's own exit).
+# check returns; a timeout's record (rc 124 and the probe's own exit); one
+# GPU (GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver):
+# S2, S3, --watch-port and --pci=<the second GPU> refused (exit 2, nothing
+# started, no run folder), S0 and S1 still run; the single-GPU refusal
+# script asked first, with RUN_KIND=correctness, and its refusal kept.
 set -u
 script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -x "$script" ] || { echo "usage: $0 <run-stage.sh>"; exit 2; }
@@ -95,6 +99,10 @@ exit 0
 EOF
 chmod +x "$T/tools/gpu-guard.sh" "$W/bin/gamescope" "$W/bin/probe"
 export O2G_IMPLICIT_LAYER_DIRS=$W/implicit
+# the nvidia driver's folder: two GPUs bound (names only; the script lists it, never opens a GPU file)
+export DRVDIR=$W/drv
+mkdir -p "$DRVDIR/0000:01:00.0" "$DRVDIR/0000:07:00.0" "$DRVDIR/module"
+touch "$DRVDIR/bind" "$DRVDIR/new_id"
 # the layer's manifest folder: the manifest names the library next to it, the library carries its marker
 L_COMMIT=2222222222222222222222222222222222222222-dirty
 L=$W/layer
@@ -421,6 +429,91 @@ J=$W/tmo-die/stage.json
 check "timeout die stage.json" test "$(jget "$J" result.rc) $(jget "$J" result.timedOut) $(jget "$J" result.probeRc) $(jget "$J" result.probeExit) $(jget "$J" result.probeStop)" = \
     "124 true null null null"
 check "timeout die: no probe_stop" lacks "$W/tmo-die/run.log" "^probe_stop="
+
+# ---- one GPU: GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver
+# refused <case> <why text> <run-stage args...>: exit 2, the reason, no run folder, no guard, no probe
+refused() {
+    local c=$1 why=$2; shift 2
+    rm -f "$T/guard.log" "$STUB_OUT/probe.args" "$STUB_OUT/gamescope.args"
+    run "$@" --out="$W/one-$c"
+    local rc=$?
+    check "one GPU $c: exit 2" test $rc = 2
+    check "one GPU $c: says why" grep -qF -- "$why" "$W/run.txt"
+    check "one GPU $c: no run folder" test ! -e "$W/one-$c"
+    check "one GPU $c: no guard" test ! -e "$T/guard.log"
+    check "one GPU $c: no probe" test ! -e "$STUB_OUT/probe.args"
+    check "one GPU $c: no gamescope" test ! -e "$STUB_OUT/gamescope.args"
+}
+# ran <case> <run-stage args...>: a stage that runs on one GPU
+ran() {
+    local c=$1; shift
+    rm -f "$T/guard.log" "$STUB_OUT/probe.args"
+    run "$@" --out="$W/one-$c" --timeout=10
+    local rc=$?
+    check "one GPU $c: runs (exit 0)" test $rc = 0
+    check "one GPU $c: probe ran" test -s "$STUB_OUT/probe.args"
+    check "one GPU $c: guard pre then post" test "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre post "
+}
+mkdir -p "$W/sys1/0000:00:1d.0"
+echo "8.0 GT/s PCIe" >"$W/sys1/0000:00:1d.0/current_link_speed"
+echo 16 >"$W/sys1/0000:00:1d.0/current_link_width"
+touch "$T/GPU1_IN_VM"
+for s in S2 S3; do
+    refused "vm-$s" "refused: $s needs two GPUs (its twin is on the second): $T/GPU1_IN_VM exists" --stage=$s "${common[@]}" "${xcb[@]}"
+done
+O2G_STAGE_SYSFS=$W/sys1 refused vm-watch "refused: --watch-port watches the port above the second GPU: $T/GPU1_IN_VM exists" \
+    --stage=S1 "${common[@]}" "${xcb[@]}" --watch-port=0000:00:1d.0
+refused vm-pci "refused: --pci=0000:07:00.0 is the second GPU: $T/GPU1_IN_VM exists" --stage=S0 "${common[@]}" "${xcb[@]}" --pci=0000:07:00.0
+ran vm-S0 --stage=S0 "${common[@]}" "${xcb[@]}"
+ran vm-S1 --stage=S1 "${common[@]}" "${xcb[@]}"
+check "one GPU vm-S1: probe on GPU0" has "$STUB_OUT/probe.args" "^--pci=0000:01:00.0$"
+"${clean_env[@]}" "$script" --stage=S3 "${common[@]}" "${xcb[@]}" --out="$W/one-dry" --dry-run >"$W/one-dry.txt" 2>&1
+check "one GPU dry S3: exit 0" test $? = 0
+check "one GPU dry S3: says a run is refused" grep -qF "now: S3 needs two GPUs (its twin is on the second): $T/GPU1_IN_VM exists" "$W/one-dry.txt"
+check "one GPU dry S3: names the second GPU's state" grep -qF "second GPU (0000:07:00.0): $T/GPU1_IN_VM exists" "$W/one-dry.txt"
+check "one GPU dry S3: writes nothing" test ! -e "$W/one-dry"
+rm -f "$T/GPU1_IN_VM"
+touch "$T/GPU1_VM_ONLY"
+refused vmonly-S2 "refused: S2 needs two GPUs (its twin is on the second): $T/GPU1_VM_ONLY exists" --stage=S2 "${common[@]}" "${xcb[@]}"
+ran vmonly-S1 --stage=S1 "${common[@]}" "${xcb[@]}"
+rm -f "$T/GPU1_VM_ONLY"
+mv "$DRVDIR/0000:07:00.0" "$W/drv-gpu1"
+for s in S2 S3; do
+    refused "drv1-$s" "refused: $s needs two GPUs (its twin is on the second): one GPU only: 1 bound to the nvidia driver ($DRVDIR)" \
+        --stage=$s "${common[@]}" "${xcb[@]}"
+done
+O2G_STAGE_SYSFS=$W/sys1 refused drv1-watch "refused: --watch-port watches the port above the second GPU: one GPU only: 1 bound" \
+    --stage=S1 "${common[@]}" "${xcb[@]}" --watch-port=0000:00:1d.0
+refused drv1-pci "refused: --pci=0000:07:00.0 is the second GPU: one GPU only" --stage=S1 "${common[@]}" "${xcb[@]}" --pci=0000:07:00.0
+G1ADDR=0000:08:00.0 refused drv1-g1addr "refused: --pci=0000:08:00.0 is the second GPU" --stage=S1 "${common[@]}" "${xcb[@]}" --pci=0000:08:00.0
+ran drv1-S1 --stage=S1 "${common[@]}" "${xcb[@]}"
+ran drv1-S0-headless --stage=S0 "${common[@]}"
+DRVDIR=$W/no-driver refused drv0-S3 "refused: S3 needs two GPUs (its twin is on the second): one GPU only: 0 bound" --stage=S3 "${common[@]}" "${xcb[@]}"
+mv "$W/drv-gpu1" "$DRVDIR/0000:07:00.0"
+# two GPUs back: S2 runs again (the rule follows the files; nothing is remembered)
+touch "$T/LAYER_REAL_OK"
+ran two-S2 --stage=S2 "${common[@]}" "${xcb[@]}"
+rm -f "$T/LAYER_REAL_OK"
+
+# ---- the single-GPU refusal script, when the testing folder has one: asked first, its no kept
+printf '%s\n' '#!/bin/sh' \
+    '{ echo "RUN_KIND=${RUN_KIND-unset}"; printf "%s\n" "$@"; } >"$STUB_OUT/sg.args"' \
+    '[ -n "${STUB_SG_REFUSE-}" ] && { echo "REFUSED (stand-in): $STUB_SG_REFUSE. Nothing started."; exit 2; }' \
+    'exit 0' >"$T/tools/single-gpu-refuse.sh"
+chmod +x "$T/tools/single-gpu-refuse.sh"
+ran sg-ok --stage=S1 "${common[@]}" "${xcb[@]}"
+check "single-GPU script: asked as a correctness run" has "$STUB_OUT/sg.args" "^RUN_KIND=correctness$"
+check "single-GPU script: gets the stage" has "$STUB_OUT/sg.args" "^--stage=S1$"
+check "single-GPU script: gets the probe's --afr" has "$STUB_OUT/sg.args" "^--afr=pass$"
+check "single-GPU script: gets --pci" has "$STUB_OUT/sg.args" "^--pci=0000:01:00.0$"
+STUB_SG_REFUSE="names gpu1" refused sg-no "refused by $T/tools/single-gpu-refuse.sh: REFUSED (stand-in): names gpu1" \
+    --stage=S1 "${common[@]}" "${xcb[@]}"
+"${clean_env[@]}" STUB_SG_REFUSE=x "$script" --stage=S1 "${common[@]}" "${xcb[@]}" --out="$W/sg-dry" --dry-run \
+    >"$W/sg-dry.txt" 2>&1
+check "single-GPU script dry: exit 0" test $? = 0
+check "single-GPU script dry: says a run is refused" grep -qF "now: $T/tools/single-gpu-refuse.sh: REFUSED (stand-in): x" "$W/sg-dry.txt"
+check "single-GPU script dry: writes nothing" test ! -e "$W/sg-dry"
+rm -f "$T/tools/single-gpu-refuse.sh"
 
 echo "run_stage_test: $checks checks, $failed failed"
 [ "$failed" = 0 ]

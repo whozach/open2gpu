@@ -233,6 +233,17 @@ inline Safety decide(const Args& a, const EnvFn& env, const ExistsFn& exists, co
     return s;
 }
 
+// --afr=hooks needs two GPUs below the layer (the twin goes on the second).
+// From the layer's instance record after the probe's GPU list call: "" when
+// it may go on, else why not.
+inline std::string hooksGpuRefusal(bool layerAnswered, uint32_t enumerateCalls, uint32_t gpusBelow) {
+    if (!layerAnswered) return "--afr=hooks needs the layer's GPU list and the layer gave none";
+    if (enumerateCalls == 0) return "--afr=hooks needs the layer's GPU list and its GPU list hook was not called";
+    if (gpusBelow < 2)
+        return "--afr=hooks needs two GPUs (its twin is on the second) and the layer lists " + std::to_string(gpusBelow);
+    return "";
+}
+
 // ---- frames ------------------------------------------------------------------
 struct Schedule {
     int rampFrames = 0;  // each ramp

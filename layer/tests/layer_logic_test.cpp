@@ -823,7 +823,10 @@ void testRealTwinGate() {
     using o2g::layer::realTwinGate;
     std::map<std::string, PathKind> fs = {{"/t/ok", PathKind::File}, {"/t", PathKind::Other},
                                           {"/u/ok", PathKind::File}, {"/u/GPU_STOP", PathKind::File},
-                                          {"/ok", PathKind::File}, {"/s/stop", PathKind::File}};
+                                          {"/ok", PathKind::File}, {"/s/stop", PathKind::File},
+                                          {"/v/ok", PathKind::File}, {"/v/GPU1_IN_VM", PathKind::File},
+                                          {"/w/ok", PathKind::File}, {"/w/GPU_STOP", PathKind::File},
+                                          {"/w/GPU1_IN_VM", PathKind::File}};
     std::vector<std::string> asked;
     auto kind = [&](const std::string& p) {
         asked.push_back(p);
@@ -841,14 +844,24 @@ void testRealTwinGate() {
     CHECK(note(true, "/t", nullptr).note.find("names no file") != std::string::npos);  // a folder
     CHECK(note(true, "/u/ok", nullptr).note.find("GPU_STOP exists next to the OK file") != std::string::npos);
     CHECK(note(true, "/t/ok", "/s/stop").note.find("the stop file (O2G_LAYER_STOP_FILE) exists") != std::string::npos);
+    // GPU1_IN_VM next to the OK file: no twin, whatever the stop variable says
+    v = note(true, "/v/ok", nullptr);
+    CHECK(!v.allowed && v.note.find("GPU1_IN_VM exists next to the OK file") != std::string::npos);
+    CHECK(!note(true, "/v/ok", "/s/none").allowed);
+    CHECK(!note(true, "/v/ok", "").allowed);
+    v = note(true, "/w/ok", nullptr);  // both flags: GPU_STOP is named first, still no twin
+    CHECK(!v.allowed && v.note.find("GPU_STOP exists") != std::string::npos);
     asked.clear();
     v = note(true, "/t/ok", "/s/none");
     CHECK(v.allowed && v.note.find("allowed") != std::string::npos);
-    CHECK((asked == std::vector<std::string>{"/t/ok", "/t/GPU_STOP", "/s/none"}));
+    CHECK((asked == std::vector<std::string>{"/t/ok", "/t/GPU_STOP", "/t/GPU1_IN_VM", "/s/none"}));
     CHECK(note(true, "/t/ok", "").allowed);  // an empty stop variable is no stop file
     v = note(true, "/ok", nullptr);          // the OK file in the root folder: GPU_STOP looked for there
     CHECK(v.allowed);
-    fs["/GPU_STOP"] = PathKind::Other;  // anything there counts, not only a regular file
+    fs["/GPU1_IN_VM"] = PathKind::Other;  // anything there counts, not only a regular file
+    CHECK(!note(true, "/ok", nullptr).allowed);
+    CHECK(note(true, "/ok", nullptr).note.find("GPU1_IN_VM") != std::string::npos);
+    fs["/GPU_STOP"] = PathKind::Other;
     CHECK(!note(true, "/ok", nullptr).allowed);
 }
 

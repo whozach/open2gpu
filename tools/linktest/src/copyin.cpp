@@ -3,11 +3,13 @@
 //
 // linktest copyin [--sizes=a,b,c | --bytes=N] [--seconds=4 (per size)] [--slots=2]
 //                 [--rate=0] [--verify-every=32] [--queue=copy|gfx] [--per-copy-link]
-//                 [--stop-file=<file>] [--out=<folder>/copyin.json] [--csv=<file>]
+//                 [--stop-file=<file>[,<file>...]] [--out=<folder>/copyin.json] [--csv=<file>]
 // Writes copyin.json (--out; also printed) and copyin.csv (--csv, default next
 // to --out). --per-copy-link reads GPU1's link generation from the port above
 // it (sysfs, never across the link) at each submit and when each copy is seen
-// done. No NVML call.
+// done. No NVML call. --stop-file: any of the files existing refuses the run
+// before Vulkan is loaded (exit 4) and ends it if one appears. Fewer than two
+// GPUs visible: refused (exit 2).
 #include "common.h"
 #include "copyin.h"
 
@@ -61,13 +63,21 @@ int cmdCopyIn(const Args& a) {
     }
     if (bad.empty() && run.queue != "copy" && run.queue != "gfx") bad = "queue must be copy or gfx";
     if (!bad.empty()) { run.error = bad; return finish(1); }
-    // the stop file: refused before any Vulkan call, and looked at again during the run
-    if (fileExists(stopFile)) { run.refusal = "refused: the stop file exists"; return finish(4); }
-    if (!stopFile.empty()) o.stop = [&stopFile] { return fileExists(stopFile); };
+    // the stop files: refused before any Vulkan call, and looked at again during the run
+    const std::vector<std::string> stopFiles = linktest::splitCopyInStopFiles(stopFile);
+    const std::string present = linktest::firstCopyInStopFile(stopFiles, fileExists);
+    if (!present.empty()) { run.refusal = "refused: the stop file exists (" + present + ")"; return finish(4); }
+    if (!stopFiles.empty())
+        o.stop = [&stopFiles] { return !linktest::firstCopyInStopFile(stopFiles, fileExists).empty(); };
 
     Context ctx;
     std::string err;
-    if (!createContext(ctx, a.get("gpu0"), a.get("gpu1"), err)) { run.error = err; return finish(2); }
+    if (!createContext(ctx, a.get("gpu0"), a.get("gpu1"), err)) {
+        // one GPU visible: refused (no device was made; the instance only listed the GPUs)
+        run.refusal = linktest::copyInGpuCountRefusal(err);
+        if (run.refusal.empty()) run.error = err;
+        return finish(2);
+    }
     Gpu& g = ctx.gpus[1];
     const uint64_t align = std::max<uint64_t>(g.minHostAlign, 4096);
     uint64_t biggest = 0;

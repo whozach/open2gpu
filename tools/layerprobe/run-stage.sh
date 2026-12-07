@@ -67,10 +67,49 @@
 # - Nothing starts while <testing-dir>/GPU_STOP exists or without
 #   <testing-dir>/IDLE_PAIR_READY; the guard (<testing-dir>/tools/gpu-guard.sh)
 #   runs before and after, with the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
+# - The second GPU (default 0000:07:00.0, $G1ADDR) is not usable while
+#   <testing-dir>/GPU1_IN_VM exists (handed to a virtual machine), while
+#   <testing-dir>/GPU1_VM_ONLY exists (kept for one), or when fewer than two
+#   GPUs are bound to the nvidia driver (the names in $DRVDIR, default
+#   /sys/bus/pci/drivers/nvidia: a folder listing, no GPU file is opened).
+#   Then S2 and S3 (a twin on the second GPU), --watch-port (the port above
+#   it) and --pci=<the second GPU> are refused: exit 2, nothing started, no
+#   run folder. S0 and S1 run on one GPU, also while GPU1_IN_VM exists (the
+#   guard records that a virtual machine was running).
+# - <testing-dir>/tools/single-gpu-refuse.sh, when it is there, is asked
+#   first (RUN_KIND=correctness, this script's arguments and the probe's
+#   flags); its exit 2 refuses the stage the same way.
 # The runner holds the GPU slot; this script does not take it.
 set -u
 
 die() { echo "run-stage: $*" >&2; exit 2; }
+
+G1ADDR=${G1ADDR:-0000:07:00.0}
+# GPUs bound to the nvidia driver: the PCI names in its driver folder (listed, never opened).
+nvidia_gpus() {
+    local n=0 e
+    for e in "${DRVDIR:-/sys/bus/pci/drivers/nvidia}"/[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]; do
+        [ -e "$e" ] && n=$((n + 1))
+    done
+    echo "$n"
+}
+# Why the second GPU cannot be used now ("" when it can).
+no_gpu1() {
+    if [ -e "$T/GPU1_IN_VM" ]; then echo "$T/GPU1_IN_VM exists (the second GPU is in a virtual machine)"; return; fi
+    if [ -e "$T/GPU1_VM_ONLY" ]; then echo "$T/GPU1_VM_ONLY exists (the second GPU is kept for a virtual machine)"; return; fi
+    local n
+    n=$(nvidia_gpus)
+    [ "$n" -ge 2 ] || echo "one GPU only: $n bound to the nvidia driver (${DRVDIR:-/sys/bus/pci/drivers/nvidia})"
+}
+# What a stage would be refused for on one GPU ("" when nothing).
+single_gpu_refusal() {
+    local why
+    why=$(no_gpu1)
+    [ -n "$why" ] || return 0
+    case $stage in S2|S3) echo "$stage needs two GPUs (its twin is on the second): $why"; return ;; esac
+    [ -z "$watchport" ] || { echo "--watch-port watches the port above the second GPU: $why"; return; }
+    [ "$pci" != "$G1ADDR" ] || { echo "--pci=$pci is the second GPU: $why"; return; }
+}
 
 # The commit a build was made from, read from the file (never run).
 commit_in() {
@@ -95,6 +134,7 @@ jstr() {
 jstr_or_null() { if [ -n "$1" ]; then jstr "$1"; else printf null; fi; }
 jnum_or_null() { case $1 in ''|*[!0-9]*) printf null ;; *) printf '%s' "$1" ;; esac; }
 
+all_args=("$@")
 stage= T= probe= layerdir= out= gamescope=gamescope frames=600 width=1280 height=720 refresh=60
 tmo=120 pci=0000:01:00.0 watchport= okfile= commit= dry=0 surface=headless
 for a in "$@"; do
@@ -256,6 +296,13 @@ if [ "$dry" = 1 ]; then
     echo "run folder: $out"
     echo "testing dir: $T"
     echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent"
+    echo "second GPU ($G1ADDR): $(why=$(no_gpu1); echo "${why:-usable (two GPUs on the nvidia driver, no GPU1_IN_VM or GPU1_VM_ONLY)}")"
+    why=$(single_gpu_refusal)
+    [ -z "$why" ] || echo "now: $why: a real run would be refused"
+    if [ -x "$T/tools/single-gpu-refuse.sh" ]; then
+        sg=$(RUN_KIND=correctness "$T/tools/single-gpu-refuse.sh" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1)
+        [ $? = 0 ] || echo "now: $T/tools/single-gpu-refuse.sh: $sg: a real run would be refused"
+    fi
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "probe: $probe commit $probe_commit sha256 ${probe_sha:-(no file)}"
     if [ "$stage" = S0 ]; then
@@ -289,6 +336,12 @@ fi
 
 [ -e "$T/IDLE_PAIR_READY" ] || die "refused: $T/IDLE_PAIR_READY does not exist"
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
+why=$(single_gpu_refusal)
+[ -z "$why" ] || die "refused: $why"
+if [ -x "$T/tools/single-gpu-refuse.sh" ]; then
+    sg=$(RUN_KIND=correctness "$T/tools/single-gpu-refuse.sh" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1)
+    [ $? = 0 ] || die "refused by $T/tools/single-gpu-refuse.sh: $sg"
+fi
 case $stage in
     S2|S3) [ -f "$okfile" ] || die "refused: $stage needs the real-twin OK file $okfile" ;;
 esac

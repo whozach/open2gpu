@@ -11,7 +11,7 @@
 // request ends the run; pacing; no check at --verify-every=0; refused options
 // and host regions make no Vulkan object; GPU timestamps (the test driver's
 // steady clock) per copy; the link reader asked at each submit and finish;
-// copyin.json and copyin.csv.
+// copyin.json and copyin.csv; the stop-file list and the one-GPU refusal.
 //
 // usage: copyin_test [--write=<folder>]
 //   --write: instead of the checks, run three sizes (40 copies each, GPU
@@ -141,6 +141,39 @@ int main(int argc, char** argv) {
         for (const char* t : {"", ",", "4096,", ",4096", "4096,,8192", "4096 ", "-4096", "4e3", "4095", "4098",
                               "67108868", "1234567890", "4096,8192,12288,16384,20480,24576,28672,32768,36864"})
             CHECK(!parseCopyInSizes(t, 1, sz).empty());
+    }
+
+    // stop files (--stop-file=a,b) and the one-GPU refusal (no Vulkan)
+    {
+        using V = std::vector<std::string>;
+        auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
+        CHECK(splitCopyInStopFiles("") == V{});
+        CHECK(splitCopyInStopFiles("/t/GPU_STOP") == V{"/t/GPU_STOP"});
+        CHECK((splitCopyInStopFiles("/t/GPU_STOP,/t/GPU1_IN_VM") == V{"/t/GPU_STOP", "/t/GPU1_IN_VM"}));
+        CHECK((splitCopyInStopFiles(",/a,,/b,") == V{"/a", "/b"}));
+        V asked;
+        const V present = {"/t/GPU1_IN_VM"};
+        auto exists = [&](const std::string& f) {
+            asked.push_back(f);
+            return std::find(present.begin(), present.end(), f) != present.end();
+        };
+        CHECK(firstCopyInStopFile({"/t/GPU_STOP", "/t/GPU1_IN_VM"}, exists) == "/t/GPU1_IN_VM");
+        CHECK((asked == V{"/t/GPU_STOP", "/t/GPU1_IN_VM"}));  // a later file counts too, not only the first
+        CHECK(firstCopyInStopFile({"/t/GPU1_IN_VM", "/t/GPU_STOP"}, exists) == "/t/GPU1_IN_VM");
+        CHECK(firstCopyInStopFile({"/t/GPU_STOP"}, exists).empty());
+        CHECK(firstCopyInStopFile({}, exists).empty());
+        const std::string r = copyInGpuCountRefusal("need 2 GPUs, found 1");
+        CHECK(r.rfind("refused: ", 0) == 0 && has(r, "fewer than two are visible") && has(r, "found 1"));
+        CHECK(!copyInGpuCountRefusal("need 2 GPUs, found 0").empty());
+        CHECK(copyInGpuCountRefusal("no GPU at PCI 0000:07:00.0").empty());  // another failure stays an error
+        CHECK(copyInGpuCountRefusal("vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER").empty());
+        CHECK(copyInGpuCountRefusal("").empty());
+        // in the result: not ok, safety names the refusal
+        CopyInRun one;
+        one.sizes = {65536};
+        one.refusal = r;
+        CHECK(!copyInRunOk(one));
+        CHECK(has(copyInJson(one), "\"safety\": {\"ok\": false, \"refusal\": \"refused: copyin copies into the second GPU"));
     }
 
     Loader L;

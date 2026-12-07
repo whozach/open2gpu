@@ -636,6 +636,24 @@ void testCases() {
     r = run({"any_gpu", {"--afr=off", "--pci="}, {{"O2G_FAKE_ICD_PCI", ""}}});
     CHECK(r.rc == 0 && r.json["gpu.pci"].empty());
 
+    // ---- one GPU: --afr=hooks (S2, S3) refused before any device; pass and off run
+    begin("hooks_one_gpu");
+    r = run({"hooks_one_gpu", {"--afr=hooks", kLayerArgs}, {{"O2G_FAKE_ICD_GPUS", "1"}, {"O2G_FAKE_ICD_PCI", "0000:01:00.0"}}});
+    CHECK(r.rc == 5 && r.json["exitName"] == "refused" && r.json["loaderLoaded"] == "true");
+    CHECK(r.json["exitReason"].find("needs two GPUs") != std::string::npos &&
+          r.json["exitReason"].find("the layer lists 1") != std::string::npos);
+    CHECK(r.json.n("frames.submitted") == 0 && r.json["layer"] == "null");
+    begin("hooks_one_gpu_no_timeline");
+    r = run({"hooks_one_gpu_no_timeline", {"--afr=hooks", kLayerArgs, "--no-timeline"},
+             {{"O2G_FAKE_ICD_GPUS", "1"}, {"O2G_FAKE_ICD_PCI", "0000:01:00.0"}}});
+    CHECK(r.rc == 5 && r.json["exitReason"].find("needs two GPUs") != std::string::npos);
+    begin("pass_one_gpu");
+    r = run({"pass_one_gpu", {"--afr=pass", kLayerArgs}, {{"O2G_FAKE_ICD_GPUS", "1"}, {"O2G_FAKE_ICD_PCI", "0000:01:00.0"}}});
+    CHECK(r.rc == 0 && r.json["gpu.pci"] == "0000:01:00.0" && r.json.n("frames.submitted") > 0);
+    begin("off_one_gpu");
+    r = run({"off_one_gpu", {"--afr=off"}, {{"O2G_FAKE_ICD_GPUS", "1"}, {"O2G_FAKE_ICD_PCI", "0000:01:00.0"}}});
+    CHECK(r.rc == 0 && r.json.n("gpu.shown") == 1 && r.json.n("frames.submitted") > 0);
+
     // ---- exit 5: refused before the Vulkan loader is loaded
     for (const char* var : {"OPEN2GPU_AFR", "OPEN2GPU_AFR_TEST_HOOKS", "OPEN2GPU_AFR_CONTENT", "VK_ADD_IMPLICIT_LAYER_PATH"}) {
         begin(std::string("inherited_") + var);
