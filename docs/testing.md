@@ -37,6 +37,21 @@ By hand: `build/afrtest/core/o2g_soak --minutes 600` (10 simulated hours,
 ~11 s), `build/afrtest/core/o2g_tick_study` (pacing study tables,
 `docs/tick-pacing.md`).
 
+## Release check (one command)
+
+`scripts/release-check.sh` clones a commit (default `HEAD`) into a fresh
+temporary folder and, from that clean checkout, builds afrtest, runs ctest,
+the app tests, the bench tests, the docs test and `prepush-scan.sh --history`,
+writes a source tarball with `git archive`, and searches the unpacked tarball
+for private strings (home paths, e-mail addresses, patent or legal wording,
+the local user and host name, and every entry of the private scan blocklist
+if there is one). It prints PASS, FAIL or SKIP for each step, keeps each
+step's log under `<out>/logs/`, and exits 1 if any step failed. Every step is
+CPU only; while `GPU_STOP` is set it still runs, and it would refuse only a
+step that needs a GPU (there is none). Options: `--ref`, `--out`, `--steps`
+(see `--help`). Its own tests, with planted leaks:
+`python3 tools/ci/test_release_check.py`.
+
 ## Compilers and sanitizers
 
 `tools/ci/cpu-matrix.sh [variant ...]` builds core + afrtest into
