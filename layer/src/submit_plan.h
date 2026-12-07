@@ -87,6 +87,7 @@ struct Plan {
     uint32_t bridges = 0;             // GPU1 batches that wait on a game semaphore through the order lane
     uint32_t acquireWaitsMoved = 0;   // acquire semaphores waited on the order lane instead of GPU1
     std::string unsupported;          // non-empty: the plan cannot be made (the caller keeps the call as it is)
+    bool both = false;                // planBoth: the game lane runs the game's own batches as well
 };
 
 class SubmitPlanner {
@@ -109,6 +110,70 @@ public:
         p.after = c;
         return p;
     }
+    // The same call on both GPUs (a broadcast: warm-up, or a write to an image
+    // whose contents live across frames; src/frame_track.h). GPU0 runs the
+    // game's batches on the game lane, taking all of their waits; GPU1 runs
+    // the twins once GPU0's part is done (a bridge waits done0); the game's
+    // signals and fence come after both, on the order lane.
+    Plan planBoth(const std::vector<PlanBatch>& game, bool fence,
+                  const std::function<uint64_t(uint64_t)>& twinCmd) const {
+        Plan p;
+        p.both = true;
+        PlanCounters c = c_;
+        LaneSubmit work{Lane::Game, {}, false};
+        LaneSubmit bridges{Lane::Order, {}, false};
+        LaneSubmit twin{Lane::Twin, {}, false};
+        LaneSubmit order{Lane::Order, {}, false};
+        for (size_t i = 0; i < game.size(); ++i) {
+            const PlanBatch& g = game[i];
+            PlanBatch t;
+            t.source = static_cast<int32_t>(i);
+            for (uint64_t cb : g.cmdbufs) {
+                uint64_t tw = twinCmd ? twinCmd(cb) : 0;
+                if (!tw) {
+                    p.unsupported = "a command buffer without a twin";
+                    return p;
+                }
+                t.cmdbufs.push_back(tw);
+            }
+            PlanBatch w;
+            w.source = static_cast<int32_t>(i);
+            w.cmdbufs = g.cmdbufs;
+            w.waits = g.waits;
+            w.signals.push_back({s_.done0, ++c.done0, 0});
+            work.batches.push_back(w);
+            PlanBatch b;
+            b.source = static_cast<int32_t>(i);
+            waitGpu0(b, c.done0);
+            b.signals.push_back({s_.handOut0, ++c.bridge, 0});
+            bridges.batches.push_back(b);
+            p.bridges++;
+            t.waits.push_back({s_.handIn1, c.bridge, kAllCommands});
+            ++c.twin;
+            t.signals.push_back({s_.handOut1, c.twin, 0});
+            t.signals.push_back({s_.twinDone, c.twin, 0});
+            twin.batches.push_back(t);
+            PlanBatch o;  // relay: GPU1's part arrived; the game's signals of this batch go with it
+            o.source = static_cast<int32_t>(i);
+            o.waits.push_back({s_.handIn0, c.twin, kAllCommands});
+            o.signals.push_back({s_.twinSeen, c.twin, 0});
+            o.signals.insert(o.signals.end(), g.signals.begin(), g.signals.end());
+            order.batches.push_back(o);
+        }
+        if (fence && game.empty()) {
+            PlanBatch o;  // the fence covers everything earlier
+            waitGpu0(o, c.done0);
+            order.batches.push_back(o);
+        }
+        order.fence = fence;
+        if (!work.batches.empty()) p.submits.push_back(work);
+        if (!bridges.batches.empty()) p.submits.push_back(bridges);
+        if (!twin.batches.empty()) p.submits.push_back(twin);
+        if (!order.batches.empty()) p.submits.push_back(order);
+        p.after = c;
+        return p;
+    }
+
     void commit(const Plan& p) { c_ = p.after; }
     const PlanCounters& counters() const { return c_; }
     const LayerSems& sems() const { return s_; }

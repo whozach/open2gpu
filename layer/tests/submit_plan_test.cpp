@@ -50,6 +50,8 @@ struct Options {
     bool fenceOnly = true;      // vkQueueSubmit(0 batches, fence) now and then
     bool trailing = true;       // a submit without signals after the frame's last signal
     bool twin = true;           // false: every frame on GPU0
+    int broadcastPct = 0;       // submits run on both GPUs (planBoth), in percent
+    int movePct = 0;            // GPU1 frames moved to GPU0 after their first submit (catch-up), in percent
     uint32_t seed = 1;
 };
 
@@ -61,7 +63,7 @@ struct Run {
     std::vector<std::vector<std::pair<uint64_t, uint64_t>>> ticketWaits;  // per ticket: (sem, value)
     std::vector<int> ticketGpu;
     int tickets = 0;
-    uint64_t twinBatches = 0, gameBatches = 0, bridges = 0, moved = 0;
+    uint64_t twinBatches = 0, gameBatches = 0, bridges = 0, moved = 0, both = 0, caughtUp = 0;
     bool deadlock = false;
     std::mt19937 rng;
 
@@ -114,16 +116,17 @@ struct Run {
     }
 
     // One game vkQueueSubmit on the frame's GPU.
-    void submit(uint32_t g, const std::vector<PlanBatch>& batches, uint64_t fence) {
+    void submit(uint32_t g, const std::vector<PlanBatch>& batches, uint64_t fence, bool onBoth = false) {
         int ticket = tickets++;
         std::vector<std::pair<uint64_t, uint64_t>> waits;
         for (const PlanBatch& b : batches)
             for (const SemOp& w : b.waits) waits.push_back({w.sem, w.value});
         ticketWaits.push_back(waits);
         ticketGpu.push_back(static_cast<int>(g));
-        Plan p = planner.plan(
-            g, batches, fence != 0, [](uint64_t cb) { return cb + kTwinCmd; },
-            [&](uint64_t s) { return acquired.count(s) != 0; });
+        auto twinOf = [](uint64_t cb) { return cb + kTwinCmd; };
+        Plan p = onBoth ? planner.planBoth(batches, fence != 0, twinOf)
+                        : planner.plan(g, batches, fence != 0, twinOf, [&](uint64_t s) { return acquired.count(s) != 0; });
+        both += onBoth;
         CHECK(p.unsupported.empty());
         planner.commit(p);
         bridges += p.bridges;
@@ -200,6 +203,10 @@ void playGame(Run& r, const Options& o, std::vector<std::string>* problems) {
             gpu.resetFence(fw);
         }
         int n = d3(r.rng);
+        std::uniform_int_distribution<int> d100(0, 99);
+        // a GPU1 frame that moves to GPU0 at submit `moveAt` (its earlier command buffers caught up first)
+        const int moveAt = g == 1 && n > 1 && d100(r.rng) < o.movePct ? 1 + d100(r.rng) % (n - 1) : -1;
+        std::vector<uint64_t> gpu1Only;
         bool chain = o.chains && n > 1 && d10(r.rng) < 5;
         bool useTl = o.timelines && f > 0 && d10(r.rng) < 4 && tl > 0;
         for (int j = 0; j < n; ++j) {
@@ -214,14 +221,25 @@ void playGame(Run& r, const Options& o, std::vector<std::string>* problems) {
                 b.signals.push_back({kAppSem + 10 + slot, 0, 0});
                 if (o.timelines) b.signals.push_back({kAppSem + 100, ++tl, 0});
             }
+            std::vector<PlanBatch> call{b};
             // sometimes two batches in one call
             if (!last && d10(r.rng) < 3) {
                 PlanBatch b2;
                 b2.cmdbufs = {static_cast<uint64_t>(100 + slot * 10 + j + 5)};
-                r.submit(g, {b, b2}, 0);
-            } else {
-                r.submit(g, {b}, last ? fence : 0);
+                call.push_back(b2);
             }
+            uint32_t gj = moveAt >= 0 && j >= moveAt ? 0u : g;
+            if (j == moveAt && !gpu1Only.empty()) {
+                PlanBatch cu;  // the layer's catch-up: after the frame's relays on the order lane
+                cu.cmdbufs = gpu1Only;
+                cu.waits.push_back({kSems.twinSeen, r.planner.counters().twin, kAllCommands});
+                call.insert(call.begin(), cu);
+                r.caughtUp++;
+            }
+            const bool onBoth = o.broadcastPct && d100(r.rng) < o.broadcastPct && !(j == moveAt && !gpu1Only.empty());
+            if (gj == 1 && !onBoth)
+                for (const PlanBatch& x : call) gpu1Only.insert(gpu1Only.end(), x.cmdbufs.begin(), x.cmdbufs.end());
+            r.submit(gj, call, last ? fence : 0, onBoth);
         }
         if (o.fenceOnly && d10(r.rng) == 1) r.submit(g, {}, 0);  // an empty call: nothing to do
         if (o.trailing && d10(r.rng) < 2) {
@@ -307,6 +325,8 @@ void runCase(const char* name, Options o) {
     CHECK(r.gpu.idle());
     if (o.twin) CHECK(r.twinBatches > 0 && r.gameBatches > 0);
     else CHECK(r.twinBatches == 0);
+    if (o.broadcastPct) CHECK(r.both > 0);
+    if (o.movePct) CHECK(r.caughtUp > 0);
 }
 
 // GPU0's next frame is not held up by GPU1's frame, and its signals are.
@@ -414,6 +434,35 @@ void testShapes() {
     plain.cmdbufs = {10};
     Plan pl = p.plan(0, {plain}, false, twin, none);
     CHECK(pl.submits.size() == 1 && pl.submits[0].lane == Lane::Game);
+
+    gTest = "plan shapes: both GPUs";
+    // GPU0 runs the game's batch with its waits; a bridge waits done0; GPU1 runs the twin
+    // after it; the relay carries the game's signals and the fence
+    SubmitPlanner q(kSems);
+    Plan bo = q.planBoth({b}, true, twin);
+    CHECK(bo.both && bo.unsupported.empty() && bo.bridges == 1 && bo.submits.size() == 4);
+    if (bo.submits.size() == 4 && bo.submits[0].batches.size() == 1 && bo.submits[1].batches.size() == 1 &&
+        bo.submits[2].batches.size() == 1 && bo.submits[3].batches.size() == 1) {
+        const PlanBatch &w = bo.submits[0].batches[0], &br2 = bo.submits[1].batches[0], &t = bo.submits[2].batches[0],
+                        &o = bo.submits[3].batches[0];
+        CHECK(bo.submits[0].lane == Lane::Game && bo.submits[1].lane == Lane::Order && bo.submits[2].lane == Lane::Twin &&
+              bo.submits[3].lane == Lane::Order);
+        CHECK(!bo.submits[0].fence && !bo.submits[1].fence && !bo.submits[2].fence && bo.submits[3].fence);
+        CHECK(w.cmdbufs == b.cmdbufs && w.waits == b.waits && (w.signals == std::vector<SemOp>{{kSems.done0, 1, 0}}));
+        CHECK((br2.waits == std::vector<SemOp>{{kSems.done0, 1, kAllCommands}}) &&
+              (br2.signals == std::vector<SemOp>{{kSems.handOut0, 1, 0}}));
+        CHECK(t.cmdbufs == std::vector<uint64_t>{11} && (t.waits == std::vector<SemOp>{{kSems.handIn1, 1, kAllCommands}}));
+        CHECK((t.signals == std::vector<SemOp>{{kSems.handOut1, 1, 0}, {kSems.twinDone, 1, 0}}));
+        CHECK((o.waits == std::vector<SemOp>{{kSems.handIn0, 1, kAllCommands}}) &&
+              (o.signals == std::vector<SemOp>{{kSems.twinSeen, 1, 0}, {1002, 0, 0}}));
+    } else {
+        CHECK(false);
+    }
+    CHECK(bo.after.done0 == 1 && bo.after.twin == 1 && bo.after.bridge == 1 && q.counters().done0 == 0);
+    CHECK(!q.planBoth({b}, false, [](uint64_t) { return uint64_t(0); }).unsupported.empty());  // no twin: no plan
+    Plan bf = q.planBoth({}, true, twin);  // fence only
+    CHECK(bf.submits.size() == 1 && bf.submits[0].lane == Lane::Order && bf.submits[0].fence);
+    CHECK(q.planBoth({}, false, twin).submits.empty());
 }
 
 }  // namespace
@@ -433,6 +482,17 @@ int main() {
     Options gpu0;
     gpu0.twin = false;
     runCase("all on GPU0", gpu0);
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        Options o;
+        o.seed = seed;
+        o.maxInFlight = 1 + static_cast<int>(seed % 3);
+        o.broadcastPct = 30;
+        o.movePct = 40;
+        runCase(("random game with broadcasts and moved frames, seed " + std::to_string(seed)).c_str(), o);
+    }
+    Options allBoth;
+    allBoth.broadcastPct = 100;
+    runCase("every submit on both GPUs", allBoth);
     Options longRun;
     longRun.frames = 20000;
     longRun.maxInFlight = 3;

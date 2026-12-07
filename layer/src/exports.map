@@ -7,6 +7,7 @@
     o2gAfrLayerCounters;
     o2gAfrLayerDeviceInfo;
     o2gAfrLayerDumpJson;
+    o2gAfrLayerFrameInfo;
     o2gAfrLayerInstanceInfo;
     o2gAfrLayerRouteHistory;
   local:

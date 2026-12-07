@@ -300,17 +300,18 @@ void checkPacing(const Result& r) {
 
 // The fake driver's present log (O2G_FAKE_ICD_PRESENT_LOG): per presented
 // image its colour (rrggbb) and the count of commands that used another
-// device's handle so far. Frames whose colour is not colourOf(frame) go to `wrong`.
+// device's handle so far. Frames whose colour is not the one they should show
+// (colourOf of shownFrame: their own, or the asset's last update) go to `wrong`.
 struct Presented {
     int lines = 0, lastMisuse = -1;
     std::vector<int> wrong;
 };
-Presented presentLog(const std::string& path) {
+Presented presentLog(const std::string& path, const std::string& scene = "clear", int every = 6) {
     Presented p;
     const std::string body = slurp(path);
     for (size_t a = 0, b; (b = body.find('\n', a)) != std::string::npos; a = b + 1) {
         const std::string l = body.substr(a, b - a);
-        const o2g::probe::Rgba8 c = o2g::probe::colourOf(uint64_t(p.lines));
+        const o2g::probe::Rgba8 c = o2g::probe::colourOf(o2g::probe::shownFrame(scene, uint64_t(p.lines), every));
         char want[8];
         std::snprintf(want, sizeof want, "%02x%02x%02x", c.r, c.g, c.b);
         if (l.size() < 8 || l.compare(0, 6, want) != 0 || l[6] != ' ') p.wrong.push_back(p.lines);
@@ -331,7 +332,13 @@ Result runContent(const std::string& name, std::vector<std::string> extra, Prese
     std::vector<std::string> args = {"--afr=hooks", kLayerArgs};
     for (auto& e : extra) args.push_back(e);
     Result r = run({name, args, {{"O2G_FAKE_ICD_PRESENT_LOG", log}}});
-    seen = presentLog(log);
+    std::string scene = "clear";
+    int every = 6;
+    for (auto& e : extra) {
+        if (e.rfind("--scene=", 0) == 0) scene = e.substr(8);
+        if (e.rfind("--upload-every=", 0) == 0) every = std::atoi(e.c_str() + 15);
+    }
+    seen = presentLog(log, scene, every);
     const std::string c = "layer.device.content.";
     if (std::getenv("O2G_PROBE_TEST_VERBOSE") || seen.lines != kTotal)
         std::fprintf(stderr,
@@ -344,6 +351,19 @@ Result runContent(const std::string& name, std::vector<std::string> extra, Prese
                      r.json[c + "liveTwinImages"].c_str(), r.json[c + "liveTwinMemory"].c_str(),
                      r.json[c + "note"].c_str(), r.json["layer.device.crossings"].c_str(),
                      r.json["layer.device.fallbacks"].c_str());
+    const std::string fr = "layer.device.frames.";
+    if (std::getenv("O2G_PROBE_TEST_VERBOSE") || seen.lines != kTotal)
+        std::fprintf(stderr,
+                     "  [%s] frames: gpu1 %s moved %s split %s held %s caughtUp %s broadcasts %s (warm-up %s) stale "
+                     "gpu1 %s gpu0 %s tracked %s kept %s; routed %s/%s; checks %s failed %s\n",
+                     name.c_str(), r.json[fr + "framesGpu1"].c_str(), r.json[fr + "framesMoved"].c_str(),
+                     r.json[fr + "framesSplit"].c_str(), r.json[fr + "submitsHeld"].c_str(),
+                     r.json[fr + "cmdBuffersCaughtUp"].c_str(), r.json[fr + "broadcasts"].c_str(),
+                     r.json[fr + "warmupBroadcasts"].c_str(), r.json[fr + "staleGpu1"].c_str(),
+                     r.json[fr + "staleGpu0"].c_str(), r.json[fr + "imagesTracked"].c_str(),
+                     r.json[fr + "imagesKept"].c_str(), r.json["layer.device.routedGpu0"].c_str(),
+                     r.json["layer.device.routedGpu1"].c_str(), r.json["pixelChecks.done"].c_str(),
+                     r.json["pixelChecks.failed"].c_str());
     return r;
 }
 
@@ -371,6 +391,14 @@ void testContent() {
           r.json.n(c + "memoryMirrored") == 3 && r.json.n(c + "memoryNotMirrored") == 3);
     CHECK(r.json.n(c + "liveTwinImages") == 3 && r.json.n(c + "liveTwinMemory") == 3);
     CHECK(r.json["layerAfter.device"] == "null" && r.json.n("layerAfter.counters.liveDevices") == 0);
+    // per frame (src/frame_track.h): frame 0's read-back keeps the warm-up on GPU0; frame 1 is the
+    // first GPU1 frame to write its slot's offscreen image, not yet seen to be per-frame, so GPU0
+    // runs it too; from frame 3 the slots' images are known per-frame and nothing else is doubled
+    const std::string fr = "layer.device.frames.";
+    CHECK(r.json.n(fr + "framesGpu1") == kTotal / 2 && r.json.n(fr + "broadcasts") == 1 &&
+          r.json.n(fr + "warmupBroadcasts") == 0 && r.json.n(fr + "framesMoved") == 0 &&
+          r.json.n(fr + "framesSplit") == 0 && r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "staleGpu0") == 0 &&
+          r.json.n(fr + "imagesTracked") == 3 && r.json.n(fr + "imagesKept") == 0);
 
     // The same app without the switch: GPU1's frames are empty, and the log sees it.
     begin("copy_no_content");
@@ -412,6 +440,70 @@ void testContent() {
           r.json[c + "note"] == "stopped: vkCmdO2gTestFutureCommand is not known to this build");
     CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n("layer.device.fallbacks") == kTotal / 2 &&
           r.json.n(c + "cmdsBlocked") == kTotal && r.json.n(c + "cmdsReplayed") == 0);
+
+    // ---- per-frame rules (docs/p5-gpu1-frame-content.md sections 5 and 6)
+    // A one-off upload: an asset image cleared in a submit of its own at frames 0, 6, 12 and 18
+    // (GPU0 frames), copied into every frame. Warm-up runs frame 0's update on both GPUs; once
+    // frame 1 read the asset before writing it, its contents live across frames and every
+    // later update runs on both too, so GPU1's frames show it and all 11 cross.
+    begin("content_upload");
+    r = runContent("content_upload", {"--content", "--scene=upload"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(r.json.n("frames.extraSubmits") == 4);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.fallbacks") == 0);
+    CHECK(r.json.n(fr + "broadcasts") == 4 && r.json.n(fr + "warmupBroadcasts") == 1 &&
+          r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "staleGpu0") == 0 && r.json.n(fr + "imagesKept") == 1 &&
+          r.json.n(fr + "framesMoved") == 0 && r.json.n(fr + "submitsHeld") == 0);
+
+    // The same with updates every 5th frame: frames 5 and 15 are GPU1 frames, whose update
+    // also runs on GPU0 (the next frame, on GPU0, shows it).
+    begin("content_upload_odd");
+    r = runContent("content_upload_odd", {"--content", "--scene=upload", "--upload-every=5"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n(fr + "broadcasts") == 5 &&
+          r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "staleGpu0") == 0);
+
+    // The update as a copy from a host buffer (not recorded on GPU1): GPU1's asset is never
+    // current, so every GPU1 frame reads it out of date and stays on GPU0. The picture is right.
+    begin("content_staged");
+    r = runContent("content_staged", {"--content", "--scene=staged"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n("layer.device.fallbacks") == kTotal / 2 &&
+          r.json.n(fr + "staleGpu1") == kTotal / 2 && r.json.n(fr + "broadcasts") == 0 &&
+          r.json.n(fr + "staleGpu0") == 0 && r.json.n(fr + "imagesKept") == 1);
+
+    // Two submits per frame (clear, then copy): both halves on the frame's GPU.
+    begin("content_split");
+    r = runContent("content_split", {"--content", "--scene=split"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(r.json.n("frames.extraSubmits") == kTotal);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.routedGpu1") == kTotal &&
+          r.json.n(fr + "framesGpu1") == kTotal / 2 && r.json.n(fr + "framesMoved") == 0 &&
+          r.json.n(fr + "framesSplit") == 0);
+    // frame 0: warm-up on both (the first half; the second reads back); frame 1: the first
+    // GPU1 write of its slot's image, on both
+    CHECK(r.json.n(fr + "broadcasts") == 2 && r.json.n(fr + "warmupBroadcasts") == 1);
+
+    // ... with every frame read back: a GPU1 frame's second half cannot run on GPU1, so the
+    // frame moves to GPU0, which first runs the half GPU1 already ran (catch-up). Nothing
+    // crosses, and every frame is right and checked.
+    begin("content_split_readback");
+    r = runContent("content_split_readback", {"--content", "--scene=split", "--check-all"}, seen);
+    CHECK(r.rc == 0);
+    CHECK(r.json.n("pixelChecks.done") == kTotal && r.json.n("pixelChecks.failed") == 0);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n(fr + "framesGpu1") == kTotal / 2 &&
+          r.json.n(fr + "framesMoved") == kTotal / 2 && r.json.n(fr + "framesSplit") == 0);
+    // frame 1's first half ran on both GPUs (above): nothing to catch up there
+    CHECK(r.json.n(fr + "cmdBuffersCaughtUp") == kTotal / 2 - 1);
 
     // The switch off on its own terms: routing off (no timeline semaphores).
     begin("content_no_routing");

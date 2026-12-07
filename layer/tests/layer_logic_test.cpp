@@ -8,6 +8,7 @@
 #include "routing.h"
 #include "swapchain_book.h"
 #include "twin_content.h"
+#include "frame_track.h"
 #include "twin_plan.h"
 
 #include <cstddef>
@@ -591,6 +592,135 @@ void testJsonDump() {
     // no device: no content section either
     JsonReader rnc(o2g::layer::dumpJson(c, &ii, nullptr, &h, nullptr, &ci));
     CHECK(rnc.parse() && rnc.flat["device"] == "null" && rnc.flat.count("device.content.enabled") == 0);
+
+    // per-frame routing: after the content section, every field, absent when not given
+    gTest = "json dump: frames";
+    static_assert(sizeof(O2gAfrFrameInfo) == 11 * 8, "O2gAfrFrameInfo changed: update json_dump.h");
+    CHECK(o2g::layer::dumpJson(c, &ii, &di, &h, nullptr, &ci).find("\"frames\"") == std::string::npos);
+    O2gAfrFrameInfo fr{};
+    uint64_t fv = 100;
+    std::vector<std::pair<std::string, uint64_t>> fwant;
+#define O2G_X(k) fr.k = ++fv, fwant.emplace_back(#k, fv);
+    O2G_DUMP_FRAMES(O2G_X)
+#undef O2G_X
+    CHECK(fwant.size() == sizeof fr / 8);  // every field is listed
+    const std::string jf = o2g::layer::dumpJson(c, &ii, &di, &h, "abc", &ci, &fr);
+    JsonReader rf(jf);
+    CHECK(rf.parse());
+    for (auto& [k, x] : fwant) CHECK(rf.flat["device.frames." + k] == std::to_string(x));
+    CHECK(jf.find("\"frames\":{\"framesGpu1\":101,") != std::string::npos && jf.find("\"frames\"") > jf.find("\"content\""));
+    JsonReader rfo(o2g::layer::dumpJson(c, &ii, &di, nullptr, nullptr, nullptr, &fr));  // frames without content
+    CHECK(rfo.parse() && rfo.flat["device.frames.imagesKept"] == "111" && rfo.flat.count("device.content.enabled") == 0);
+    JsonReader rfn(o2g::layer::dumpJson(c, &ii, nullptr, &h, nullptr, &ci, &fr));
+    CHECK(rfn.parse() && rfn.flat["device"] == "null" && rfn.flat.count("device.frames.framesGpu1") == 0);
+}
+
+// src/frame_track.h: which GPU holds an image's contents, what lives across
+// frames, and where each submit of a frame runs.
+void testFrameTrack() {
+    using namespace o2g::layer;
+    gTest = "frame track: contents";
+    auto cu = [](std::vector<ImageUse> u, bool unknown = false) {
+        CmdUses c;
+        c.uses = std::move(u);
+        c.unknownWrites = unknown;
+        return c;
+    };
+    const uint64_t A = 0xA, B = 0xB, C = 0xC;
+    ContentTracker t;
+    CmdUses readA = cu({{A, Use::Read}}), writeA = cu({{A, Use::Write}}), modA = cu({{A, Use::Modify}});
+    CHECK(t.stale(0, {&readA}) == 0 && t.stale(1, {&readA}) == 0);  // never written: undefined on both
+    t.ran(1, {&writeA});                                               // GPU0 only
+    CHECK(t.stale(1, {&readA}) == A && t.stale(0, {&readA}) == 0);
+    CHECK(t.stale(1, {&modA}) == A);                                   // a partial write keeps old texels
+    CmdUses discardThenRead = cu({{A, Use::Discard}, {A, Use::Read}});
+    CHECK(t.stale(1, {&discardThenRead}) == 0);                        // discarded first: nothing old is read
+    CHECK(t.stale(1, {&writeA, &readA}) == 0);                         // written earlier in the same walk
+    CHECK(t.stale(1, {&modA, &readA}) == A);
+    CHECK(t.stale(1, {nullptr, &readA}) == A);
+    t.ran(3, {&writeA});                                               // both
+    CHECK(t.stale(1, {&readA}) == 0 && t.stale(0, {&readA}) == 0);
+    t.ran(2, {&modA});                                                 // GPU1 only
+    CHECK(t.stale(0, {&readA}) == A && t.stale(1, {&readA}) == 0);
+    t.ran(1, {&readA});                                                // a read changes nothing
+    CHECK(t.stale(0, {&readA}) == A);
+    // a command the layer cannot see, on GPU0 only: every image's GPU1 copy is out of date
+    CmdUses writeB = cu({{B, Use::Write}}), readB = cu({{B, Use::Read}}), unknown = cu({}, true);
+    t.ran(3, {&writeA, &writeB});
+    t.ran(1, {&unknown});
+    CHECK(t.stale(1, {&readA}) == A && t.stale(1, {&readB}) == B && t.stale(0, {&readA, &readB}) == 0);
+    t.ran(3, {&unknown});  // on both: nothing out of date
+    t.ran(3, {&writeA, &writeB});
+    CHECK(t.stale(1, {&readA, &readB}) == 0);
+    t.ran(2, {&unknown});  // GPU1 only: GPU0's copies
+    CHECK(t.stale(0, {&readB}) == B && t.stale(1, {&readB}) == 0);
+
+    gTest = "frame track: what lives across frames";
+    ContentTracker k;
+    CmdUses frameLocal = cu({{A, Use::Discard}, {A, Use::Write}, {A, Use::Read}});
+    CmdUses asset = cu({{B, Use::Read}}), upload = cu({{B, Use::Discard}, {B, Use::Write}});
+    CHECK(k.wantsBoth(0, {&frameLocal}, true) && k.wantsBoth(1, {&readA}, true));  // warm-up: everything
+    CHECK(!k.wantsBoth(0, {&frameLocal}, false));  // GPU0 frame, unknown image: GPU1's misses are caught later
+    CHECK(k.wantsBoth(1, {&frameLocal}, false));   // GPU1 frame, unknown image: GPU0 must not miss it
+    CHECK(!k.wantsBoth(1, {&asset}, false));       // reads only
+    k.ran(3, {&frameLocal, &upload});
+    k.endFrame();
+    CHECK(k.find(A) && k.find(A)->localFrames == 1 && !k.find(A)->kept);
+    CHECK(k.find(B) && k.find(B)->localFrames == 1 && !k.find(B)->kept);
+    CHECK(!k.wantsBoth(1, {&frameLocal}, false));  // A is seen to be per-frame now
+    k.ran(1, {&asset});
+    k.endFrame();
+    CHECK(k.find(B)->kept && k.keptCount() == 1 && k.tracked() == 2);  // B was read before written in a frame
+    CHECK(k.wantsBoth(0, {&upload}, false) && k.wantsBoth(1, {&upload}, false));  // its writes reach both
+    CHECK(!k.wantsBoth(0, {&asset}, false));
+    k.endFrame();  // nothing used: nothing learned
+    CHECK(k.find(A)->localFrames == 1);
+    CmdUses modC = cu({{C, Use::Modify}});
+    k.ran(1, {&modC});
+    k.endFrame();
+    CHECK(k.find(C)->kept);  // a partial write first: the old texels live on
+    k.markKept(A);
+    CHECK(k.find(A)->kept && k.wantsBoth(0, {&frameLocal}, false));
+    k.forget(A);
+    CHECK(!k.find(A) && k.validOn(1, A) && k.tracked() == 2);
+
+    gTest = "frame track: where a submit runs";
+    auto choose = [](uint32_t target, int8_t frameGpu, bool ok, bool stale, bool both, bool catchUp = true) {
+        SubmitFacts f;
+        f.target = target, f.frameGpu = frameGpu, f.twinsOk = ok, f.staleGpu1 = stale, f.both = both,
+        f.catchUpOk = catchUp;
+        return chooseSubmit(f);
+    };
+    SubmitChoice c = choose(1, -1, true, false, false);
+    CHECK(c.mask == 2 && c.frameGpu == 1 && !c.fallback && !c.moved && !c.held);
+    c = choose(1, -1, false, false, false);  // GPU1's first submit cannot run there: the frame is GPU0's
+    CHECK(c.mask == 1 && c.frameGpu == 0 && c.fallback && !c.moved && !c.split);
+    c = choose(1, -1, true, true, false);  // reads what GPU1 does not have
+    CHECK(c.mask == 1 && c.frameGpu == 0 && c.fallback);
+    c = choose(1, 1, true, false, false);  // later submit of a GPU1 frame
+    CHECK(c.mask == 2 && c.frameGpu == 1);
+    c = choose(1, 1, false, false, false);  // a later one GPU1 cannot run: the frame moves
+    CHECK(c.mask == 1 && c.frameGpu == 0 && c.moved && !c.split && c.fallback);
+    c = choose(1, 1, true, true, true);
+    CHECK(c.mask == 1 && c.moved);
+    c = choose(1, 1, false, false, false, false);  // ... but its command buffers changed: split
+    CHECK(c.mask == 1 && c.frameGpu == 0 && c.split && !c.moved);
+    c = choose(1, 0, true, false, false);  // a GPU0 frame keeps the rest on GPU0
+    CHECK(c.mask == 1 && c.frameGpu == 0 && c.held && c.fallback);
+    c = choose(1, 0, true, false, true);  // ... a broadcast still reaches GPU1
+    CHECK(c.mask == 3 && c.frameGpu == 0 && c.held);
+    c = choose(0, -1, true, false, false);
+    CHECK(c.mask == 1 && c.frameGpu == 0 && !c.fallback && !c.held);
+    c = choose(0, -1, true, false, true);
+    CHECK(c.mask == 3 && c.frameGpu == 0);
+    c = choose(0, -1, false, false, true);  // no twins: no broadcast
+    CHECK(c.mask == 1);
+    c = choose(0, -1, true, true, true);  // GPU1 cannot run it: no broadcast
+    CHECK(c.mask == 1);
+    c = choose(1, -1, true, false, true);
+    CHECK(c.mask == 3 && c.frameGpu == 1);
+    c = choose(0, 1, true, false, false);  // the frame's GPU wins over the rule (not reached: a present resets it)
+    CHECK(c.mask == 2 && c.frameGpu == 1);
 }
 
 // twinMemoryType and ContentBook (src/twin_content.h): the twin's memory
@@ -734,6 +864,7 @@ int main() {
     testGameExtensions();
     testJsonDump();
     testTwinContent();
+    testFrameTrack();
     testRouteHistory();
     std::printf("layer_logic_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;

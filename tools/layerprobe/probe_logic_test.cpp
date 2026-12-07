@@ -37,7 +37,7 @@ void testArgs() {
     Args a;
     CHECK(parse({}, a) && a.frames == 600 && a.afr == "off" && a.surface == "xcb" && a.pci == "0000:01:00.0" &&
           a.timeline && a.checkEvery == 30 && a.width == 1280 && a.height == 720 && !a.preflight && !a.content &&
-          a.scene == "clear" && !a.checkAll);
+          a.scene == "clear" && !a.checkAll && a.uploadEvery == 6);
     CHECK(parse({"--afr=hooks", "--layer-dir=/x", "--no-timeline", "--frames=12", "--ramp-s=0.5", "--ramp-fps=20",
                  "--surface=headless", "--width=640", "--height=360", "--pci=0000:07:00.0", "--check-every=1",
                  "--out=/tmp/o", "--preflight"},
@@ -50,6 +50,8 @@ void testArgs() {
           a.scene == "copy" && a.checkAll);
     CHECK(parse({"--scene=copy"}, a) && a.scene == "copy" && !a.content);  // a copy scene without the layer
     CHECK(parse({"--lookup=vkCmdDraw"}, a) && a.lookup == "vkCmdDraw");
+    for (const char* sc : {"upload", "staged", "split"})
+        CHECK(parse({std::string("--scene=") + sc, "--upload-every=5"}, a) && a.scene == sc && a.uploadEvery == 5);
     std::string why;
     // each of these is refused
     for (std::vector<std::string> bad : std::vector<std::vector<std::string>>{
@@ -63,7 +65,8 @@ void testArgs() {
              {"--content"},                                   // content without the layer
              {"--afr=pass", "--layer-dir=/x", "--content"},  // content needs the test hooks
              {"--content=1", "--afr=hooks", "--layer-dir=/x"}, {"--scene=draw"}, {"--scene="}, {"--check-all=1"},
-             {"--lookup="}, {"--lookup=CmdDraw"}, {"--lookup"}}) {
+             {"--lookup="}, {"--lookup=CmdDraw"}, {"--lookup"}, {"--upload-every=0"}, {"--upload-every=x"},
+             {"--upload-every"}, {"--scene=Upload"}}) {
         bool ok = parse(bad, a, &why);
         CHECK(!ok && !why.empty());
         if (ok) std::fprintf(stderr, "  accepted: %s\n", bad[0].c_str());
@@ -220,6 +223,11 @@ void testFrames() {
     // --check-all: every n-th frame of either parity
     CHECK(checkFrame(1, 1, true) && checkFrame(0, 1, true) && checkFrame(3, 3, true) && !checkFrame(4, 3, true) &&
           !checkFrame(1, 0, true));
+    // the colour a frame shows: its own, or the asset's last update
+    CHECK(shownFrame("clear", 7, 6) == 7 && shownFrame("copy", 7, 6) == 7 && shownFrame("split", 13, 6) == 13);
+    CHECK(shownFrame("upload", 0, 6) == 0 && shownFrame("upload", 5, 6) == 0 && shownFrame("upload", 6, 6) == 6 &&
+          shownFrame("staged", 13, 6) == 12 && shownFrame("staged", 14, 5) == 10 && shownFrame("upload", 9, 1) == 9);
+    CHECK(hasAsset("upload") && hasAsset("staged") && !hasAsset("copy") && !hasAsset("split"));
 }
 
 void testOutputs() {

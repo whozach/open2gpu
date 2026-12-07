@@ -57,7 +57,11 @@ struct Args {
     std::string out = ".";      // folder for layer_probe.json and layer_probe.csv
     bool preflight = false;     // only the safety decision: no Vulkan, exit 0 or 5
     bool content = false;       // OPEN2GPU_AFR_CONTENT=1: the layer replays the frame on GPU1 (needs --afr=hooks)
-    std::string scene = "clear";  // clear: clear the swapchain image; copy: clear an offscreen image, copy it in
+    // clear: clear the swapchain image; copy: clear an offscreen image, copy it in;
+    // upload / staged: an asset image updated in its own submit every --upload-every frames (a clear,
+    // or a copy from a host buffer), copied in every frame; split: copy's clear and copy in two submits
+    std::string scene = "clear";
+    int uploadEvery = 6;        // upload / staged: the frames that update the asset (0, n, 2n, ...)
     bool checkAll = false;      // read back odd frames too (they run on GPU1 unless the layer keeps them on GPU0)
     std::string lookup;         // a device command to look up once after vkCreateDevice (a test aid)
 };
@@ -109,7 +113,10 @@ inline bool parseArgs(int argc, char** argv, Args& a, std::string& err) {
         else if (k == "--out" && hasV && !v.empty()) a.out = v;
         else if (k == "--preflight" && !hasV) a.preflight = true;
         else if (k == "--content" && !hasV) a.content = true;
-        else if (k == "--scene" && hasV && (v == "clear" || v == "copy")) a.scene = v;
+        else if (k == "--scene" && hasV &&
+                 (v == "clear" || v == "copy" || v == "upload" || v == "staged" || v == "split"))
+            a.scene = v;
+        else if (k == "--upload-every" && hasV && parseUnsigned(v, 1, 1000000, n)) a.uploadEvery = int(n);
         else if (k == "--check-all" && !hasV) a.checkAll = true;
         else if (k == "--lookup" && hasV && v.size() > 2 && v.size() < 128 && v.rfind("vk", 0) == 0) a.lookup = v;
         else return err = "bad option: " + s, false;
@@ -257,6 +264,13 @@ inline void pixelBytes(Rgba8 c, bool bgra, uint8_t out[4]) {
     out[2] = bgra ? c.r : c.b;
     out[3] = c.a;
 }
+// The frame whose colour frame f shows: its own, or with an asset (upload, staged)
+// the asset's last update (frames 0, every, 2*every, ...).
+inline uint64_t shownFrame(const std::string& scene, uint64_t f, int every) {
+    if ((scene == "upload" || scene == "staged") && every > 0) return f - f % uint64_t(every);
+    return f;
+}
+inline bool hasAsset(const std::string& scene) { return scene == "upload" || scene == "staged"; }
 // Read back on frame f? Even frames only (GPU0's under 1:1 routing), every n-th;
 // with `all` (--check-all) every n-th frame of either parity.
 inline bool checkFrame(int f, int every, bool all = false) {

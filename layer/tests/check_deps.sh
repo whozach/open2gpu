@@ -17,7 +17,7 @@ for f in "$@"; do
     fi
 done
 exports=$(nm -D --defined-only "$layer" | awk '$2 ~ /^[TDBVW]$/ {print $3}' | sort)
-expected=$(printf '%s\n' o2gAfrLayerContentInfo o2gAfrLayerCounters o2gAfrLayerDeviceInfo o2gAfrLayerDumpJson o2gAfrLayerInstanceInfo o2gAfrLayerRouteHistory vkNegotiateLoaderLayerInterfaceVersion)
+expected=$(printf '%s\n' o2gAfrLayerContentInfo o2gAfrLayerCounters o2gAfrLayerDeviceInfo o2gAfrLayerDumpJson o2gAfrLayerFrameInfo o2gAfrLayerInstanceInfo o2gAfrLayerRouteHistory vkNegotiateLoaderLayerInterfaceVersion)
 if [ "$exports" != "$expected" ]; then
     echo "FAIL layer exports:"; printf '%s\n' "$exports"; fail=1
 else

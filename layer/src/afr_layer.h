@@ -125,6 +125,26 @@ typedef struct O2gAfrContentInfo {
 
 typedef int (*PFN_o2gAfrLayerContentInfo)(void* device, O2gAfrContentInfo* out);
 
+// Per-frame routing and contents across frames for one device
+// (src/frame_track.h; docs/p5-gpu1-frame-content.md sections 5 and 6).
+// Exported as "o2gAfrLayerFrameInfo"; returns 0, or -1 for a device the layer
+// does not know. The broadcast and stale counts need the content switch.
+typedef struct O2gAfrFrameInfo {
+    uint64_t framesGpu1;          // frames whose first submit went to GPU1
+    uint64_t framesMoved;         // GPU1 frames moved to GPU0 by a later submit (their command buffers caught up)
+    uint64_t framesSplit;         // GPU1 frames that had to move but could not catch up (split across the GPUs)
+    uint64_t submitsHeld;         // submits GPU1 could run, kept on GPU0 because their frame is GPU0's
+    uint64_t cmdBuffersCaughtUp;  // game command buffers run on GPU0 after their frame moved
+    uint64_t broadcasts;          // submits run on both GPUs
+    uint64_t warmupBroadcasts;    // of them, before the first present
+    uint64_t staleGpu1;           // submits kept off GPU1: they read an image whose GPU1 copy is out of date
+    uint64_t staleGpu0;           // submits that read on GPU0 an image only GPU1 had (no copy-across yet)
+    uint64_t imagesTracked;       // twin images the layer follows
+    uint64_t imagesKept;          // of them, seen holding contents across frames
+} O2gAfrFrameInfo;
+
+typedef int (*PFN_o2gAfrLayerFrameInfo)(void* device, O2gAfrFrameInfo* out);
+
 // What the layer recorded for one instance: the GPU list below the layer and
 // what the game sees. Exported as "o2gAfrLayerInstanceInfo"; returns 0, or -1
 // for an instance the layer does not know.

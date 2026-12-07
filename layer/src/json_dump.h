@@ -17,6 +17,10 @@
 //   "content":{"enabled":..,"cmdsReplayed":..,"cmdsBlocked":..,"imagesMirrored":..,
 //              "imagesNotMirrored":..,"memoryMirrored":..,"memoryNotMirrored":..,
 //              "liveTwinImages":..,"liveTwinMemory":..,"note":".."}
+// Then, when the caller has it, per-frame routing (O2gAfrFrameInfo):
+//   "frames":{"framesGpu1":..,"framesMoved":..,"framesSplit":..,"submitsHeld":..,
+//             "cmdBuffersCaughtUp":..,"broadcasts":..,"warmupBroadcasts":..,"staleGpu1":..,
+//             "staleGpu0":..,"imagesTracked":..,"imagesKept":..}
 // Last, when the caller gives it: "build":{"commit":".."} (the source commit
 // the layer was built from, src/source_commit.h).
 // Numbers are plain integers (uint32/uint64), strings are escaped JSON
@@ -194,9 +198,32 @@ inline void jsonContent(std::string& out, bool& first, const O2gAfrContentInfo& 
     out += '}';
 }
 
+#define O2G_DUMP_FRAMES(X) \
+    X(framesGpu1)          \
+    X(framesMoved)         \
+    X(framesSplit)         \
+    X(submitsHeld)         \
+    X(cmdBuffersCaughtUp)  \
+    X(broadcasts)          \
+    X(warmupBroadcasts)    \
+    X(staleGpu1)           \
+    X(staleGpu0)           \
+    X(imagesTracked)       \
+    X(imagesKept)
+
+inline void jsonFrames(std::string& out, bool& first, const O2gAfrFrameInfo& fi) {
+    jsonKey(out, first, "frames");
+    out += '{';
+    bool f = true;
+#define O2G_X(k) jsonField(out, f, #k, static_cast<uint64_t>(fi.k));
+    O2G_DUMP_FRAMES(O2G_X)
+#undef O2G_X
+    out += '}';
+}
+
 inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceInfo* inst, const O2gAfrDeviceInfo* dev,
                             const O2gAfrRouteHistory* hist = nullptr, const char* commit = nullptr,
-                            const O2gAfrContentInfo* content = nullptr) {
+                            const O2gAfrContentInfo* content = nullptr, const O2gAfrFrameInfo* frames = nullptr) {
     std::string out = "{\"format\":\"o2g-afr-layer-dump\",\"version\":1,\"counters\":{";
     bool first = true;
 #define O2G_X(f) jsonField(out, first, #f, static_cast<uint64_t>(c.f));
@@ -237,6 +264,7 @@ inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceIn
         jsonString(out, dev->twinNote, sizeof dev->twinNote);
         if (hist) jsonRouteHistory(out, first, *hist);
         if (content) jsonContent(out, first, *content);
+        if (frames) jsonFrames(out, first, *frames);
         out += '}';
     } else {
         out += "null";

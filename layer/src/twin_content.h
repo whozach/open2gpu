@@ -49,6 +49,7 @@ struct ContentBook {
         uint64_t twin = 0;
         uint64_t memory = 0;  // the game memory it is bound to (0: not bound yet)
         bool bound = false;   // the twin image is bound to the twin memory
+        uint32_t levels = 1, layers = 1;  // mip levels and array layers (a clear of all of them writes every texel)
     };
     struct Memory {
         uint64_t twin = 0;

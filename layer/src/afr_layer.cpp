@@ -31,6 +31,7 @@
 #include "routing.h"
 #include "submit_plan.h"
 #include "twin_content.h"
+#include "frame_track.h"
 #include "vk_cmd_list.h"
 #include "swapchain_book.h"
 #include "twin_plan.h"
@@ -148,6 +149,8 @@ struct Route {
         uint64_t pool;
         bool ok;          // begin/end mirrored without error (content switch: and every command recorded again)
         std::string why;  // content switch: the first command that blocked it since its begin
+        uint64_t gen = 0; // recordings begun or reset (a catch-up needs the recording it saw at submit)
+        CmdUses uses;     // content switch: what its recording does to images (src/frame_track.h)
     };
     std::unordered_map<uint64_t, TwinCmd> twinCmds;  // game command buffer -> twin
     std::unordered_set<uint64_t> acquired;            // acquire semaphores not waited yet
@@ -174,6 +177,12 @@ struct Route {
     uint64_t gates = 0;
     std::unordered_map<uint64_t, SwapTwin> swaps;
     bool frameGpu1 = false;  // the current frame's submits ran on GPU1
+    // per-frame routing (src/frame_track.h; under `submit`)
+    int8_t frameGpu = -1;    // the current frame's GPU (-1: no routed submit yet)
+    bool frameSplit = false; // the current frame could not be caught up
+    std::vector<std::pair<uint64_t, uint64_t>> frameGpu1Only;  // (game command buffer, gen) that ran on GPU1 only
+    uint64_t framesGpu1 = 0, framesMoved = 0, framesSplit = 0, submitsHeld = 0, cmdBuffersCaughtUp = 0,
+             broadcasts = 0, warmupBroadcasts = 0, staleGpu1 = 0, staleGpu0 = 0;
     uint64_t crossings = 0, crossSkipped = 0, linkCopies = 0, linkReuses = 0;
     // acquire semaphores not waited yet -> (swapchain, image) (guarded by DeviceState::m)
     std::unordered_map<uint64_t, std::pair<uint64_t, uint32_t>> acquiredImage;
@@ -250,6 +259,7 @@ struct DeviceState {
     std::string contentStop;                        // set: every twin command buffer is blocked from now on
     VkPhysicalDeviceMemoryProperties gameMemory{};  // the game GPU's memory types
     ContentBook mirror;                              // twin images and memory
+    ContentTracker track;                            // which GPU holds each twin image's contents (frame_track.h)
     uint64_t cmdsReplayed = 0, cmdsBlocked = 0;
     std::array<std::atomic<PFN_vkVoidFunction>, 512> cmdNext{};  // the next layer's vkCmd*, by CmdId
 };
@@ -261,6 +271,7 @@ std::unordered_map<Key, std::shared_ptr<DeviceState>> gDevices;
 std::atomic<uint64_t> gInstancesCreated{0}, gActiveInstances{0}, gDevicesCreated{0}, gActiveDevices{0},
     gPresents{0};
 std::mutex gTeardownLock;
+std::atomic<uint64_t> gCmdGen{0};  // recordings of twin command buffers, numbered (never reused)
 std::string gLastTeardown;  // the steps of the last device teardown with routing
 
 std::shared_ptr<InstanceState> findInstance(Key k) {
@@ -288,14 +299,35 @@ void blockTwinLocked(DeviceState& d, VkCommandBuffer cb, const std::string& why)
     if (d.contentNote.rfind("on:", 0) == 0 && d.contentNote.find("; first block: ") == std::string::npos)
         d.contentNote += "; first block: " + why;
 }
-void blockTwin(DeviceState& d, VkCommandBuffer cb, const std::string& why) {
-    std::lock_guard lk(d.m);
-    blockTwinLocked(d, cb, why);
-}
 // The twin command buffer to record into, or null (none, or blocked). The caller holds m.
 VkCommandBuffer okTwinLocked(DeviceState& d, VkCommandBuffer cb) {
     auto it = d.route.twinCmds.find(h64(cb));
     return it != d.route.twinCmds.end() && it->second.ok ? it->second.twin : VK_NULL_HANDLE;
+}
+
+// What a recording does to the twin images (src/frame_track.h), noted whether or not its
+// twin is blocked: a GPU0-only run changes them too. Swapchain images are the link's. Under m.
+void noteUseLocked(DeviceState& d, VkCommandBuffer cb, VkImage image, Use use) {
+    if (!d.content || !d.mirror.images.count(h64(image))) return;
+    auto it = d.route.twinCmds.find(h64(cb));
+    if (it != d.route.twinCmds.end()) it->second.uses.uses.push_back({h64(image), use});
+}
+void noteUnknownLocked(DeviceState& d, VkCommandBuffer cb) {
+    auto it = d.route.twinCmds.find(h64(cb));
+    if (it != d.route.twinCmds.end()) it->second.uses.unknownWrites = true;
+}
+// A clear writes every texel when one of its ranges covers all mip levels and layers.
+Use clearUseLocked(const DeviceState& d, VkImage image, uint32_t n, const VkImageSubresourceRange* ranges) {
+    auto it = d.mirror.images.find(h64(image));
+    if (it == d.mirror.images.end() || !ranges) return Use::Modify;
+    for (uint32_t i = 0; i < n; ++i) {
+        const VkImageSubresourceRange& r = ranges[i];
+        const bool mips = r.baseMipLevel == 0 && (r.levelCount == VK_REMAINING_MIP_LEVELS || r.levelCount >= it->second.levels);
+        const bool layers =
+            r.baseArrayLayer == 0 && (r.layerCount == VK_REMAINING_ARRAY_LAYERS || r.layerCount >= it->second.layers);
+        if (mips && layers) return Use::Write;
+    }
+    return Use::Modify;
 }
 
 // The twin's images and memory the game did not free (vkDestroyDevice; the twin is idle). Under m.
@@ -1795,7 +1827,25 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
         return r;
     };
     auto replay = [&](bool bridged) {
-        VkResult r = replayOnOrder(d, game, fence, bridged);
+        VkResult r;
+        if (p.both && gameLaneSubmitted) {
+            // a broadcast whose GPU0 part ran: only the game's signals and fence are left (after GPU0's part)
+            SubmitStore st;
+            SubmitStore::One o;
+            o.waitSems.push_back(rt.done0);
+            o.waitVals.push_back(p.after.done0);
+            o.stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+            for (const PlanBatch& g : game)
+                for (const SemOp& sg : g.signals) {
+                    o.sigSems.push_back(fromH64<VkSemaphore>(sg.sem));
+                    o.sigVals.push_back(sg.value);
+                }
+            st.ones.push_back(std::move(o));
+            st.finish();
+            r = d.next.QueueSubmit(rt.orderQueue, 1, st.infos.data(), fence);
+        } else {
+            r = replayOnOrder(d, game, fence, bridged);
+        }
         return r == VK_SUCCESS ? r : lost(r, "the game's batches failed on the order queue too");
     };
     auto gpu0Failed = [&](const LaneSubmit& ls, VkResult r, SubmitStore& st, VkFence f) -> VkResult {
@@ -1970,40 +2020,154 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
         recordSubmit(*d, count);
         return down();
     }
-    uint32_t gpu = (rt.state == RouteState::On && d->routing.target() == Gpu::Gpu1) ? 1u : 0u;
+    // Where it runs (src/frame_track.h): the frame's GPU, GPU1's copies of what it reads, and
+    // whether a write must reach both GPUs.
+    const bool on = rt.state == RouteState::On;
+    const bool warmup = d->routing.counts().frame == 0;
+    SubmitFacts f;
+    f.target = (on && d->routing.target() == Gpu::Gpu1) ? 1u : 0u;
+    f.frameGpu = on ? rt.frameGpu : int8_t(-1);
+    std::vector<uint64_t> cbs;
+    for (const PlanBatch& b : *game) cbs.insert(cbs.end(), b.cmdbufs.begin(), b.cmdbufs.end());
+    std::vector<CmdUses> usesHere, usesCaught;  // copies: the tracker runs after the submit, under m again
+    std::vector<uint64_t> caught;               // the frame's GPU1-only command buffers, for a catch-up
+    uint64_t stale1 = 0, stale0 = 0;
+    bool content = false;
+    std::unordered_set<uint64_t> acquired;
+    {
+        std::lock_guard lk(d->m);
+        acquired = rt.acquired;
+        content = d->content;
+        f.twinsOk = on;
+        for (uint64_t cb : cbs) {
+            auto it = rt.twinCmds.find(cb);
+            if (it == rt.twinCmds.end() || !it->second.ok) f.twinsOk = false;
+            if (content) usesHere.push_back(it == rt.twinCmds.end() ? CmdUses{{}, true} : it->second.uses);
+        }
+        for (auto& [cb, gen] : rt.frameGpu1Only) {
+            auto it = rt.twinCmds.find(cb);
+            if (it == rt.twinCmds.end() || it->second.gen != gen) {
+                f.catchUpOk = false;
+                break;
+            }
+            caught.push_back(cb);
+            if (content) usesCaught.push_back(it->second.uses);
+        }
+        if (content && on) {
+            std::vector<const CmdUses*> u;
+            for (const CmdUses& x : usesHere) u.push_back(&x);
+            stale1 = d->track.stale(1, u);
+            f.staleGpu1 = stale1 != 0;
+            const uint32_t want = f.frameGpu < 0 ? f.target : static_cast<uint32_t>(f.frameGpu);
+            f.both = f.twinsOk && !f.staleGpu1 && d->track.wantsBoth(want, u, warmup);
+        }
+    }
     auto twinCmd = [&](uint64_t cb) -> uint64_t {
         std::lock_guard lk(d->m);
         auto it = rt.twinCmds.find(cb);
         return it != rt.twinCmds.end() && it->second.ok ? h64(it->second.twin) : 0;
     };
-    std::unordered_set<uint64_t> acquired;
-    {
-        std::lock_guard lk(d->m);
-        acquired = rt.acquired;
-    }
     auto isAcquire = [&](uint64_t s) { return acquired.count(s) != 0; };
-    Plan p = rt.planner.plan(gpu, *game, fence != VK_NULL_HANDLE, twinCmd, isAcquire);
-    if (gpu == 1 && !p.unsupported.empty()) {
-        rt.fallbacks++;
-        gpu = 0;
-        p = rt.planner.plan(0, *game, fence != VK_NULL_HANDLE, twinCmd, isAcquire);
+    SubmitChoice c;
+    Plan p;
+    std::vector<PlanBatch> withCatchUp;  // a moved frame: its GPU1-only command buffers first, then the game's
+    const std::vector<PlanBatch>* batches = game;
+    for (;;) {
+        c = chooseSubmit(f);
+        batches = game;
+        if (c.mask == 3) {
+            p = rt.planner.planBoth(*game, fence != VK_NULL_HANDLE, twinCmd);
+        } else if (c.mask == 2) {
+            p = rt.planner.plan(1, *game, fence != VK_NULL_HANDLE, twinCmd, isAcquire);
+        } else {
+            if (c.moved && !caught.empty()) {
+                // after the order lane relayed the frame's GPU1 batches (their waits were taken there)
+                PlanBatch cu;
+                cu.cmdbufs = caught;
+                cu.waits.push_back({h64(rt.twinSeen), rt.planner.counters().twin, kAllCommands});
+                withCatchUp.assign(1, cu);
+                withCatchUp.insert(withCatchUp.end(), game->begin(), game->end());
+                batches = &withCatchUp;
+            }
+            p = rt.planner.plan(0, *batches, fence != VK_NULL_HANDLE, twinCmd, isAcquire);
+        }
+        if ((c.mask & 2) && !p.unsupported.empty() && f.twinsOk) {  // a twin went between the looks: GPU0
+            f.twinsOk = false;
+            continue;
+        }
+        break;
     }
-    VkResult r = emitPlan(*d, p, *game, fence);
+    VkResult r = emitPlan(*d, p, *batches, fence);
     rt.planner.commit(p);  // also after a failure: a value a lane took is never used again (timelines only go up)
     if (r != VK_SUCCESS) return r;  // routing is lost; the driver's error, unchanged
-    (gpu ? rt.routedGpu1 : rt.routedGpu0)++;
+    (c.frameGpu == 1 ? rt.routedGpu1 : rt.routedGpu0)++;
     rt.bridges += p.bridges;
     rt.acquireMoved += p.acquireWaitsMoved;
+    if (c.fallback) rt.fallbacks++;
+    if (c.mask == 3) {
+        rt.broadcasts++;
+        if (warmup) rt.warmupBroadcasts++;
+    }
+    if (c.held) rt.submitsHeld++;
+    if (on && f.frameGpu < 0 && c.frameGpu == 1) rt.framesGpu1++;
+    if (c.moved) {
+        rt.framesMoved++;
+        rt.cmdBuffersCaughtUp += caught.size();
+        rt.frameGpu1 = false;  // GPU0 has the whole frame: nothing crosses
+        rt.note = "on (a GPU1 frame moved to GPU0: a later submit could not run on GPU1)";
+    }
+    if (c.split) {
+        rt.framesSplit++;
+        rt.frameSplit = true;
+        rt.frameGpu1 = false;
+        rt.note = "on (a frame was split across the GPUs: a command buffer was recorded again before its frame moved)";
+    }
+    const uint32_t wantNow = f.frameGpu < 0 ? f.target : static_cast<uint32_t>(f.frameGpu);
+    if (f.staleGpu1 && wantNow == 1) rt.staleGpu1++;
+    const bool stillOn = on && rt.state == RouteState::On;  // a failed lane may have ended routing (replayed on GPU0)
+    if (stillOn) {
+        rt.frameGpu = c.frameGpu;
+        if (c.frameGpu == 1) {
+            rt.frameGpu1 = true;
+            if (c.mask == 2)
+                for (uint64_t cb : cbs) {
+                    std::lock_guard lk(d->m);
+                    auto it = rt.twinCmds.find(cb);
+                    rt.frameGpu1Only.push_back({cb, it == rt.twinCmds.end() ? 0 : it->second.gen});
+                }
+        } else {
+            rt.frameGpu1Only.clear();
+        }
+    } else {
+        rt.frameGpu = -1;
+        rt.frameGpu1Only.clear();
+    }
     {
         std::lock_guard lk(d->m);
+        if (content && stillOn) {
+            std::vector<const CmdUses*> u, cu;
+            for (const CmdUses& x : usesHere) u.push_back(&x);
+            for (const CmdUses& x : usesCaught) cu.push_back(&x);
+            if (c.moved) {
+                stale0 = d->track.stale(0, cu);
+                d->track.ran(3, cu);  // GPU1 ran them earlier in the frame, GPU0 now
+            }
+            if (c.mask & 1)
+                if (uint64_t s0 = d->track.stale(0, u)) stale0 = s0;
+            if (stale0) {
+                rt.staleGpu0++;  // GPU0 reads an image only GPU1 has: shown as GPU0 has it (no copy-across yet)
+                d->track.markKept(stale0);
+            }
+            if (stale1 && wantNow == 1) d->track.markKept(stale1);  // it kept GPU1 off: its next write reaches both
+            d->track.ran(c.mask, u);
+        }
         for (const PlanBatch& b : *game)
             for (const SemOp& w : b.waits) {
                 rt.acquired.erase(w.sem);
                 rt.acquiredImage.erase(w.sem);
             }
     }
-    if (gpu && rt.state == RouteState::On) rt.frameGpu1 = true;
-    recordSubmit(*d, count, gpu && rt.state == RouteState::On ? Gpu::Gpu1 : Gpu::Gpu0);
+    recordSubmit(*d, count, c.frameGpu == 1 && stillOn ? Gpu::Gpu1 : Gpu::Gpu0);
     return r;
 }
 
@@ -2121,7 +2285,11 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCommandPool(VkDevice device, VkCommandPool p
         bool ok = rt.twin.ResetCommandPool(d->twinDev.device, tp, flags) == VK_SUCCESS;
         std::lock_guard lk(d->m);
         for (auto& [c, t] : rt.twinCmds)
-            if (t.pool == h64(pool)) t.ok = ok;
+            if (t.pool == h64(pool)) {
+                t.ok = ok;
+                t.gen = ++gCmdGen;
+                t.uses.clear();
+            }
     }
     return r;
 }
@@ -2149,7 +2317,9 @@ VKAPI_ATTR VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkC
     for (uint32_t i = 0; i < ai->commandBufferCount; ++i) {
         // a command buffer the loader's trampoline did not make needs its dispatch pointer
         bool ok = d->setLoaderData(d->twinDev.device, tw[i]) == VK_SUCCESS;
-        rt.twinCmds[h64(pCmd[i])] = {tw[i], h64(ai->commandPool), ok};
+        Route::TwinCmd& t = rt.twinCmds[h64(pCmd[i])];
+        t = {};
+        t.twin = tw[i], t.pool = h64(ai->commandPool), t.ok = ok, t.gen = ++gCmdGen;
     }
     return r;
 }
@@ -2187,7 +2357,12 @@ std::pair<std::shared_ptr<DeviceState>, VkCommandBuffer> twinOf(VkCommandBuffer 
 void markTwin(DeviceState& d, VkCommandBuffer cb, bool ok, bool reset) {
     std::lock_guard lk(d.m);
     auto it = d.route.twinCmds.find(h64(cb));
-    if (it != d.route.twinCmds.end()) it->second.ok = reset ? ok : (it->second.ok && ok);
+    if (it == d.route.twinCmds.end()) return;
+    it->second.ok = reset ? ok : (it->second.ok && ok);
+    if (reset) {  // a new recording (begin or reset): a catch-up cannot use the old one
+        it->second.gen = ++gCmdGen;
+        it->second.uses.clear();
+    }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo* info) {
@@ -2523,6 +2698,9 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
             if (!crossed) rt.crossSkipped++;
         }
         rt.frameGpu1 = false;
+        rt.frameGpu = -1;  // the next submit starts a new frame (src/frame_track.h)
+        rt.frameSplit = false;
+        rt.frameGpu1Only.clear();
         if (crossed) {
             VkPresentInfoKHR mine = *pPresentInfo;
             mine.waitSemaphoreCount = 1;
@@ -2550,6 +2728,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
             d->book.presented(h64(pPresentInfo->pSwapchains[i]), pPresentInfo->pImageIndices[i]);
     d->routing.recordPresent();
     d->route.presents.fetch_add(1, std::memory_order_relaxed);
+    if (d->content) d->track.endFrame();
     return r;
 }
 
@@ -2562,7 +2741,11 @@ struct BlockCmd<I, R(VKAPI_PTR*)(VkCommandBuffer, A...)> {
     static VKAPI_ATTR R VKAPI_CALL fn(VkCommandBuffer cb, A... a) {
         auto d = findDevice(keyOf(cb));
         if (!d) return R();
-        blockTwin(*d, cb, std::string(kCmdNames[I]) + " is not recorded on GPU1");
+        {
+            std::lock_guard lk(d->m);
+            noteUnknownLocked(*d, cb);  // it may write any image; the layer cannot see which
+            blockTwinLocked(*d, cb, std::string(kCmdNames[I]) + " is not recorded on GPU1");
+        }
         auto next = reinterpret_cast<R(VKAPI_PTR*)(VkCommandBuffer, A...)>(d->cmdNext[I].load());
         return next(cb, a...);
     }
@@ -2591,6 +2774,8 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
     VkCommandBuffer tw;
     {
         std::lock_guard lk(d->m);
+        for (uint32_t i = 0; i < ni; ++i)
+            if (ib[i].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) noteUseLocked(*d, cb, ib[i].image, Use::Discard);
         tw = okTwinLocked(*d, cb);
         if (!tw) return;
         std::string why;
@@ -2619,6 +2804,8 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDepen
     VkCommandBuffer tw;
     {
         std::lock_guard lk(d->m);
+        for (const auto& b : tb)
+            if (b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) noteUseLocked(*d, cb, b.image, Use::Discard);
         tw = okTwinLocked(*d, cb);
         if (!tw) return;
         std::string why;
@@ -2652,6 +2839,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage image,
     uint64_t ti;
     {
         std::lock_guard lk(d->m);
+        noteUseLocked(*d, cb, image, clearUseLocked(*d, image, n, ranges));
         tw = okTwinLocked(*d, cb);
         if (!tw) return;
         std::string why;
@@ -2671,6 +2859,8 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImage
     uint64_t ts, td;
     {
         std::lock_guard lk(d->m);
+        noteUseLocked(*d, cb, src, Use::Read);
+        noteUseLocked(*d, cb, dst, Use::Modify);
         tw = okTwinLocked(*d, cb);
         if (!tw) return;
         std::string why;
@@ -2681,6 +2871,33 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImage
     }
     d->route.twin.CmdCopyImage(tw, reinterpret_cast<VkImage>(ts), srcLayout, reinterpret_cast<VkImage>(td), dstLayout,
                                n, regions);
+}
+
+// Not recorded on GPU1 (buffers have no twins), but what they do to images is known:
+// a read-back reads its image, an upload writes part of its image.
+VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout layout, VkBuffer buf,
+                                                uint32_t n, const VkBufferImageCopy* regions) {
+    auto d = findDevice(keyOf(cb));
+    if (!d) return;
+    {
+        std::lock_guard lk(d->m);
+        noteUseLocked(*d, cb, src, Use::Read);
+        blockTwinLocked(*d, cb, "vkCmdCopyImageToBuffer is not recorded on GPU1");
+    }
+    reinterpret_cast<PFN_vkCmdCopyImageToBuffer>(d->cmdNext[kCmd_vkCmdCopyImageToBuffer].load())(cb, src, layout, buf, n,
+                                                                                                regions);
+}
+VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout layout,
+                                                uint32_t n, const VkBufferImageCopy* regions) {
+    auto d = findDevice(keyOf(cb));
+    if (!d) return;
+    {
+        std::lock_guard lk(d->m);
+        noteUseLocked(*d, cb, dst, Use::Modify);
+        blockTwinLocked(*d, cb, "vkCmdCopyBufferToImage is not recorded on GPU1");
+    }
+    reinterpret_cast<PFN_vkCmdCopyBufferToImage>(d->cmdNext[kCmd_vkCmdCopyBufferToImage].load())(cb, buf, dst, layout, n,
+                                                                                                regions);
 }
 
 // Images and their memory get a twin when the game makes them; the game's
@@ -2698,7 +2915,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateI
     if (plain && d->route.twin.CreateImage(d->twinDev.device, ci, nullptr, &t) != VK_SUCCESS) t = VK_NULL_HANDLE;
     std::lock_guard lk(d->m);
     if (t) {
-        d->mirror.images[h64(*pImage)] = ContentBook::Image{h64(t), 0, false};
+        ContentBook::Image& i = d->mirror.images[h64(*pImage)];
+        i = ContentBook::Image{h64(t), 0, false};
+        i.levels = ci->mipLevels, i.layers = ci->arrayLayers;
         d->mirror.imagesMirrored++;
     } else {
         d->mirror.imagesNotMirrored++;
@@ -2716,6 +2935,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, const Vk
         if (it != d->mirror.images.end()) {
             t = it->second.twin;
             d->mirror.images.erase(it);
+            d->track.forget(h64(image));
         }
     }
     // the game destroys an image after its last use; a GPU1 frame's use ends before the game's
@@ -2819,6 +3039,8 @@ PFN_vkVoidFunction contentHook(const char* n) {
         {"vkCmdPipelineBarrier2KHR", FN(CmdPipelineBarrier2)},
         {"vkCmdClearColorImage", FN(CmdClearColorImage)},
         {"vkCmdCopyImage", FN(CmdCopyImage)},
+        {"vkCmdCopyImageToBuffer", FN(CmdCopyImageToBuffer)},
+        {"vkCmdCopyBufferToImage", FN(CmdCopyBufferToImage)},
         {"vkCreateImage", FN(CreateImage)},
         {"vkDestroyImage", FN(DestroyImage)},
         {"vkAllocateMemory", FN(AllocateMemory)},
@@ -2899,13 +3121,11 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
         if (PFN_vkVoidFunction hook = routeHook(pName)) return hook;
     if (d->content) {
         // every vkCmd* goes through the layer: recorded again on GPU1, or the twin is blocked
+        const int32_t id = std::strncmp(pName, "vkCmd", 5) ? -1 : cmdIdOf(pName);
+        if (id >= 0) d->cmdNext[id] = next;  // the hooks below call the next layer through it
         if (PFN_vkVoidFunction hook = contentHook(pName)) return hook;
         if (!std::strncmp(pName, "vkCmd", 5)) {
-            const int32_t id = cmdIdOf(pName);
-            if (id >= 0) {
-                d->cmdNext[id] = next;
-                return blockCmd(static_cast<uint32_t>(id));
-            }
+            if (id >= 0) return blockCmd(static_cast<uint32_t>(id));
             // a command newer than the layer's headers: nothing it records can be seen, so
             // every twin command buffer is blocked from now on (all frames on GPU0)
             std::lock_guard lk(d->m);
@@ -3081,6 +3301,28 @@ O2G_LAYER_EXPORT int o2gAfrLayerContentInfo(void* device, O2gAfrContentInfo* out
     return 0;
 }
 
+O2G_LAYER_EXPORT int o2gAfrLayerFrameInfo(void* device, O2gAfrFrameInfo* out) {
+    if (!device || !out) return -1;
+    auto d = findDevice(keyOf(device));
+    if (!d) return -1;
+    *out = O2gAfrFrameInfo{};
+    std::lock_guard sl(d->route.submit);  // lock order: submit, then m
+    std::lock_guard lk(d->m);
+    const Route& rt = d->route;
+    out->framesGpu1 = rt.framesGpu1;
+    out->framesMoved = rt.framesMoved;
+    out->framesSplit = rt.framesSplit;
+    out->submitsHeld = rt.submitsHeld;
+    out->cmdBuffersCaughtUp = rt.cmdBuffersCaughtUp;
+    out->broadcasts = rt.broadcasts;
+    out->warmupBroadcasts = rt.warmupBroadcasts;
+    out->staleGpu1 = rt.staleGpu1;
+    out->staleGpu0 = rt.staleGpu0;
+    out->imagesTracked = d->track.tracked();
+    out->imagesKept = d->track.keptCount();
+    return 0;
+}
+
 O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* buf, size_t size) {
     O2gAfrLayerCounters c{};
     o2gAfrLayerCounters(&c);
@@ -3092,10 +3334,13 @@ O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* 
     const bool haveHist = haveDev && o2gAfrLayerRouteHistory(device, &rh) == 0;
     O2gAfrContentInfo ci{};
     const bool haveContent = haveDev && o2gAfrLayerContentInfo(device, &ci) == 0;
+    O2gAfrFrameInfo fi{};
+    const bool haveFrames = haveDev && o2gAfrLayerFrameInfo(device, &fi) == 0;
     try {
         return o2g::layer::copyOut(
             o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr, haveHist ? &rh : nullptr,
-                                 o2g::sourceCommitOf(kSourceCommitMarker), haveContent ? &ci : nullptr),
+                                 o2g::sourceCommitOf(kSourceCommitMarker), haveContent ? &ci : nullptr,
+                                 haveFrames ? &fi : nullptr),
             buf, size);
     } catch (...) {  // out of memory: no exception crosses into the caller
         if (buf && size) buf[0] = 0;
