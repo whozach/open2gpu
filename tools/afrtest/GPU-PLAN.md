@@ -18,7 +18,7 @@ on a GPU yet. Commands are relative to the repository root.
 - The test lead has started this slot; the GPU lock is held for the whole series;
   the idle-pair flag exists; the stop file does not exist.
 - Build and CPU tests: `cmake --build build/afrtest`, then
-  `ctest --test-dir build/afrtest` passes (17 tests; list in `docs/testing.md`).
+  `ctest --test-dir build/afrtest` passes (19 tests; list in `docs/testing.md`).
   All CPU only; the command-line tests run with no Vulkan driver.
 - Environment for every runner below:
 

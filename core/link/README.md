@@ -11,7 +11,8 @@ Background and numbers: `docs/P0-RESULTS.md`.
 | `frame_link.h` | `FrameLink`: send a finished image/buffer from GPU1 to GPU0 through a ring of pinned host slots imported into both GPUs; copy-engine queues on both sides; sync_fd hand-off (or CPU-wait fallback); GPU timestamps per transfer |
 | `paired_alloc.h` | for mirrored resources, raw `VkDevice` + function pointers (DXVK-friendly): `allocatePairedChunk()` = same device address on both GPUs (capture/replay); `PairedHostHeap` = one host mmap imported into both, sub-allocated. Rules and numbers: `docs/link-paired-alloc.md` |
 | `keep_alive.h` | `KeepAlive`: tiny GPU job every 1-2 ms that stops GPU1's link from dropping to Gen2 when GPU1 is lightly busy (opt-in; `docs/link-gen2-dip.md`) |
-| `gpu_monitor.h` | 10 Hz NVML + sysfs sampler (util, VRAM, PCIe TX/RX, link gen/width, power); `readLink()` |
+| `gpu_monitor.h` | NVML + sysfs sampler (util, VRAM, PCIe TX/RX, link gen/width, power; up to 6 NVML calls per GPU per period, counted by `Nvml::calls()`); `readLink()`; NVML from `libnvidia-ml.so.1` or `nvml.dll` |
+| `link_health.h` | a GPU's link before and after a run: `SysfsHealth` (link state, AER of the GPU and of the port above), `NvmlHealth` (link state, PCIe replay counter, one read per GPU per interval), `stopReasons()` = the stop rule. Windows notes: `docs/windows-link.md`; risks: `docs/link-aer-risks.md` |
 | `tests/link_test.cpp` | two-GPU test program `o2g_link_test` (headless) |
 | `tests/external_test.cpp` | `stream-ext` / `ext-check`: the same on plain `vkCreateDevice()` devices, no `core::Device` |
 

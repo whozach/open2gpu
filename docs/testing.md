@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 17 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer
+ctest --test-dir build/afrtest          # 19 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -30,7 +30,9 @@ ctest --test-dir build/afrtest          # 17 tests: core, edge, soak, firewall, 
 | `afrtest_submit_trace` | `tools/afrtest/test_submit_trace.py` | <1 s | the fake run's `submit-trace.csv` through `frame_log_analysis.py trace`: every stall named, gaps of 1,021, export stalls told apart; broken trace files |
 | `o2g_split_property_tests` | `core/tests/split_property_tests.cpp` | <0.5 s | automatic split on simulated GPUs, 60 random seeds (section 7) |
 | `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
-| `o2g_platform_tests` | `core/tests/platform_tests.cpp` | ~0.1 s | the platform layer (section 9): the pacer's wait on a fake clock (late, early and exact timers, spin window, passed deadlines, 1,000 random deadlines: never early), counter-to-ns conversion, Windows timer due times, the real clock and timer, shared file mappings |
+| `o2g_platform_tests` | `core/tests/platform_tests.cpp` | ~0.1 s | the platform layer (section 9): the pacer's wait on a fake clock (late, early and exact timers, spin window, passed deadlines, 1,000 random deadlines: never early), counter-to-ns conversion, Windows timer due times, the real clock and timer, shared file mappings, host memory for GPU imports (page rounding, alignment, zeroed, the lock held or explained) |
+| `o2g_link_unit` | `core/link/tests/teardown_unit.cpp` | <1 s | the link's teardown order on a fake Vulkan driver (not linked to libvulkan) |
+| `o2g_link_health_unit` | `core/link/tests/health_unit.cpp` | <0.1 s | link health and the stop rule on a fake `/sys` tree and a fake NVML library (`tests/fake_nvml.cpp`; never the system's NVML): AER and replay counters, the NVML read interval, call counts, the NVML loader, `GpuMonitor` ([windows-link.md](windows-link.md)) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.

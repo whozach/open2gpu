@@ -30,7 +30,8 @@ Result (llvm-mingw 20261202, clang 23):
 | `metrics/frame_ring` (Windows file mapping, restart in place) | builds, 0 warnings | `o2g_frame_ring_tests` 156 checks pass; the Python reader's 29 checks pass on rings the Windows writer made |
 | `platform/` clock, wait, file mappings | builds, 0 warnings | `o2g_platform_tests` 68 checks pass; jitter below |
 | `vk/` (instance, device, resources), `afr/cpu_transport`, `link/keep_alive`, afrtest `main.cpp` | compile (syntax check with the Vulkan headers, in the script; not linked, no Vulkan loader in the cross build) | - |
-| `link/frame_link`, `link/paired_alloc`, `link/gpu_monitor` | **do not build**: `sys/mman.h`, `dlfcn.h` | - |
+| `link/gpu_monitor`, `link/link_health` | builds, 0 warnings | `o2g_link_health_unit` against a fake NVML DLL: all pass ([windows-link.md](windows-link.md)) |
+| `link/frame_link`, `link/paired_alloc`, `link/link_device`, `link/present`, `link/teardown` | compile (syntax check with the Vulkan headers); host memory through `platform/host_memory` | - |
 
 Fixed while checking (small, tested on Linux and under Wine): a test used
 `std::llabs` without `<cstdlib>`; the pacing study used `M_PI`, which is not
@@ -84,9 +85,9 @@ only shows the code path works and never returns early.
 | Part | Where | Linux mechanism | Windows needs |
 |---|---|---|---|
 | Live frame ring | `core/metrics/frame_ring.cpp` | done: platform layer (above), restart in place on Windows | - |
-| Link hand-off between GPUs | `core/link/frame_link.cpp` | the copy-out's semaphore exported as a **sync_fd** and imported on the display GPU (GPU waits, no CPU in between) | Windows has no sync_fd. Options: export the semaphore as `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT` (a timeline semaphore shared by handle), or use the existing CPU-wait mode (`--link-sync cpu`: a worker thread waits on the source GPU, then submits the copy-in), which needs no export and is the first thing to try. |
-| Pinned host ring for the copies | `frame_link.cpp`, `paired_alloc.cpp` | `mmap(MAP_ANONYMOUS | MAP_POPULATE)` + `VK_EXT_external_memory_host`; `mlock` in tests | `VirtualAlloc` (+ `VirtualLock`, which needs a larger working-set minimum via `SetProcessWorkingSetSize`); whether the Windows driver offers `VK_EXT_external_memory_host` with the needed alignment must be checked on a Windows driver (not checked). |
-| GPU monitor | `core/link/gpu_monitor.cpp` | NVML through `dlopen("libnvidia-ml.so.1")`; PCIe error counters (AER) and link state from `/sys/bus/pci/devices/` | NVML is `nvml.dll` (`LoadLibrary`); link width and speed from NVML; AER counters have no user-mode source on Windows (the stop rule would need another signal, e.g. NVML Xid events). |
+| Link hand-off between GPUs | `core/link/frame_link.cpp` | the copy-out's semaphore exported as a **sync_fd** and imported on the display GPU (GPU waits, no CPU in between) | Windows has no sync_fd, and every Windows semaphore handle type needs the same `deviceUUID` on both sides, which two GPUs never have: the CPU-wait mode (`--link-sync cpu`: a worker thread waits on the source GPU, then submits the copy-in), chosen by itself there ([windows-link.md](windows-link.md)). |
+| Pinned host ring for the copies | `frame_link.cpp`, `paired_alloc.cpp` | done: `platform/host_memory` (`mmap(MAP_POPULATE)` / `VirtualAlloc` with every page touched, optional `mlock` / `VirtualLock`) + `VK_EXT_external_memory_host` | whether the Windows driver offers `VK_EXT_external_memory_host` with the needed alignment must be checked on a Windows driver (not checked). |
+| GPU monitor, link health | `core/link/gpu_monitor.cpp`, `core/link/link_health.cpp` | NVML loaded at run time (`platform/dynlib`); AER counters and link state from `/sys/bus/pci/devices/` | done: `nvml.dll` from the system folder, link state from NVML; AER has no user-mode source on Windows: the NVML replay counter stands in, the event log is design only ([windows-link.md](windows-link.md)). |
 | Host clock and GPU clock calibration | `core/platform/clock.cpp`, `core/vk/device.cpp` | done: `QueryPerformanceCounter` and the matching Vulkan time domain (above) | whether a Windows driver offers `VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR` next to the device domain is not checked (without it there is no calibration, as on Linux today) |
 | Sleeping until a show time | `core/platform/clock.cpp` (`waitUntil`, used by afrtest) | done: high-resolution waitable timer plus the final spin (`--spin-us`) | jitter on Windows itself not measured. On a real swapchain the present mode paces instead. |
 | Runners and guard | `tools/afrtest/run_*.sh`, `tools/bench`, the GPU guard | bash, sysfs, `nvidia-smi` | Linux tools; a Windows test setup needs its own (out of scope here). |
@@ -100,15 +101,7 @@ against rings from the Windows writer, not on a Windows Python).
 
 ## What stays for the link work
 
-Linux-only calls left in `core/` are all in `core/link/` and its tests:
-
-| Where | Linux calls | Windows needs (rows above) |
-|---|---|---|
-| `link/frame_link.cpp` | `mmap(MAP_ANONYMOUS)` host ring, sync_fd semaphore export / import | `VirtualAlloc`; CPU-wait hand-off or an OPAQUE_WIN32 semaphore |
-| `link/paired_alloc.cpp` | `mmap(MAP_POPULATE)` + `VK_EXT_external_memory_host` | `VirtualAlloc` / `VirtualLock`; the extension on a Windows driver (not checked) |
-| `link/gpu_monitor.cpp` | `dlopen("libnvidia-ml.so.1")`, `/sys/bus/pci/devices` (AER, link state) | `LoadLibrary("nvml.dll")`; no user-mode AER source |
-| link tests (`o2g_link_test`) | `mlock`, `/proc` | `VirtualLock`, `GetProcessMemoryInfo` |
-
-The platform layer's file mapping is not meant for the link's pinned memory
-(that is anonymous memory for the GPU, not a shared file); the link would add
-its own small allocation helper.
+The link's Windows needs, what is built and what is design only:
+[windows-link.md](windows-link.md). Left Linux-only: sync_fd hand-offs (the
+link falls back to its CPU-wait mode; the layer has no fallback yet) and the
+two-GPU test program `o2g_link_test` (`mlock`, `/proc`).
