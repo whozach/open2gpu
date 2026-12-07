@@ -39,6 +39,49 @@ Frame pacing: Open2GPU uses a fixed-tick pacer by default. A second pacer (`ema`
 
 **Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Anti-cheat systems may treat modified graphics DLLs or extra Vulkan layers as tampering. The game may refuse to start, remove you from a match, or your account may be banned. This also applies to single-player games that have an online or multiplayer part. Open2GPU does not hide from, spoof or bypass anti-cheat. The desktop app refuses to launch a game when it finds known anti-cheat files next to it, and has no switch to turn that off; it goes by file and folder names, so it can miss one, and a game that is not refused is not known to be safe. The libraries themselves do not check: if you copy them into a game by hand, nothing stops them from loading, and the risk is yours. We have not tested Open2GPU on any game with anti-cheat, and no anti-cheat vendor or game publisher has approved it. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there; check the game's terms first. On Linux, use Open2GPU only with games that have no anti-cheat: some anti-cheat systems (for example Vanguard, Ricochet and EA Javelin) do not support Linux or Proton at all, and others (Easy Anti-Cheat, BattlEye) work in Proton only when the game's developer has turned that on. Use it at your own risk.
 
+## Reporting a problem
+
+Open2GPU is early (see Status above), so please check these first:
+
+1. Read [docs/troubleshooting.md](docs/troubleshooting.md): one GPU found, no speed-up, a slow PCIe link and
+   other known cases are there.
+2. In the app, open Help (F1) and use **Save diagnostics** (or run `open2gpu diagnostics`). It writes a zip
+   that the app has already cleaned of home paths, user and host names and e-mail addresses. Read it before
+   you attach it; if you find something private in it, tell us instead of posting it.
+3. Open an issue at TODO-ISSUES-LINK (to be filled in before the repository is public) and say:
+   - what you did and what you expected;
+   - what happened (error text, log lines);
+   - the Open2GPU version or commit, the Linux distribution and the NVIDIA driver version;
+   - the two GPU models and the slot of the second one, if you know it (for example "PCIe Gen4 x4");
+   - whether it also happens with Open2GPU off (one GPU).
+
+Please **do not** post your real name or e-mail, home folder paths, hardware serials, account names or game
+files. Do not attach benchmark numbers from games whose terms forbid publishing them.
+
+**Problems with DXVK or vkd3d-proton themselves** (a game that fails with the plain upstream build too)
+belong to those projects. Do not report problems of Open2GPU's forks to them: the forks are not made,
+supported or endorsed by DXVK or vkd3d-proton.
+
+**Security problems:** TODO-SECURITY-CONTACT (a private way to report, to be set up before the repository
+is public). Until then, open an issue without exploit details and ask for a private channel.
+
+## What we do not support
+
+- **Games with anti-cheat.** We do not test them and do not take reports from them (see Warning above).
+  Open2GPU does not hide from, spoof or bypass anti-cheat, and we will not help with that.
+- **Account bans, kicks or lost saves** from using Open2GPU in any game (see Warning above).
+- **Pirated or cracked games.** We will not help with copies of games you do not own.
+- **Mixed GPU vendors, AMD or Intel cards.** Two NVIDIA cards on Linux for now; Windows comes later.
+- **Direct3D 12 and native Vulkan games.** Not working yet; Direct3D 11 through the DXVK fork comes first.
+  No game runs on both GPUs yet.
+- **Changing your system for you.** Open2GPU does not install drivers, change kernel settings or touch a
+  GPU that is handed to a virtual machine. We will not ask you to turn off security features.
+- **SLI/NVLink bridges, overclocking, flashing or undervolting.** Not part of this project.
+- **Guaranteed speed-ups.** Results depend on the game, resolution, frame rate and the second card's PCIe
+  link (see Known limits). CPU-bound games get nothing.
+- **Builds.** Only source is published here. Files from elsewhere that carry the Open2GPU name are not ours.
+- **The forks as products.** They are experimental branches, not releases.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) (build, tests, rules for changes) and

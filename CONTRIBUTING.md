@@ -64,6 +64,25 @@ the numbers.
 - **One warning text.** Risk statements about a feature live in one place,
   the README's Warning section. Link to it; do not add such text elsewhere.
 
+## Reporting problems and asking for features
+
+Use the issue tracker (TODO-ISSUES-LINK, to be filled in before the repository is public). Before you
+file, read "Reporting a problem" and "What we do not support" in the [README](README.md). A report is
+easiest to act on with a diagnostics zip (Help, Save diagnostics), the exact steps, and whether it also
+happens with Open2GPU off. For a feature, say which game or situation it is for and what you measured.
+Reports and pull requests about getting around anti-cheat, cracked games or system hacks are closed
+without discussion.
+
+## Pull requests
+
+- Keep a pull request to one change. Say what you ran (the tests in "Test" above), and attach GPU
+  numbers only if you ran on two GPUs under the guard (see "Test").
+- By sending it you confirm that you wrote it or have the right to send it under the terms of the files
+  it changes (see "Terms for contributions"). No sign-off line and no separate agreement are needed.
+- Changes to DXVK or vkd3d-proton themselves go to those projects by their own rules, sent by a person.
+  Do not open issues or pull requests there on Open2GPU's behalf from scripts or bots.
+- Use your GitHub noreply address (see "Commits and privacy").
+
 ## Commits and privacy
 
 - Commit with your GitHub noreply address (GitHub Settings, Emails), not a
