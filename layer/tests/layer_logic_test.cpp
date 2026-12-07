@@ -2,13 +2,18 @@
 // twin plan). No Vulkan library, no GPU. SPDX-License-Identifier: MIT
 #include "chain_copy.h"
 #include "gate.h"
+#include "json_dump.h"
 #include "routing.h"
 #include "swapchain_book.h"
 #include "twin_plan.h"
 
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace o2g::layer;
 
@@ -297,6 +302,182 @@ void testChainCopy() {
     tl.pNext = nullptr;
 }
 
+// ---- JSON dump (src/json_dump.h) ----------------------------------------------
+// A small strict JSON reader for the test: objects, strings, unsigned integers,
+// null. Flattens into "section.key" -> value (strings decoded, null as "null").
+struct JsonReader {
+    std::string s;  // a copy: readers are made from temporaries
+    size_t i = 0;
+    std::map<std::string, std::string> flat;
+    bool ok = true;
+    explicit JsonReader(const std::string& t) : s(t) {}
+    bool eat(char c) {
+        if (i < s.size() && s[i] == c) return ++i, true;
+        return ok = false;
+    }
+    std::string str() {
+        std::string out;
+        if (!eat('"')) return out;
+        while (i < s.size() && s[i] != '"') {
+            unsigned char c = static_cast<unsigned char>(s[i++]);
+            if (c < 0x20) return ok = false, out;  // raw control character
+            if (c != '\\') { out += static_cast<char>(c); continue; }
+            if (i >= s.size()) return ok = false, out;
+            char e = s[i++];
+            if (e == '"' || e == '\\' || e == '/') out += e;
+            else if (e == 'n') out += '\n';
+            else if (e == 'r') out += '\r';
+            else if (e == 't') out += '\t';
+            else if (e == 'u' && i + 4 <= s.size()) out += static_cast<char>(std::stoi(s.substr(i, 4), nullptr, 16)), i += 4;
+            else return ok = false, out;
+        }
+        eat('"');
+        return out;
+    }
+    void value(const std::string& path) {
+        if (i >= s.size()) { ok = false; return; }
+        if (s[i] == '{') {
+            ++i;
+            if (i < s.size() && s[i] == '}') { ++i; flat[path] = "{}"; return; }
+            for (;;) {
+                std::string k = str();
+                if (!ok || !eat(':')) return;
+                if (flat.count(path.empty() ? k : path + "." + k)) { ok = false; return; }  // duplicate key
+                value(path.empty() ? k : path + "." + k);
+                if (!ok) return;
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                eat('}');
+                flat[path] = "{}";
+                return;
+            }
+        }
+        if (s[i] == '"') { flat[path] = str(); return; }
+        if (!s.compare(i, 4, "null")) { i += 4; flat[path] = "null"; return; }
+        size_t j = i;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+        if (j == i || (s[i] == '0' && j > i + 1)) { ok = false; return; }
+        flat[path] = s.substr(i, j - i);
+        i = j;
+    }
+    bool parse() {
+        value("");
+        return ok && i == s.size();
+    }
+};
+
+// Bytes of a struct not covered by the listed fields must be padding only:
+// each gap smaller than 8 bytes.
+template <class T>
+bool gapsArePadding(const std::vector<std::pair<size_t, size_t>>& fields) {
+    std::vector<bool> covered(sizeof(T), false);
+    for (auto [off, n] : fields)
+        for (size_t k = 0; k < n; ++k) covered[off + k] = true;
+    size_t gap = 0;
+    for (bool c : covered) {
+        gap = c ? 0 : gap + 1;
+        if (gap >= 8) return false;
+    }
+    return true;
+}
+
+void testJsonDump() {
+    gTest = "json dump";
+    // A new field changes these sizes: add it to src/json_dump.h's lists, then here.
+    static_assert(sizeof(O2gAfrLayerCounters) == 7 * 8 + 192, "O2gAfrLayerCounters changed: update json_dump.h");
+    static_assert(sizeof(O2gAfrInstanceInfo) == 7 * 4, "O2gAfrInstanceInfo changed: update json_dump.h");
+    static_assert(sizeof(O2gAfrDeviceInfo) == 13 * 4 + 4 + 11 * 8 + 2 * 4 + 13 * 8 + 128 + 256,
+                  "O2gAfrDeviceInfo changed: update json_dump.h");
+    std::vector<std::pair<size_t, size_t>> fc, fi, fd;
+#define O2G_X(f) fc.emplace_back(offsetof(O2gAfrLayerCounters, f), sizeof(O2gAfrLayerCounters::f));
+    O2G_DUMP_COUNTERS(O2G_X)
+#undef O2G_X
+    fc.emplace_back(offsetof(O2gAfrLayerCounters, lastTeardown), sizeof(O2gAfrLayerCounters::lastTeardown));
+#define O2G_X(f) fi.emplace_back(offsetof(O2gAfrInstanceInfo, f), sizeof(O2gAfrInstanceInfo::f));
+    O2G_DUMP_INSTANCE(O2G_X)
+#undef O2G_X
+#define O2G_X(f) fd.emplace_back(offsetof(O2gAfrDeviceInfo, f), sizeof(O2gAfrDeviceInfo::f));
+    O2G_DUMP_DEVICE(O2G_X)
+#undef O2G_X
+    fd.emplace_back(offsetof(O2gAfrDeviceInfo, routeNote), sizeof(O2gAfrDeviceInfo::routeNote));
+    fd.emplace_back(offsetof(O2gAfrDeviceInfo, twinNote), sizeof(O2gAfrDeviceInfo::twinNote));
+    CHECK(gapsArePadding<O2gAfrLayerCounters>(fc));
+    CHECK(gapsArePadding<O2gAfrInstanceInfo>(fi));
+    CHECK(gapsArePadding<O2gAfrDeviceInfo>(fd));
+
+    // every listed field gets its own value, and comes back under its name
+    O2gAfrLayerCounters c{};
+    O2gAfrInstanceInfo ii{};
+    O2gAfrDeviceInfo di{};
+    uint64_t v = 1000;
+    std::map<std::string, std::string> want;
+#define O2G_X(f) c.f = v; want["counters." #f] = std::to_string(v++);
+    O2G_DUMP_COUNTERS(O2G_X)
+#undef O2G_X
+#define O2G_X(f) ii.f = static_cast<uint32_t>(v); want["instance." #f] = std::to_string(v++);
+    O2G_DUMP_INSTANCE(O2G_X)
+#undef O2G_X
+#define O2G_X(f) di.f = v; want["device." #f] = std::to_string(v++);
+    O2G_DUMP_DEVICE(O2G_X)
+#undef O2G_X
+    // the largest values, and names for known gates / route states
+    di.linkCopies = UINT64_MAX;
+    want["device.linkCopies"] = "18446744073709551615";
+    ii.gate = 3;
+    want["instance.gate"] = "3";
+    di.gate = 0;
+    want["device.gate"] = "0";
+    di.routeState = 1;
+    want["device.routeState"] = "1";
+    // strings: quotes, backslash, control characters, UTF-8, and a field with no NUL
+    std::strcpy(c.lastTeardown, "drain link, presenter");
+    std::strcpy(di.routeNote, "say \"hi\" \\ tab\there\nnew \x01 end \xc3\xa9");
+    std::memset(di.twinNote, 'x', sizeof di.twinNote);  // full, no NUL: stops at the field's end
+
+    std::string j = o2g::layer::dumpJson(c, &ii, &di);
+    JsonReader r(j);
+    CHECK(r.parse());
+    CHECK(j.find('\n') == std::string::npos);  // one line
+    for (auto& [k, val] : want) {
+        auto it = r.flat.find(k);
+        bool same = it != r.flat.end() && it->second == val;
+        if (!same) std::fprintf(stderr, "  %s: want %s got %s\n", k.c_str(), val.c_str(),
+                                it == r.flat.end() ? "(missing)" : it->second.c_str());
+        CHECK(same);
+    }
+    CHECK(r.flat["format"] == "o2g-afr-layer-dump" && r.flat["version"] == "1");
+    CHECK(r.flat["counters.lastTeardown"] == "drain link, presenter");
+    CHECK(r.flat["instance.gateName"] == "off: no OPEN2GPU_AFR_TEST_HOOKS=1");
+    CHECK(r.flat["device.gateName"] == "on" && r.flat["device.routeStateName"] == "on");
+    CHECK(r.flat["device.routeNote"] == std::string("say \"hi\" \\ tab\there\nnew \x01 end \xc3\xa9"));
+    CHECK(r.flat["device.twinNote"] == std::string(sizeof di.twinNote, 'x'));
+    // every key in the output is one we know (no stray or duplicate field)
+    size_t keys = 0;
+    for (auto& [k, val] : r.flat) keys += val != "{}" && !k.empty();
+    const size_t listed = 7 + 7 + 39;
+    CHECK(keys == 2 + listed + 1 + 1 + 4);  // format+version, fields, lastTeardown, instance gateName, device's 4 strings
+
+    // unknown names, and the sections left out
+    di.routeState = 9;
+    ii.gate = 77;
+    JsonReader r2(o2g::layer::dumpJson(c, &ii, &di));
+    CHECK(r2.parse() && r2.flat["device.routeStateName"] == "?" && r2.flat["instance.gateName"] == "?");
+    JsonReader r3(o2g::layer::dumpJson(c, nullptr, nullptr));
+    CHECK(r3.parse() && r3.flat["instance"] == "null" && r3.flat["device"] == "null" &&
+          r3.flat["counters.presents"] == want["counters.presents"]);
+
+    // snprintf-style copy: length first, truncation keeps a NUL
+    std::string full = o2g::layer::dumpJson(c, nullptr, nullptr);
+    CHECK(o2g::layer::copyOut(full, nullptr, 0) == full.size());
+    char small[16];
+    std::memset(small, '#', sizeof small);
+    CHECK(o2g::layer::copyOut(full, small, sizeof small) == full.size());
+    CHECK(small[15] == 0 && std::string(small) == full.substr(0, 15));
+    std::vector<char> big(full.size() + 1, '#');
+    CHECK(o2g::layer::copyOut(full, big.data(), big.size()) == full.size() && std::string(big.data()) == full);
+    char one = '#';
+    CHECK(o2g::layer::copyOut(full, &one, 1) == full.size() && one == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -308,6 +489,7 @@ int main() {
     testChainCopy();
     testVisibleGpus();
     testGameExtensions();
+    testJsonDump();
     std::printf("layer_logic_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }

@@ -105,9 +105,11 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
   `VK_LAYER_OPEN2GPU_afr`, `enable_environment` `OPEN2GPU_AFR=1`,
   `disable_environment` `DISABLE_OPEN2GPU_AFR=1` (required for implicit layers).
 - `src/afr_layer.cpp`: the layer, loader interface version 2.
-  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and three read-only
-    diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo` and
-    `o2gAfrLayerDeviceInfo` (`src/afr_layer.h`); `src/exports.map` keeps everything else, C++
+  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and four read-only
+    diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo`,
+    `o2gAfrLayerDeviceInfo` and `o2gAfrLayerDumpJson` (all three as one JSON
+    object for analysis tools, snprintf-style; format in `src/json_dump.h`)
+    (`src/afr_layer.h`); `src/exports.map` keeps everything else, C++
     template instances included, local. No symbol lookup in the game can bind
     to the layer by name.
   - `vkCreateInstance` / `vkCreateDevice`: read the next layer's entry points

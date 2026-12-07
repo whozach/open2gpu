@@ -2,6 +2,7 @@
 // loader entry point. SPDX-License-Identifier: MIT
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #ifndef __cplusplus
 #include <stdbool.h>
@@ -88,6 +89,14 @@ typedef struct O2gAfrInstanceInfo {
 } O2gAfrInstanceInfo;
 
 typedef int (*PFN_o2gAfrLayerInstanceInfo)(void* instance, O2gAfrInstanceInfo* out);
+
+// Everything above as one JSON object (format in src/json_dump.h), for
+// analysis tools. Exported as "o2gAfrLayerDumpJson". instance and device may
+// be null (their sections are then null, as for one the layer does not know).
+// Works like snprintf: writes at most size-1 bytes and a NUL (when size > 0)
+// and returns the full length without the NUL, so a caller can ask with
+// size 0 first. Read-only; safe to call from any thread.
+typedef size_t (*PFN_o2gAfrLayerDumpJson)(void* instance, void* device, char* buf, size_t size);
 
 #ifdef __cplusplus
 }

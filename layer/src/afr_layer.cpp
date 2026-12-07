@@ -22,6 +22,7 @@
 #include "dispatch.h"
 #include "gate.h"
 #include "image_link.h"
+#include "json_dump.h"
 #include "link/frame_link.h"
 #include "vk/check.h"
 #include "routing.h"
@@ -2543,4 +2544,19 @@ O2G_LAYER_EXPORT int o2gAfrLayerDeviceInfo(void* device, O2gAfrDeviceInfo* out) 
     if (!d->twinDev.note.empty()) note += "; twin " + d->twinDev.note;
     std::strncpy(out->twinNote, note.c_str(), sizeof out->twinNote - 1);
     return 0;
+}
+
+O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* buf, size_t size) {
+    O2gAfrLayerCounters c{};
+    o2gAfrLayerCounters(&c);
+    O2gAfrInstanceInfo ii{};
+    const bool haveInst = instance && o2gAfrLayerInstanceInfo(instance, &ii) == 0;
+    O2gAfrDeviceInfo di{};
+    const bool haveDev = device && o2gAfrLayerDeviceInfo(device, &di) == 0;
+    try {
+        return o2g::layer::copyOut(o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr), buf, size);
+    } catch (...) {  // out of memory: no exception crosses into the caller
+        if (buf && size) buf[0] = 0;
+        return 0;
+    }
 }

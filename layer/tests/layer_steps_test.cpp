@@ -871,6 +871,7 @@ struct RouteRun {
     int recreations = 0;
     GameView v;
     O2gAfrDeviceInfo info{};
+    std::string json, jsonAfter;  // o2gAfrLayerDumpJson with the live device, and after its teardown
     std::vector<sim::Event> ev;
     std::vector<std::string> misuse, violations, submits;
     std::vector<std::string> copies;        // the fake driver's record of submitted command buffers with commands
@@ -890,8 +891,17 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
     RouteRun r;
     gOpt.rich = true;
     setEnv("1", "1");
-    r.v = play(true, engine, frames, [&](VkInstance, VkDevice d, VkQueue) {
+    auto dump = reinterpret_cast<PFN_o2gAfrLayerDumpJson>(dlsym(L.lib, "o2gAfrLayerDumpJson"));
+    auto dumpAll = [&](void* inst, void* dev) {
+        std::string out;
+        if (!dump) return out;
+        out.resize(dump(inst, dev, nullptr, 0));
+        CHECK(dump(inst, dev, out.data(), out.size() + 1) == out.size());  // std::string keeps room for the NUL
+        return out;
+    };
+    r.v = play(true, engine, frames, [&](VkInstance inst, VkDevice d, VkQueue) {
         r.info = infoOf(d);
+        r.json = dumpAll(inst, d);
         r.routeHooks = r.driverHooks = true;
         for (const char* n : {"vkQueueWaitIdle", "vkDeviceWaitIdle", "vkCreateCommandPool", "vkDestroyCommandPool",
                               "vkResetCommandPool", "vkAllocateCommandBuffers", "vkFreeCommandBuffers",
@@ -913,6 +923,7 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
     O2gAfrLayerCounters lc{};
     L.counters(&lc);
     r.lastTeardown = lc.lastTeardown;
+    r.jsonAfter = dumpAll(nullptr, nullptr);
     r.presentResults = gRich.presentResults;
     r.submitErrors = gRich.submitErrors;
     r.recreations = gRich.recreations;
@@ -1281,6 +1292,38 @@ void checkCopies(const RouteRun& r, int crossed, uint64_t bpp = 4) {
     CHECK(wrongImage == 0);
 }
 
+
+// o2gAfrLayerDumpJson says what o2gAfrLayerDeviceInfo / o2gAfrLayerCounters say.
+bool jsonHas(const std::string& j, const std::string& section, const std::string& key, const std::string& val) {
+    size_t at = j.find("\"" + section + "\":{");
+    if (at == std::string::npos) return false;
+    size_t end = j.find('}', at);
+    return j.substr(at, end - at).find("\"" + key + "\":" + val) != std::string::npos;
+}
+void checkJsonDump(const RouteRun& r) {
+    const std::string& j = r.json;
+    CHECK(j.rfind("{\"format\":\"o2g-afr-layer-dump\",\"version\":1,", 0) == 0 && j.back() == '}');
+    const O2gAfrDeviceInfo& i = r.info;
+    const std::pair<const char*, uint64_t> fields[] = {
+        {"routeState", i.routeState}, {"frame", i.frame},           {"submits", i.submits},
+        {"routedGpu0", i.routedGpu0}, {"routedGpu1", i.routedGpu1}, {"handoffs", i.handoffs},
+        {"crossings", i.crossings},   {"crossSkipped", i.crossSkipped}, {"fallbacks", i.fallbacks},
+        {"linkCopies", i.linkCopies}, {"linkHostBytes", i.linkHostBytes}, {"twinCreated", i.twinCreated},
+        {"twinImages", i.twinImages}, {"presentedImages", i.presentedImages}};
+    for (auto& [k, v] : fields) {
+        bool ok = jsonHas(j, "device", k, std::to_string(v) + ",") || jsonHas(j, "device", k, std::to_string(v) + "}");
+        if (!ok) std::fprintf(stderr, "  json dump: device.%s is not %llu\n", k, (unsigned long long)v);
+        CHECK(ok);
+    }
+    CHECK(jsonHas(j, "device", "routeStateName", "\"on\"") && jsonHas(j, "device", "gateName", "\"on\""));
+    CHECK(jsonHas(j, "instance", "gate", "0,") && jsonHas(j, "instance", "gpusShown", "1,"));
+    CHECK(jsonHas(j, "counters", "liveDevices", "1,"));
+    // after the teardown: no device or instance asked for, the teardown record is there
+    CHECK(r.jsonAfter.find("\"instance\":null,\"device\":null}") != std::string::npos);
+    CHECK(jsonHas(r.jsonAfter, "counters", "liveDevices", "0,"));
+    CHECK(jsonHas(r.jsonAfter, "counters", "lastTeardown", "\"" + r.lastTeardown + "\""));
+}
+
 void testPresentPath() {
     const int frames = 12;
     const std::string kTeardown = "drain link, presenter, link objects, quiet (none), KeepAlive (none), routing, twin";
@@ -1318,6 +1361,7 @@ void testPresentPath() {
             // core/link/teardown.h's order, then routing, then the twin
             CHECK(r.lastTeardown == kTeardown);
             if (r.lastTeardown != kTeardown) std::fprintf(stderr, "  teardown: %s\n", r.lastTeardown.c_str());
+            checkJsonDump(r);
         }
 
     for (unsigned seed = 1; seed <= 4; ++seed) {

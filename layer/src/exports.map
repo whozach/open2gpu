@@ -5,6 +5,7 @@
     vkNegotiateLoaderLayerInterfaceVersion;
     o2gAfrLayerCounters;
     o2gAfrLayerDeviceInfo;
+    o2gAfrLayerDumpJson;
     o2gAfrLayerInstanceInfo;
   local:
     *;
