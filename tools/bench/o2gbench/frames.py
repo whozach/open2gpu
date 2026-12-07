@@ -65,6 +65,14 @@ def _from_ms(ms, gpu, source):
 
 
 def parse_text(text, fmt="auto", gpu=-1):
+    """Frames from a frame log's text; ValueError for input that is not a readable frame log."""
+    try:
+        return _parse_text(text, fmt, gpu)
+    except (csv.Error, OverflowError) as e:   # e.g. a field past the csv module's limit, an inf frame time
+        raise ValueError(f"not a readable frame log: {e}") from None
+
+
+def _parse_text(text, fmt, gpu):
     lines = text.splitlines()
     if fmt == "auto":
         fmt = detect_format(lines)

@@ -24,21 +24,61 @@ import statistics
 import sys
 
 
-def rows_of(path):
-    with open(path) as f:
-        return list(csv.DictReader(f))
+MAX_GPUS = 64  # a GPU index at or above this is a broken row
+
+
+class BadLog(Exception):
+    """The file is not a readable afrtest frame log (missing, binary, missing columns)."""
+
+
+def rows_of(path, need, optional=()):
+    """Rows of a frame CSV with the `need` (and present `optional`) columns as ints; broken rows
+    (empty, non-integer, NaN, bad GPU index) are skipped and counted. Returns (rows, skipped)."""
+    try:
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            rd = csv.DictReader(f)
+            cols = rd.fieldnames or []
+            miss = [c for c in need if c not in cols]
+            if miss:
+                raise BadLog(f"{path}: not a frame log with column(s) {', '.join(miss)}")
+            rows, skipped = [], 0
+            for r in rd:
+                try:
+                    out = {k: int(r[k]) for k in need}
+                    for k in optional:
+                        if k in cols and r.get(k) not in (None, ""):
+                            out[k] = int(r[k])
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                if "gpu" in out and not 0 <= out["gpu"] < MAX_GPUS:
+                    skipped += 1
+                    continue
+                rows.append(out)
+            return rows, skipped
+    except csv.Error as e:
+        raise BadLog(f"{path}: not a readable CSV ({e})") from None
+    except OSError as e:
+        raise BadLog(f"{path}: {e.strerror or e}") from None
 
 
 def submits(paths, thr_ms):
+    num = ("frame", "gpu", "submit_ns", "present_ns", "submit_phase_ns", "ready_ns", "wait_render_ns", "wait_copy_ns")
     for p in paths:
-        rows = rows_of(p)
-        if not rows or "submit_phase_ns" not in rows[0]:
+        try:
+            with open(p, newline="", encoding="utf-8", errors="replace") as f:
+                has = "submit_phase_ns" in (csv.DictReader(f).fieldnames or [])
+        except (OSError, csv.Error):
+            has = True  # let rows_of give the error
+        if not has:
             print(f"{p}: no submit_phase_ns column (older afrtest); skipped")
             continue
-        num = ("frame", "gpu", "submit_ns", "present_ns", "submit_phase_ns", "ready_ns", "wait_render_ns", "wait_copy_ns")
-        for r in rows:
-            for k in num:
-                r[k] = int(r[k])
+        rows, skipped = rows_of(p, num)
+        if skipped:
+            print(f"{p}: {skipped} broken row(s) skipped")
+        if not rows:
+            print(f"{p}: no frames")
+            continue
         afr = len({r["gpu"] for r in rows}) > 1
         n0 = n1 = 0
         count = {}
@@ -107,15 +147,23 @@ class EmaPacer:
 
 
 def late(path, warmup):
-    rows = rows_of(path)
-    pacer = EmaPacer(gpus=max(int(r["gpu"]) for r in rows) + 1)
+    rows, skipped = rows_of(path, ("frame", "gpu", "present_ns", "done_ns"), optional=("ready_ns",))
+    if skipped:
+        print(f"{path}: {skipped} broken row(s) skipped")
+    if not rows:
+        print(f"{path}: no frames")
+        return
+    pacer = EmaPacer(gpus=max(r["gpu"] for r in rows) + 1)
     out = []
     for r in rows:
-        ready = int(r.get("ready_ns") or r["done_ns"])
-        show, t = pacer.schedule(int(r["gpu"]), ready)
-        pres = int(r["present_ns"])
-        out.append((int(r["frame"]), int(r["gpu"]), (pres - show) / 1e6, t / 1e6, (show - ready) / 1e6, (pres - ready) / 1e6, pres))
+        ready = r.get("ready_ns") or r["done_ns"]
+        show, t = pacer.schedule(r["gpu"], ready)
+        pres = r["present_ns"]
+        out.append((r["frame"], r["gpu"], (pres - show) / 1e6, t / 1e6, (show - ready) / 1e6, (pres - ready) / 1e6, pres))
     out = [x for x in out if x[0] >= warmup]
+    if not out:
+        print(f"{path}: no frames after the warm-up")
+        return
     lv = sorted(x[2] for x in out)
     q = lambda p: lv[min(len(lv) - 1, int(p * len(lv)))]
     print(f"{path}: {len(out)} frames; present minus planned show (ms): min {lv[0]:.4f} p50 {q(.5):.3f} "
@@ -126,6 +174,8 @@ def late(path, warmup):
     for x in sorted(out, key=lambda x: -x[2])[:8]:
         print(f"    {x[0]} | {x[1]} | {x[2]:.3f} | {x[3]:.3f} | {x[4]:.3f} | {x[5]:.3f}")
     iv = [(b[6] - a[6]) / 1e6 for a, b in zip(out, out[1:])]
+    if not iv:
+        return
     med = statistics.median(iv)
     for i, v in enumerate(iv):
         if v < 0.5 * med:
@@ -138,11 +188,15 @@ def main(argv):
     if len(argv) < 2 or argv[0] not in ("submits", "late"):
         print(__doc__)
         return 2
-    if argv[0] == "submits":
-        submits(argv[1:], float(os.environ.get("THR", "1.0")))
-    else:
-        warm = int(argv[argv.index("--warmup") + 1]) if "--warmup" in argv else 0
-        late(argv[1], warm)
+    try:
+        if argv[0] == "submits":
+            submits(argv[1:], float(os.environ.get("THR", "1.0")))
+        else:
+            warm = int(argv[argv.index("--warmup") + 1]) if "--warmup" in argv else 0
+            late(argv[1], warm)
+    except BadLog as e:
+        print(f"cannot read: {e}", file=sys.stderr)
+        return 2
     return 0
 
 

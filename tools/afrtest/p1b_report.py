@@ -21,17 +21,38 @@ import statistics
 import sys
 
 
+class BadInput(Exception):
+    """A run file that is missing, not JSON / CSV, or of the wrong shape."""
+
+
+_reading = ["-"]  # the file read last, named when the input turns out broken
+
+
 def load(path):
-    with open(path) as f:
-        return json.load(f)
+    _reading[0] = path
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            data = json.load(f)
+    except ValueError as e:
+        raise BadInput(f"{path}: not valid JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise BadInput(f"{path}: not a summary object")
+    return data
 
 
 def detail(run):
     p = os.path.join(run, "app", "frames-detail.csv")
     if not os.path.exists(p):
         p = os.path.join(run, "frames-detail.csv")
-    with open(p) as f:
-        return list(csv.DictReader(f))
+    _reading[0] = p
+    try:
+        with open(p, newline="", encoding="utf-8", errors="replace") as f:
+            rd = csv.DictReader(f)
+            if not {"frame", "present_ns", "gpu"} <= set(rd.fieldnames or []):
+                raise BadInput(f"{p}: not a frame log (needs frame, present_ns, gpu)")
+            return list(rd)
+    except csv.Error as e:
+        raise BadInput(f"{p}: not a readable CSV ({e})") from None
 
 
 def pct(v, p):
@@ -85,11 +106,13 @@ def burn_windows(run, outdir):
     """Windows of a burn run: [(name, seconds, interval stats, GPU0 shares, GPU0 costs ms)], None if no burner output."""
     burner = os.path.join(outdir, label(run) + "-burner", "frames.csv")  # written by afrtest directly
     try:
-        with open(burner) as f:
+        with open(burner, newline="", encoding="utf-8", errors="replace") as f:
             bt = [int(r["present_ns"]) for r in csv.DictReader(f)]
         b0, b1 = bt[0], bt[-1]
-    except (OSError, IndexError, KeyError):
+    except OSError:
         return None
+    except (IndexError, KeyError, TypeError, ValueError, csv.Error) as e:
+        raise BadInput(f"{burner}: broken burner frame log ({type(e).__name__})") from None
     d = detail(run)
     warm = int(load(os.path.join(run, "app", "summary.json"))["config"].get("warmup", 30))
     d = [r for r in d if int(r["frame"]) >= warm]
@@ -116,11 +139,11 @@ def pacers_line(outdir):
     for sj in glob.glob(os.path.join(outdir, "**", "app", "summary.json"), recursive=True):
         try:
             cfg = load(sj).get("config", {})
-        except (OSError, ValueError):
-            continue
-        name = str(cfg.get("pacer", "?"))
-        if name == "tick" and cfg.get("tick_hz") not in (None, "null"):
-            name += f" ({float(cfg['tick_hz']):.0f} Hz)"
+            name = str(cfg.get("pacer", "?"))
+            if name == "tick" and cfg.get("tick_hz") not in (None, "null"):
+                name += f" ({float(cfg['tick_hz']):.0f} Hz)"
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError, BadInput):
+            name = "unreadable summary"
         seen[name] = seen.get(name, 0) + 1
     return "Pacer: " + (", ".join(f"{k} x {v}" for k, v in sorted(seen.items())) or "unknown (no run summaries)")
 
@@ -470,14 +493,24 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("split", "lowcost", "latency", "repeat", "accept", "pacer"):
         print(__doc__)
         return 64
-    print(pacers_line(sys.argv[2]))
-    if sys.argv[1] == "accept":
-        return report_accept(sys.argv[2])
-    if sys.argv[1] == "pacer":
-        return report_pacer(sys.argv[2])
-    {"split": report_split, "lowcost": report_lowcost, "latency": report_latency,
-     "repeat": report_repeat}[sys.argv[1]](sys.argv[2])
-    return 0
+    try:
+        print(pacers_line(sys.argv[2]))
+        if sys.argv[1] == "accept":
+            return report_accept(sys.argv[2])
+        if sys.argv[1] == "pacer":
+            return report_pacer(sys.argv[2])
+        {"split": report_split, "lowcost": report_lowcost, "latency": report_latency,
+         "repeat": report_repeat}[sys.argv[1]](sys.argv[2])
+        return 0
+    except BadInput as e:
+        print(f"\nVerdict: INCOMPLETE - broken input, no verdict: {e}", file=sys.stderr)
+        return 2
+    except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError, ZeroDivisionError,
+            OverflowError, csv.Error) as e:
+        # A run file with missing fields, wrong types or broken values: no verdict from it.
+        print(f"\nVerdict: INCOMPLETE - broken input, no verdict: {_reading[0]}: "
+              f"{type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

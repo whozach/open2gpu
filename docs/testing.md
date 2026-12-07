@@ -25,6 +25,7 @@ ctest --test-dir build/afrtest          # 11 tests: core, edge, soak, firewall, 
 | `afrtest_frame_columns` | `tools/afrtest/test_frame_columns.py` | <1 s | frame CSV format: older columns keep their names and positions, `copy_ns` appended; the overlay model, the app's live tail and run summary, the bench reader and `csv.DictReader` read the new and the old format (docs/frame-feed.md) |
 | `o2g_frame_ring_tests` | `core/tests/frame_ring_tests.cpp` | <1 s | live frame ring: order, wrap, slow reader, torn and half-written slots, writer restart, invalid files, writer and reader threads at full speed, frame log publishing (docs/frame-feed.md) |
 | `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, and the CSV fallback |
+| `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.
@@ -125,7 +126,38 @@ ideal 165 Hz clock; on a real swapchain the display's vblank sets the tick.
   `tools/afrtest/GPU-PLAN.md`): every run guarded, the stop file and guard
   results end a series.
 
-## 6. Not covered on the CPU
+## 6. Frame-log readers on broken input (`afrtest_reader_fuzz`)
+
+Inputs, made from a valid `frames.csv` and `frames-detail.csv`: cut at a
+random byte, random binary, NUL bytes, invalid UTF-8, a 2 MB line with no
+newline, a 100,000-digit number, NaN / inf / 40-digit / negative / float /
+empty values in random cells, one timestamp for every frame, time running
+backwards, header only, empty file, a column missing, CRLF, a byte-order mark,
+5,000 columns, rows shorter or longer than the header, 1,000 blank lines; for
+the reports also broken `summary.json` files (cut, NaN and inf, wrong types, a
+list, binary, empty).
+
+| Reader | Passes when |
+|---|---|
+| app overlay model (`FeedParser`, `OverlayModel`) and `FeedTail` (4 KiB and 4 MiB reads) | no exception; a partial line is never held past one read chunk |
+| app live tail and run summary (`FramesTail`, `frame_summary`) | no exception |
+| bench reader (`read_frames`) | no exception other than `ValueError` (its documented "not a frame log") |
+| frame feed (`CsvTail`, `FrameFeed`, `RingReader` on a CSV) | no exception |
+| `p1b_report.py`, all 6 modes | no traceback; exit 0, 1 or 2 (broken input = 2, "INCOMPLETE", naming the file) |
+| `frame_log_analysis.py submits` and `late` | no traceback (broken rows are skipped and counted; a missing column exits 2) |
+
+`--cases N --seed S` for longer runs; 300 cases and seeds 1-4 at 200 cases
+pass. Crashes this found (fixed in the same commit): a GPU index of 10^39 made
+the overlay's share list allocate until out of memory; a row without
+`frame` or `present_ns` reached the overlay model as `None`; `FeedTail` kept an
+unbounded partial line; the bench reader leaked the csv module's field-size
+error and inf overflow, and the bench runner would have lost a whole run's
+results on an unreadable frame file (now a note in `run-meta.json`);
+`p1b_report.py` gave tracebacks on cut or non-object JSON and missing fields;
+`frame_log_analysis.py` on missing columns, empty or non-integer cells and
+empty logs.
+
+## 7. Not covered on the CPU
 
 | Part | Why | Covered by |
 |---|---|---|

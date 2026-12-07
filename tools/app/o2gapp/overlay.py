@@ -17,6 +17,7 @@ WINDOW_S = 5.0            # statistics over the last 5 s, like the Live page
 GRAPH_POINTS = 240        # frame intervals kept for the graph (4 s at 60 FPS)
 STALE_S = 1.0             # no frame for this long: the feed is stale (game paused, ended or hung)
 COPY_COLUMNS = ("copy_ns", "wait_copy_ns")   # copy time across PCIe, when the build writes it
+MAX_GPU_INDEX = 64       # GPU indexes above this in a feed are treated as corrupt (no gap fill in the share)
 
 
 @dataclass
@@ -61,7 +62,10 @@ class FeedParser:
             for c in COPY_COLUMNS:
                 copy = self._int(parts, c) if copy is None else copy
             gpu = self._int(parts, "gpu")
-            return FrameRecord(frame=self._int(parts, "frame"), present_ns=self._int(parts, "present_ns"),
+            frame, present = self._int(parts, "frame"), self._int(parts, "present_ns")
+            if frame is None or present is None:
+                return None                   # a row without its frame number or time is broken
+            return FrameRecord(frame=frame, present_ns=present,
                                gpu=-1 if gpu is None else gpu,
                                present_call_ns=self._int(parts, "present_call_ns"),
                                gpu_done_ns=self._int(parts, "gpu_done_ns"), copy_ns=copy)
@@ -117,6 +121,9 @@ class FeedTail:
         data = self.partial + data
         lines = data.split(b"\n")
         self.partial = lines.pop()                # no newline yet: maybe half a line, wait for the rest
+        if len(self.partial) > self.chunk:        # a whole chunk without a newline is no frame line
+            self.partial = b""
+            self.bad_lines += 1
         n = 0
         for raw in lines:
             text = raw.decode("utf-8", "replace")
@@ -217,8 +224,10 @@ class OverlayModel:
         counts = collections.Counter(f.gpu for f in fr if f.gpu >= 0)
         n = sum(counts.values())
         if n:
-            out["share"] = [{"gpu": g, "pct": round(100.0 * counts.get(g, 0) / n, 1)}
-                            for g in range(max(self.expected_gpus, max(counts) + 1))]
+            top = max(counts)
+            idx = (range(max(self.expected_gpus, top + 1)) if top < MAX_GPU_INDEX
+                   else sorted(set(range(self.expected_gpus)) | set(counts)))  # a corrupt index: no huge gap fill
+            out["share"] = [{"gpu": g, "pct": round(100.0 * counts.get(g, 0) / n, 1)} for g in idx]
         copies = [f.copy_ns / 1e6 for f in fr if f.copy_ns is not None]
         if copies:
             out["copy_ms"] = {"avg": round(sum(copies) / len(copies), 3), "max": round(max(copies), 3)}

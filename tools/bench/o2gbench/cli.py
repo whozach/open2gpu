@@ -323,9 +323,13 @@ def cmd_run(a, quiet=False):
         path = find_mangohud_log(appdir) if a.frames == "mangohud" else frames_path
         if path and os.path.exists(path):
             fmt = "auto" if a.frames in ("auto", "mangohud") else a.frames
-            frames = fr.read_frames(path, fmt, gpu=pin[0] if pin else -1)
-            source = frames.source
-            frames.write_metrics_csv(os.path.join(rundir, "frames.csv"))
+            try:
+                frames = fr.read_frames(path, fmt, gpu=pin[0] if pin else -1)
+            except ValueError as e:   # a broken frame file must not lose the run's other results
+                notes.append(f"frame file unreadable ({redact(path)}): {str(e)[:200]}")
+            if frames is not None:
+                source = frames.source
+                frames.write_metrics_csv(os.path.join(rundir, "frames.csv"))
         else:
             notes.append(f"no frame file found ({redact(path or appdir)})")
     meta = {"t_idle_ns": t_idle, "t_start_ns": t_start, "t_end_ns": t_end, "gpu_info": gpu_info,
