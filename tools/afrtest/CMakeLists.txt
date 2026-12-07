@@ -58,5 +58,8 @@ add_test(NAME framefeed_ring_py_in_place COMMAND python3 ${CMAKE_CURRENT_SOURCE_
 # The end-to-end rehearsal on simulated timings: real runners, bench, reports, app readers (docs/rehearsal.md).
 add_test(NAME afrtest_rehearsal COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_rehearsal.py $<TARGET_FILE:o2g_simrun>)
 set_tests_properties(afrtest_rehearsal PROPERTIES TIMEOUT 600)
-set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal PROPERTIES
+# The single-GPU overhead report (exact [d(2), d(9)] interval) on a simulated series, then its mutation check.
+add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants)
+set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 1500)
+set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal afrtest_single_report PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

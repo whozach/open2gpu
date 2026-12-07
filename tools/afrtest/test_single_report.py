@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""CPU tests of single_report.py (the single-GPU overhead report): the metric and interval definitions on
+known answers, the decision order, and the report on a simulated series (single_rehearsal.py) with every
+validity rule broken once.
+
+usage: python3 -I test_single_report.py PATH/TO/o2g_simrun [--mutants]
+  --mutants: also break single_report.py in copies (MUTANTS) and require these tests to fail on each.
+SPDX-License-Identifier: MIT
+"""
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import single_report as sr  # noqa: E402
+
+fails = checks = 0
+
+
+def check(cond, what):
+    global fails, checks
+    checks += 1
+    print(f"{'ok  ' if cond else 'FAIL'} {what}")
+    fails += not cond
+
+
+def report(series, *extra):
+    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_report.py"), series, *extra],
+                       capture_output=True, text=True, timeout=300)
+    return p.returncode, p.stdout + p.stderr
+
+
+def unsimulate(root):
+    """The same tree with every SIMULATED mark removed: read as if it were real input."""
+    for dp, dn, fn in os.walk(root):
+        if "SIMULATED" in fn:
+            os.remove(os.path.join(dp, "SIMULATED"))
+        if os.path.basename(dp) == "app" and "summary.json" in fn:
+            p = os.path.join(dp, "summary.json")
+            d = json.load(open(p))
+            d.pop("simulated", None)
+            d.get("config", {}).pop("simulated", None)
+            json.dump(d, open(p, "w"))
+
+
+MUTANTS = [  # single_report.py: name, original (exactly once), replacement
+    ("median of an even count: upper middle", "return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2", "return s[n // 2]"),
+    ("p99 without interpolation", "return s[lo] + (s[hi] - s[lo]) * (pos - lo)", "return s[lo]"),
+    ("1% low over floor(1%)", "k = max(1, math.ceil(len(v) * 0.01))", "k = max(1, int(len(v) * 0.01))"),
+    ("interval [d(1), d(10)]", "lo, hi = s[1], s[N_PAIRS - 2]", "lo, hi = s[0], s[N_PAIRS - 1]"),
+    ("overhead shown not checked first", "if lo > margin:", "if False:"),
+    ("N0 ignored", "if not n0_ok or hi - lo > 2 * margin:", "if hi - lo > 2 * margin:"),
+    ("interval width ignored", "if not n0_ok or hi - lo > 2 * margin:", "if not n0_ok:"),
+    ("upper end not tested", "if hi > margin:", "if False:"),
+    ("difference relative to B", '100.0 * (got["b"][m] - got["a"][m]) / got["a"][m]', '100.0 * (got["b"][m] - got["a"][m]) / got["b"][m]'),
+    ("N0 spread over the mean", "spread = 100.0 * (max(vals) - min(vals)) / median(vals)",
+     "spread = 100.0 * (max(vals) - min(vals)) / (sum(vals) / len(vals))"),
+    ("N0 gate inclusive of a failed spread", "n0_ok = spread < N0_GATES[m]", "n0_ok = True"),
+    ("B without the layer accepted", 'if arm == "b" and not inserted:', "if False:"),
+    ("A with the layer accepted", 'if arm == "a" and named:', "if False:"),
+    ("a running VM accepted", 'if vm != "no":', "if False:"),
+    ("marks ignored", 'for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):', "for mark in ():"),
+    ("guard rc 3 accepted", "if g not in (0, 2):", "if g > 3:"),
+    ("config not checked", "        if not same:\n            return f\"config", "        if False:\n            return f\"config"),
+    ("replacement runs accepted", "if name not in want5:", "if False:"),
+    ("simulated input not refused", "if sim and not allow_sim:", "if False:"),
+    ("simulated rules give a verdict", "        rc = 8\n", "        pass\n"),
+    ("counted frames from frames-detail.csv", "t = [pres[x] for x in counted]", "t = [pres[x] for x in sorted(pres)]"),
+]
+
+
+def mutants(sim):
+    src = open(os.path.join(HERE, "single_report.py")).read()
+    survivors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in ("single_report.py", "single_rehearsal.py", "test_single_report.py"):
+            shutil.copy(os.path.join(HERE, f), tmp)
+
+        def run(text):
+            with open(os.path.join(tmp, "single_report.py"), "w") as f:
+                f.write(text)
+            return subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_report.py"), sim],
+                                  capture_output=True, text=True, timeout=900).returncode
+
+        if run(src) != 0:
+            print("the unmutated report does not pass")
+            return 1
+        for name, old, new in MUTANTS:
+            if src.count(old) != 1:
+                print(f"STALE mutant '{name}': its text occurs {src.count(old)} times")
+                survivors.append(name)
+            elif run(src.replace(old, new, 1)) == 0:
+                print(f"SURVIVED '{name}'")
+                survivors.append(name)
+    print(f"single report mutants: {len(MUTANTS) - len(survivors)}/{len(MUTANTS)} caught")
+    return 1 if survivors else 0
+
+
+def main():
+    if "--mutants" in sys.argv:
+        args = [a for a in sys.argv[1:] if a != "--mutants"]
+        rc = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), *args]).returncode
+        return rc or mutants(os.path.abspath(args[0]))
+    sim = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
+    # --- definitions on known answers
+    check(sr.median([3, 1, 2]) == 2 and sr.median([4, 1, 3, 2]) == 2.5 and sr.median(list(range(1, 11))) == 5.5,
+          "median: middle value; mean of the two middle values for an even count")
+    v = list(range(1, 102))  # 101 values: position 0.99 * 100 = 99 -> exactly the 100th value
+    check(sr.p99(v) == 100, "p99: position 0.99 * (n - 1), exact order statistic")
+    v = list(range(1, 11))   # position 8.91 -> 9 + 0.91 * (10 - 9)
+    check(abs(sr.p99(v) - 9.91) < 1e-12, "p99: linear interpolation between order statistics")
+    v = [1.0] * 1990 + [10.0] * 9  # 1999 intervals: ceil(19.99) = 20 slowest = 9 x 10 + 11 x 1
+    check(abs(sr.low1_ms(v) - (9 * 10 + 11) / 20) < 1e-12, "1% low: mean of the slowest ceil(1% of n) intervals")
+    check(sr.low1_ms([5.0, 7.0]) == 7.0, "1% low: at least one interval")
+    # --- decision order (margin 1.0)
+    d = lambda lo, hi: [lo - 1, lo] + [lo] * 6 + [hi, hi + 1]  # d(2) = lo, d(9) = hi
+    cases = [((1.2, 5.0), True, "FAIL (overhead shown)"), ((1.2, 1.3), False, "FAIL (overhead shown)"),
+             ((-0.5, 0.5), False, "INCONCLUSIVE"), ((-1.5, 0.9), True, "INCONCLUSIVE"),
+             ((0.5, 1.5), True, "FAIL (not excluded)"), ((-0.5, 1.0), True, "PASS"), ((-0.5, 0.5), True, "PASS"),
+             ((-1.0, 1.0), True, "PASS")]
+    for (lo, hi), n0, want in cases:
+        got = sr.decide(d(lo, hi), 1.0, n0)
+        check(got == (lo, hi, want), f"decide d(2)={lo} d(9)={hi} N0 {'ok' if n0 else 'failed'}: {got[2]} (want {want})")
+    check(sr.decide([5, 4, 3, 2, 1, 0, -1, -2, -3, -4], 9.0, True)[:2] == (-3, 4), "decide sorts the differences first")
+    if not sim:
+        print("no o2g_simrun given: the report tests on a series are skipped")
+        print(f"single report: {checks} checks, {fails} failed")
+        return 1
+    tmp = tempfile.mkdtemp(prefix="o2g-single-")
+    try:
+        base = os.path.join(tmp, "base")
+        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_rehearsal.py"), sim, base],
+                           capture_output=True, text=True, timeout=600)
+        check(p.returncode == 0, f"single_rehearsal.py wrote a series: {p.stdout.strip()[-200:]}")
+        rc, out = report(base)
+        check(rc == 7 and "REFUSED - simulated input" in out and not os.path.exists(os.path.join(base, "numbers.tsv")),
+              f"simulated series refused (exit {rc}), no numbers written")
+        rc, out = report(base, "--allow-simulated")
+        check(rc == 8 and "Verdict: SIMULATED (rules computed: NOT PASS" in out and "\nVerdict: PASS" not in out,
+              f"--allow-simulated: rules computed, never a verdict (exit {rc})")
+        for needle in ("6ms median:", "FAIL (overhead shown)", "N0 spread", "12ms p99:", "24ms low1:"):
+            check(needle in out, f"the report names {needle!r}")
+        rows = list(csv.reader(open(os.path.join(base, "numbers.tsv")), delimiter="\t"))
+        check(len(rows) == 10 and rows[0][:2] == ["cost", "metric"] and rows[0][12:14] == ["d2", "d9"],
+              "numbers.tsv: a header and 9 rows (3 costs x 3 metrics)")
+        ok_rows = all(float(r[12]) == sorted(map(float, r[2:12]))[1] and float(r[13]) == sorted(map(float, r[2:12]))[8]
+                      for r in rows[1:])
+        check(ok_rows, "numbers.tsv: d2 and d9 are the 2nd and 9th of the sorted differences")
+        # an independent recomputation from app/frames.csv (its own present_ns, statistics.median, its own p99 and 1% low)
+        import math
+        import statistics
+
+        def ind_metrics(run):
+            with open(os.path.join(run, "app", "frames.csv"), newline="") as f:
+                t = [int(r["present_ns"]) for r in csv.DictReader(f)]
+            iv = sorted((b - a) / 1e6 for a, b in zip(t, t[1:]))
+            pos = 0.99 * (len(iv) - 1)
+            i = int(pos)
+            k = math.ceil(len(iv) / 100)
+            return {"median": statistics.median(iv), "p99": iv[i] + (iv[i + 1] - iv[i]) * (pos - i),
+                    "low1": sum(iv[-k:]) / k}
+
+        agree = True
+        for r in rows[1:]:
+            cost, m = r[0], r[1]
+            d = sorted(100 * (ind_metrics(os.path.join(base, cost, "g5", f"r{i:02d}-b"))[m]
+                              - ind_metrics(os.path.join(base, cost, "g5", f"r{i:02d}-a"))[m])
+                       / ind_metrics(os.path.join(base, cost, "g5", f"r{i:02d}-a"))[m] for i in range(1, 11))
+            g3 = [ind_metrics(os.path.join(base, cost, "g3", f"r{i:02d}"))[m] for i in range(1, 11)]
+            spread = 100 * (max(g3) - min(g3)) / statistics.median(g3)
+            same = all(abs(float(x) - y) < 5e-7 for x, y in zip(r[2:12], d)) and abs(float(r[14]) - spread) < 5e-7
+            if not same:
+                print(f"     {cost} {m}: report {r[2:12]} {r[14]} vs independent {[f'{x:.6f}' for x in d]} {spread:.6f}")
+            agree = agree and same
+        check(agree, "numbers.tsv equals an independent recomputation (all 10 differences and the N0 spread, 6 decimals)")
+        real = os.path.join(tmp, "real")
+        shutil.copytree(base, real)
+        unsimulate(real)
+        rc, out = report(real)
+        check(rc == 1 and "Verdict: NOT PASS (single GPU) - 6ms: NOT PASS, 12ms: PASS, 24ms: PASS" in out,
+              f"unmarked copy: read as input, 6 ms not passed (exit {rc})")
+        only = os.path.join(tmp, "only")
+        shutil.copytree(real, only)
+        shutil.rmtree(os.path.join(only, "6ms"))
+        rc, out = report(only)
+        check(rc == 0 and "Verdict: PASS (single GPU" in out, f"12 ms and 24 ms only: PASS (exit {rc})")
+
+        def broken(name, change, want_rc, needle):
+            t = os.path.join(tmp, name.replace(" ", "-"))
+            shutil.copytree(only, t)
+            change(t)
+            rc, out = report(t)
+            check(rc == want_rc and needle in out and "Verdict: PASS" not in out,
+                  f"{name}: exit {rc} (want {want_rc}), says {needle!r}" + ("" if needle in out else f"\n{out[-600:]}"))
+
+        def write(rel, text):
+            def f(t):
+                with open(os.path.join(t, rel), "w") as fh:
+                    fh.write(text)
+            return f
+
+        def rm(rel):
+            return lambda t: os.remove(os.path.join(t, rel))
+
+        def cfg(rel, **kw):
+            def f(t):
+                p = os.path.join(t, rel, "app", "summary.json")
+                d = json.load(open(p))
+                d["config"].update(kw)
+                json.dump(d, open(p, "w"))
+            return f
+
+        def cut_frames(rel, n):
+            def f(t):
+                p = os.path.join(t, rel, "app", "frames.csv")
+                lines = open(p).readlines()
+                open(p, "w").writelines(lines[:1 + n])
+            return f
+
+        def drop_detail_row(rel):
+            def f(t):
+                p = os.path.join(t, rel, "app", "frames-detail.csv")
+                fr = open(os.path.join(t, rel, "app", "frames.csv")).readlines()[5].split(",")[0]
+                lines = [ln for ln in open(p) if ln.split(",")[0] != fr]
+                open(p, "w").writelines(lines)
+            return f
+
+        B, A, G = "12ms/g5/r03-b", "24ms/g5/r04-a", "12ms/g3/r07"
+        broken("B without the layer inserted", write(f"{B}/loader.log", "no layer here\n"), 2,
+               "layer-loaded proof: VK_LAYER_OPEN2GPU_afr not inserted in arm B")
+        broken("A naming the layer", write(f"{A}/loader.log", 'LAYER: Insert instance layer "VK_LAYER_OPEN2GPU_afr"\n'), 2,
+               "named in arm A's loader log")
+        broken("no loader log", rm(f"{B}/loader.log"), 2, "loader.log missing")
+        broken("a VM running", write(f"{A}/guard.vm_running", "yes\n"), 2, "a VM was running")
+        broken("VM state not recorded", rm(f"{G}/guard.vm_running"), 2, "guard.vm_running not recorded")
+        broken("guard.invalid", write(f"{B}/guard.invalid", "vm appeared\n"), 2, "marked guard.invalid")
+        broken("GPU1_IN_VM mark", write(f"{G}/GPU1_IN_VM", "x\n"), 2, "marked GPU1_IN_VM")
+        broken("guard rc 3", write(f"{A}/guard.rc", "guard rc=3\n"), 2, "guard rc=3")
+        broken("guard rc missing", rm(f"{B}/guard.rc"), 2, "guard.rc missing")
+        broken("other steps", cfg(B, steps=600), 2, "config steps=600 (the series fixes 584)")
+        broken("calibrated run", cfg(A, steps=None), 2, "config steps=None")
+        broken("pacer tick", cfg(G, pacer="tick"), 2, "config pacer=tick")
+        broken("two GPUs", cfg(B, gpu_list="gpu0,gpu1"), 2, "config gpu_list=gpu0,gpu1")
+        broken("1000 frames", cfg(A, frames=1000), 2, "config frames=1000")
+        broken("frames short of 2000", cut_frames(G, 1990), 2, "1990 counted frames")
+        broken("a counted frame without a detail row", drop_detail_row(B), 2, "have no row in frames-detail.csv")
+        broken("a pair missing", lambda t: shutil.rmtree(os.path.join(t, "24ms/g5/r10-b")), 2, "g5/r10-b: missing")
+        broken("a replacement run", lambda t: shutil.copytree(os.path.join(t, B), os.path.join(t, "12ms/g5/r11-b")), 2,
+               "g5/r11-b: not a run of this series")
+        broken("a cost not pre-registered", lambda t: shutil.copytree(os.path.join(t, "12ms"), os.path.join(t, "9ms")), 2,
+               "not a pre-registered cost: 9ms")
+        broken("one SIMULATED run among real ones", write(f"{G}/app/SIMULATED", ""), 7, "REFUSED - simulated input")
+        def slower(rel, f=1.02):  # one run's present times stretched by f (frames.csv and frames-detail.csv alike)
+            def g(t):
+                for name in ("frames.csv", "frames-detail.csv"):
+                    p = os.path.join(t, rel, "app", name)
+                    rows = list(csv.DictReader(open(p, newline="")))
+                    t0 = int(rows[0]["present_ns"])
+                    for r in rows:
+                        r["present_ns"] = str(t0 + round((int(r["present_ns"]) - t0) * f))
+                    with open(p, "w", newline="") as fh:
+                        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                        w.writeheader()
+                        w.writerows(rows)
+            return g
+
+        t = os.path.join(tmp, "noisy-g3")
+        shutil.copytree(only, t)
+        slower("24ms/g3/r05")(t)
+        rc, out = report(t)
+        check(rc == 1 and "24ms median:" in out and "(FAIL < 1.0%): INCONCLUSIVE" in out
+              and "Verdict: NOT PASS (single GPU) - 12ms: PASS, 24ms: NOT PASS" in out,
+              f"a noisy G3 (one run 2% slower): the 24 ms median is INCONCLUSIVE, never PASS (exit {rc})")
+
+        def sim_summary(t):
+            p = os.path.join(t, G, "app", "summary.json")
+            d = json.load(open(p))
+            d["simulated"] = "yes"
+            json.dump(d, open(p, "w"))
+        broken("app summary says simulated", sim_summary, 7, "REFUSED - simulated input")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"single report: {checks} checks, {fails} failed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

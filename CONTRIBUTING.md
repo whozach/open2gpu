@@ -27,7 +27,7 @@ Tests that start afrtest run it with `--print-config` (it exits after parsing
 its options) and with the Vulkan loader pointed at no driver.
 
 ```sh
-ctest --test-dir build/afrtest                       # 25 tests (list: docs/testing.md)
+ctest --test-dir build/afrtest                       # 26 tests (list: docs/testing.md)
 tools/ci/cpu-matrix.sh                               # gcc, clang, gcc-asan, clang-asan, gcc-tsan, clang-tsan (core, afrtest, layer)
 tools/ci/cpu-matrix.sh gcc-asan clang-tsan           # some variants only
 tools/ci/include-check.sh g++ build/afrtest           # includes: each file alone, no standard header through another
