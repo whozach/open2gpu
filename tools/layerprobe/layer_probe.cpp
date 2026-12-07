@@ -29,6 +29,7 @@
 #include "probe_logic.h"
 
 #include "afr_layer.h"
+#include "source_commit.h"
 
 #include <vulkan/vulkan.h>
 #ifdef O2G_HAVE_XCB
@@ -50,6 +51,9 @@
 #include <sstream>
 
 using namespace o2g::probe;
+
+// The whole marker stays in the file (run-stage.sh reads the commit from it).
+__attribute__((used)) const char kSourceCommitMarker[] = O2G_SOURCE_COMMIT_MARKER;
 
 namespace {
 
@@ -150,6 +154,8 @@ std::string reportJson(const Args& a, const Report& r) {
         .num("firstFailFrame", r.firstFailFrame).str("firstFail", r.firstFail);
     JsonObj timing;
     timing.num("startNs", r.startNs).num("endNs", r.endNs);
+    JsonObj build;
+    build.str("commit", o2g::sourceCommitOf(kSourceCommitMarker));
     JsonObj top;
     top.str("format", "o2g-layer-probe").num("version", 1).num("exitCode", r.code).str("exitName", exitName(r.code))
         .str("exitReason", r.reason).raw("args", args.done()).raw("safety", safety.done())
@@ -157,7 +163,7 @@ std::string reportJson(const Args& a, const Report& r) {
         .raw("swapchain", sc.done()).raw("schedule", sched.done()).raw("frames", frames.done())
         .raw("pixelChecks", checks.done()).raw("timing", timing.done())
         .raw("layer", r.layerDump.empty() ? "null" : r.layerDump)
-        .raw("layerAfter", r.layerDumpAfter.empty() ? "null" : r.layerDumpAfter);
+        .raw("layerAfter", r.layerDumpAfter.empty() ? "null" : r.layerDumpAfter).raw("build", build.done());
     return top.done() + "\n";
 }
 

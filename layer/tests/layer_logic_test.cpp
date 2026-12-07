@@ -548,6 +548,17 @@ void testJsonDump() {
     // no device: no history either
     JsonReader rn(o2g::layer::dumpJson(c, &ii, nullptr, &h));
     CHECK(rn.parse() && rn.flat["device"] == "null");
+
+    // the source commit closes the dump when given, absent otherwise
+    gTest = "json dump: build commit";
+    CHECK(o2g::layer::dumpJson(c, &ii, &di).find("\"build\"") == std::string::npos);
+    const std::string jc = o2g::layer::dumpJson(c, &ii, &di, &h, "0123abc-dirty");
+    JsonReader rc(jc);
+    CHECK(rc.parse() && rc.flat["build.commit"] == "0123abc-dirty" && rc.flat["device.routeStateMin"] == "0");
+    const std::string tail = ",\"build\":{\"commit\":\"0123abc-dirty\"}}";
+    CHECK(jc.size() > tail.size() && jc.compare(jc.size() - tail.size(), tail.size(), tail) == 0);
+    JsonReader rq(o2g::layer::dumpJson(c, nullptr, nullptr, nullptr, "a\"b"));
+    CHECK(rq.parse() && rq.flat["build.commit"] == "a\"b" && rq.flat["device"] == "null");
 }
 
 // RouteHistory (src/route_history.h): set-up before the start, the start,

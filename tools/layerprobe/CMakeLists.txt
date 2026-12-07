@@ -7,7 +7,8 @@
 # it links no Vulkan or GPU library.
 add_executable(o2g_layer_probe ${CMAKE_CURRENT_LIST_DIR}/layer_probe.cpp)
 target_include_directories(o2g_layer_probe PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_LIST_DIR}/../../layer/src
-  ${VULKAN_HEADERS_DIR})
+  ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
+add_dependencies(o2g_layer_probe o2g_source_commit)  # the commit in its JSON (layer/src/source_commit.h)
 target_link_libraries(o2g_layer_probe PRIVATE ${CMAKE_DL_LIBS})
 target_compile_options(o2g_layer_probe PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 # --surface=xcb (only inside a headless gamescope)
@@ -29,6 +30,8 @@ if(BUILD_TESTING)
   # The probe itself on the system loader with only the fake driver and the
   # layer, in the GPU-free sandbox (layer/tests/run_loader_test.sh).
   add_executable(layer_probe_test ${CMAKE_CURRENT_LIST_DIR}/layer_probe_test.cpp)
+  target_include_directories(layer_probe_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../layer/src ${O2G_GEN_DIR})
+  add_dependencies(layer_probe_test o2g_source_commit)
   target_compile_definitions(layer_probe_test PRIVATE
     O2G_PROBE_BIN="$<TARGET_FILE:o2g_layer_probe>"
     O2G_FAKE_ICD_JSON="${CMAKE_CURRENT_BINARY_DIR}/fake_icd/o2g_fake_icd.json"

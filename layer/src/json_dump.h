@@ -13,6 +13,8 @@
 //   "routeChanges":[{"frame":F,"from":S,"fromName":"..","to":S,"toName":".."},...]
 //     (the first changes, in order; frame = presents seen before the change).
 // Without it these keys are absent (a layer from before the history).
+// Last, when the caller gives it: "build":{"commit":".."} (the source commit
+// the layer was built from, src/source_commit.h).
 // Numbers are plain integers (uint32/uint64), strings are escaped JSON
 // strings, gates and route states also come with their names
 // ("gateName", "routeStateName"). A new field in a struct must be added to
@@ -166,7 +168,7 @@ inline void jsonRouteHistory(std::string& out, bool& first, const O2gAfrRouteHis
 }
 
 inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceInfo* inst, const O2gAfrDeviceInfo* dev,
-                            const O2gAfrRouteHistory* hist = nullptr) {
+                            const O2gAfrRouteHistory* hist = nullptr, const char* commit = nullptr) {
     std::string out = "{\"format\":\"o2g-afr-layer-dump\",\"version\":1,\"counters\":{";
     bool first = true;
 #define O2G_X(f) jsonField(out, first, #f, static_cast<uint64_t>(c.f));
@@ -209,6 +211,11 @@ inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceIn
         out += '}';
     } else {
         out += "null";
+    }
+    if (commit) {
+        out += ",\"build\":{\"commit\":";
+        jsonString(out, commit, std::strlen(commit));
+        out += '}';
     }
     out += '}';
     return out;

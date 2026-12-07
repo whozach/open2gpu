@@ -1414,7 +1414,11 @@ void checkJsonDump(const RouteRun& r) {
     CHECK(jsonHas(j, "instance", "gate", "0,") && jsonHas(j, "instance", "gpusShown", "1,"));
     CHECK(jsonHas(j, "counters", "liveDevices", "1,"));
     // after the teardown: no device or instance asked for, the teardown record is there
-    CHECK(r.jsonAfter.find("\"instance\":null,\"device\":null}") != std::string::npos);
+    CHECK(r.jsonAfter.find("\"instance\":null,\"device\":null,\"build\":{\"commit\":\"") != std::string::npos);
+    // the source commit the layer was built from closes every dump (src/source_commit.h)
+    const size_t bc = j.rfind(",\"build\":{\"commit\":\"");
+    CHECK(bc != std::string::npos && j.size() > bc + 23 && j.compare(j.size() - 3, 3, "\"}}") == 0 &&
+          j.substr(bc) == r.jsonAfter.substr(r.jsonAfter.rfind(",\"build\":{\"commit\":\"")));
     CHECK(jsonHas(r.jsonAfter, "counters", "liveDevices", "0,"));
     CHECK(jsonHas(r.jsonAfter, "counters", "lastTeardown", "\"" + r.lastTeardown + "\""));
 }

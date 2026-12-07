@@ -123,6 +123,12 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
     whole run" is measured (initial 1, min = max = 1, no changes), not read
     from the final state. The JSON dump's device section ends with these keys;
     a dump without them comes from a layer from before the history.
+  - Source commit (`src/source_commit.h`, `cmake/source_commit.cmake`): the
+    build writes the commit of the tree it builds (hash of HEAD, `-dirty` when
+    tracked files differ, `unknown` without git) at every build. The dump ends
+    with `"build":{"commit":...}`, and the library keeps
+    `o2g-source-commit=<commit>` as one string, which
+    `tools/layerprobe/run-stage.sh` reads from the file.
   - `vkCreateInstance` / `vkCreateDevice`: read the next layer's entry points
     from the loader's chain info, advance the chain, call down once, fill the
     dispatch table (`src/dispatch.h`). The layer never creates an instance or

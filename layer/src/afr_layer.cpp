@@ -25,6 +25,7 @@
 #include "json_dump.h"
 #include "real_twin_gate.h"
 #include "route_history.h"
+#include "source_commit.h"
 #include "link/frame_link.h"
 #include "vk/check.h"
 #include "routing.h"
@@ -2632,6 +2633,9 @@ O2G_LAYER_EXPORT int o2gAfrLayerDeviceInfo(void* device, O2gAfrDeviceInfo* out) 
     return 0;
 }
 
+// The whole marker stays in the file (run-stage.sh reads the commit from it).
+__attribute__((used)) const char kSourceCommitMarker[] = O2G_SOURCE_COMMIT_MARKER;
+
 O2G_LAYER_EXPORT int o2gAfrLayerRouteHistory(void* device, O2gAfrRouteHistory* out) {
     if (!device || !out) return -1;
     auto d = findDevice(keyOf(device));
@@ -2661,7 +2665,9 @@ O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* 
     const bool haveHist = haveDev && o2gAfrLayerRouteHistory(device, &rh) == 0;
     try {
         return o2g::layer::copyOut(
-            o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr, haveHist ? &rh : nullptr), buf, size);
+            o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr, haveHist ? &rh : nullptr,
+                                 o2g::sourceCommitOf(kSourceCommitMarker)),
+            buf, size);
     } catch (...) {  // out of memory: no exception crosses into the caller
         if (buf && size) buf[0] = 0;
         return 0;

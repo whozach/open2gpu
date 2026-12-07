@@ -14,6 +14,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "source_commit.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -344,6 +346,18 @@ void testCases() {
     const Json& j = r.json;
     CHECK(j.n("layer.device.routeState") == 1 && j["layer.device.routeStateName"] == "on");
     CHECK(routeHistory(j, 1, 1, 1, 0));  // on for the whole run, measured
+    // the source commit: the probe's own and the loaded layer's, both this build's
+    CHECK(j["build.commit"] == O2G_SOURCE_COMMIT && j["layer.build.commit"] == O2G_SOURCE_COMMIT &&
+          j["layerAfter.build.commit"] == O2G_SOURCE_COMMIT);
+    // ... and as one marker string in each file (run-stage.sh reads it from there)
+    for (const char* f : {O2G_PROBE_BIN, O2G_LAYER_LIB}) {
+        std::ifstream in(f, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string marker = O2G_SOURCE_COMMIT_MARKER;
+        const size_t at = bytes.find(marker);
+        CHECK(at != std::string::npos && at + marker.size() < bytes.size() && bytes[at + marker.size()] == '\0');
+        if (at == std::string::npos) std::fprintf(stderr, "  no commit marker in %s\n", f);
+    }
     CHECK(j.n("layer.device.submits") == kTotal && j.n("layer.device.routedGpu1") == kTotal / 2 &&
           j.n("layer.device.routedGpu0") == kTotal / 2);
     CHECK(j.n("layer.device.crossings") == kTotal / 2 && j.n("layer.device.crossSkipped") == 0 &&

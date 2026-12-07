@@ -20,8 +20,19 @@ set(O2G_LAYER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/afr_layer.cpp
   ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/link_device.cpp
   ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp
   ${O2G_CORE_DIR}/platform/host_memory.cpp)
+# The source commit (src/source_commit.h): generated at every build into
+# gen/o2g_source_commit.h, rewritten only when it changes. The layer puts it in
+# its dump, the probe in its JSON; both keep it as a marker string in the file.
+set(O2G_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
+add_custom_target(o2g_source_commit
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/.. -DOUT=${O2G_GEN_DIR}/o2g_source_commit.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/source_commit.cmake
+  BYPRODUCTS ${O2G_GEN_DIR}/o2g_source_commit.h
+  COMMENT "source commit")
+
 add_library(VkLayer_open2gpu_afr SHARED ${O2G_LAYER_SOURCES})
-target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
+target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
+add_dependencies(VkLayer_open2gpu_afr o2g_source_commit)
 target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LINK_NO_CORE)
 target_link_libraries(VkLayer_open2gpu_afr PRIVATE Threads::Threads)
 set_target_properties(VkLayer_open2gpu_afr PROPERTIES
@@ -73,7 +84,8 @@ if(BUILD_TESTING)
   # switches of real_twin_gate.h on the fake loader and driver. No manifest,
   # not installed, not a layer name the loader looks for.
   add_library(o2g_layer_realtwin_test SHARED ${O2G_LAYER_SOURCES})
-  target_include_directories(o2g_layer_realtwin_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
+  target_include_directories(o2g_layer_realtwin_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
+  add_dependencies(o2g_layer_realtwin_test o2g_source_commit)
   target_compile_definitions(o2g_layer_realtwin_test PRIVATE O2G_LINK_NO_CORE O2G_LAYER_ALLOW_REAL_TWIN)
   target_link_libraries(o2g_layer_realtwin_test PRIVATE Threads::Threads)
   set_target_properties(o2g_layer_realtwin_test PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
