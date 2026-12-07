@@ -26,8 +26,9 @@ import zipfile
 from pathlib import Path
 
 from . import brand, checks, doctor, errors, launcher, paths, profiles, report
+from .strings import t
 
-NOT_MEASURED = "not measured"
+NOT_MEASURED = t("common.not_measured")
 GUARD_COPY_MAX = 32 * 1024          # guard files at most this big are copied (redacted); others are listed
 STOP_LINES = 20                     # lines of the GPU_STOP reason that are kept
 ERROR_LINES = 400                   # lines of the error log that are kept
@@ -59,23 +60,23 @@ def _qt_versions():
         from PySide6 import QtCore
         return PySide6.__version__, QtCore.qVersion()
     except Exception:
-        return "not installed", "not installed"
+        return t("diag.not_installed"), t("diag.not_installed")
 
 
 def versions(sys_module=None):
     sys_module = sys_module or doctor.sys_module()
     pyside, qt = _qt_versions()
-    nv = _rd(Path(sys_module, "nvidia", "version")) or "not loaded (or not an NVIDIA system)"
+    nv = _rd(Path(sys_module, "nvidia", "version")) or t("diag.nvidia_none")
     return [
-        ("Open2GPU app", brand.VERSION),
+        (t("diag.v_app"), brand.VERSION),
         ("Python", platform.python_version()),
         ("PySide6", pyside),
         ("Qt", qt),
-        ("Kernel", platform.release()),
-        ("Operating system", _os_name()),
-        ("NVIDIA driver (kernel module)", nv),
-        ("Render build (DXVK fork)", f"{NOT_MEASURED}: the DLLs carry no version file; see settings below"),
-        ("Wine or Proton", f"{NOT_MEASURED}: the app does not start Wine to ask"),
+        (t("diag.v_kernel"), platform.release()),
+        (t("diag.v_os"), _os_name()),
+        (t("diag.v_nvidia"), nv),
+        (t("diag.v_render_build"), t("diag.render_build_unknown")),
+        (t("diag.v_wine"), t("diag.wine_unknown")),
     ]
 
 
@@ -107,10 +108,10 @@ class Bundle:
             try:
                 part(s)
             except Exception as e:                 # one broken part never loses the others
-                self.write(name, f"{name[:-4]}: not made ({e.__class__.__name__})\n")
-        self.write("README.txt", README.format(app=brand.NAME, version=brand.VERSION,
-                                               made=time.strftime("%Y-%m-%d %H:%M"),
-                                               files="\n".join(f"  {f}" for f in sorted(set(self.files) | {"README.txt"}))))
+                self.write(name, t("diag.part_failed", part=name[:-4], error=e.__class__.__name__) + "\n")
+        self.write("README.txt", t("diag.readme", app=brand.NAME, version=brand.VERSION,
+                                   made=time.strftime("%Y-%m-%d %H:%M"),
+                                   files="\n".join(f"  {f}" for f in sorted(set(self.files) | {"README.txt"}))))
 
     def _versions(self, s):
         self.write("versions.txt", "\n".join(f"{k}: {v}" for k, v in versions(self.sys_module)) + "\n")
@@ -119,7 +120,7 @@ class Bundle:
         sc = checks.check_settings(s, sys_pci=self.sys_pci)
         lines = []
         for k, v in s.to_dict().items():
-            shown = self.sc.value(v) if v else "(empty)"
+            shown = self.sc.value(v) if v else t("diag.empty")
             c = sc.get(k)
             lines.append(f"{k} = {shown}" + (f"    [{c['state']}] {c['text']}" if c else ""))
         self.write("settings.txt", "\n".join(lines) + "\n")
@@ -132,8 +133,8 @@ class Bundle:
         out = []
         for i, p in enumerate(profiles.load_profiles(), 1):
             vals = ", ".join(f"{k}={getattr(p, k)}" for k in PROFILE_FIELDS)
-            out.append(f"profile {i}: {p.name}\n  {vals}\n  command line, arguments and paths: not included")
-        self.write("profiles.txt", ("\n".join(out) if out else "no profiles") + "\n")
+            out.append(t("diag.profile", n=i, name=p.name, values=vals))
+        self.write("profiles.txt", ("\n".join(out) if out else t("diag.no_profiles")) + "\n")
 
     def _last_run(self, s):
         runs = launcher.list_runs(limit=1)
@@ -142,25 +143,23 @@ class Bundle:
             try:
                 self.write("last-run-report.md", report.build(rd))
             except (OSError, FileNotFoundError) as e:
-                self.write("last-run.txt", f"newest run: report not made ({e.__class__.__name__})\n")
+                self.write("last-run.txt", t("diag.no_report", error=e.__class__.__name__) + "\n")
             self._guard_files(rd)
         else:
-            self.write("last-run.txt", "no runs yet\n")
+            self.write("last-run.txt", t("diag.no_runs") + "\n")
 
     def _stop(self, s):
         st = checks.stop_file_state(s)
         if st["set"]:
             reason = _rd(st["path"], 8192).splitlines()[:STOP_LINES]
-            txt = "GPU_STOP: set (no GPU run starts)\nreason given in the file:\n" + \
-                  ("\n".join("  " + r for r in reason) if reason else "  (empty)")
+            txt = t("diag.stop_set", reason="\n".join("  " + r for r in reason) if reason else "  " + t("diag.empty"))
         else:
-            txt = "GPU_STOP: " + ("not set" if st["path"] else "unknown (no GPU guard set)")
+            txt = t("diag.stop_not_set") if st["path"] else t("diag.stop_unknown")
         self.write("gpu-stop.txt", txt + "\n")
 
     def _errors(self, s):
-        t = errors.tail(ERROR_LINES)
-        self.write("errors.txt", ("The end of the app's error log (newest last):\n" + t + "\n") if t.strip()
-                   else "no errors logged\n")
+        tail = errors.tail(ERROR_LINES)
+        self.write("errors.txt", t("diag.errors", tail=tail) + "\n" if tail.strip() else t("diag.no_errors") + "\n")
 
     def _guard_files(self, rd):
         lines = []
@@ -176,40 +175,26 @@ class Bundle:
                     copied = True
                 except (OSError, UnicodeDecodeError):
                     pass
-            lines.append(f"{f.name}  {size} bytes  " + ("copied (redacted) into guard/" if copied
-                                                        else "not copied (large or not text)"))
-        self.write("guard-files.txt", ("GPU guard files of the newest run:\n" + "\n".join(lines)) if lines
-                   else "the newest run has no GPU guard files\n")
-
-
-README = """{app} diagnostics ({version}), made {made}
-
-Attach the zip to an issue. Personal details are replaced: home paths and other paths become a
-name and a short hash, the user and host names become <user> and <host>, e-mail addresses,
-Steam IDs and account-like variable values are removed. Profiles are summarised without their
-command lines or paths. No Steam or game account file is read. The run log is not included.
-errors.txt is the end of the app's own error log (Python and QML errors), redacted the same way.
-
-Files:
-{files}
-"""
+            lines.append(t("diag.guard_copied" if copied else "diag.guard_not_copied", name=f.name, size=size))
+        self.write("guard-files.txt", t("diag.guard_files", files="\n".join(lines)) if lines
+                   else t("diag.no_guard_files") + "\n")
 
 
 def leaks(folder, home=None, user=None, host=None):
     """[(file, what)] for anything personal still in the bundle's text files."""
     home = str(home if home is not None else Path.home())
-    words = [("home path", re.compile(re.escape(home.rstrip("/")) + r"(?:/|\b)"))] if len(home) > 1 else []
-    for label, w in (("user name", user), ("host name", host)):
+    words = [(t("diag.leak_home"), re.compile(re.escape(home.rstrip("/")) + r"(?:/|\b)"))] if len(home) > 1 else []
+    for label, w in ((t("diag.leak_user"), user), (t("diag.leak_host"), host)):
         if w and len(w) > 2:
             words.append((label, re.compile(rf"\b{re.escape(w)}\b")))
-    words += [("e-mail address", report.EMAIL_RX), ("Steam ID", report.STEAMID_RX)]
+    words += [(t("diag.leak_mail"), report.EMAIL_RX), (t("diag.leak_steam"), report.STEAMID_RX)]
     out = []
     for f in sorted(Path(folder).rglob("*")):
         if not f.is_file():
             continue
-        t = f.read_text(errors="replace")
+        text = f.read_text(errors="replace")
         for label, rx in words:
-            if rx.search(t):
+            if rx.search(text):
                 out.append((str(f.relative_to(folder)), label))
     return out
 
@@ -239,7 +224,7 @@ def make(out_root=None, zip_it=True, home=None, user=None, host=None,
         Bundle(folder, sc, sys_pci, sys_module, free_bytes).build()
         found = leaks(folder, home, user, host)
         if found:
-            raise Leak("personal details left in " + ", ".join(f"{f} ({w})" for f, w in found[:5]))
+            raise Leak(t("diag.leak", where=", ".join(f"{f} ({w})" for f, w in found[:5])))
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

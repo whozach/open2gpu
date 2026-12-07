@@ -17,7 +17,7 @@ from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
 PAUSED = "paused"
-NOT_MEASURED = t("guide.not_measured")
+NOT_MEASURED = t("common.not_measured")
 GEN = {"2.5": 1, "5.0": 2, "5": 2, "8.0": 3, "8": 3, "16.0": 4, "16": 4, "32.0": 5, "32": 5, "64.0": 6, "64": 6}
 NARROW = 8                      # a link narrower than x8 gets a note (frame copies cross it)
 

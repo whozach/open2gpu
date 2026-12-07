@@ -14,12 +14,14 @@ import time
 from pathlib import Path
 
 from . import brand, fileio, launcher, live
+from .strings import t
 
 RUN_FOLDER = launcher.RUN_FOLDER
-NOT_MEASURED = "not measured"
+NOT_MEASURED = t("common.not_measured")
 PATH_RX = re.compile(r"(?<![\w<>])(?:~|/)[^\s'\"<>|;,=()\[\]`]*")
 # GPU readings the app shows live but does not keep per run (the bench runner logs them)
-GPU_FIELDS = ("GPU load", "VRAM used", "Power", "Temperature", "PCIe traffic", "PCIe link during the run")
+GPU_FIELDS = tuple(t(k) for k in ("rpt.gpu_load", "rpt.vram_used", "rpt.power", "rpt.temperature", "rpt.pcie_traffic",
+                                   "rpt.pcie_link"))
 
 
 def short_hash(text):
@@ -99,8 +101,8 @@ def _read_env(run_dir):
     return out
 
 
-def _fmt_time(t):
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else NOT_MEASURED
+def _fmt_time(when):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when)) if when else NOT_MEASURED
 
 
 def _fmt_dur(rec):
@@ -108,7 +110,7 @@ def _fmt_dur(rec):
     if not a or not b:
         return NOT_MEASURED
     s = int(max(0, b - a))
-    return f"{s // 60}:{s % 60:02d} (m:ss)"
+    return t("rpt.duration", minutes=s // 60, seconds=f"{s % 60:02d}")
 
 
 def _rc(v):
@@ -117,14 +119,10 @@ def _rc(v):
 
 def _guard_text(rec):
     if not rec.get("guard"):
-        return "no GPU guard was set for this run"
+        return t("rpt.no_guard")
     pre, post = rec.get("guard_pre_rc"), rec.get("guard_rc")
-    out = f"pre rc {_rc(pre)}, post rc {_rc(post)}"
-    if post is not None and post >= 3:
-        out += " (STOP: all GPU work stops until the cause is found)"
-    elif post == 2:
-        out += " (correctable PCIe errors were logged)"
-    return out
+    key = "rpt.guard_stop" if post is not None and post >= 3 else "rpt.guard_pcie" if post == 2 else "rpt.guard"
+    return t(key, pre=_rc(pre), post=_rc(post))
 
 
 def build(run_dir, scrub=None):
@@ -132,7 +130,7 @@ def build(run_dir, scrub=None):
     run_dir = Path(run_dir)
     rec = launcher.read_record(run_dir)
     if rec is None:
-        raise FileNotFoundError(f"no run.json in {run_dir.name}")
+        raise FileNotFoundError(t("rpt.no_record", run=run_dir.name))
     sc = scrub or Scrubber(run_dir)
     env = _read_env(run_dir)
     envd = dict(env)
@@ -144,77 +142,78 @@ def build(run_dir, scrub=None):
     if pacer_line is None:
         pacer_line = launcher.pacer_from_logs(run_dir)
 
-    L = [f"# {brand.NAME} run report", ""]
-    L += [f"Run `{rec.get('id', run_dir.name)}` of profile **{sc.text(rec.get('profile_name', '?'))}**.",
-          f"Made by the {brand.NAME} app {brand.VERSION}. Paths are shown relative to the run folder or as "
-          "a name with a short hash; no personal paths.", ""]
+    def row(key, value):
+        return f"| {t(key)} | {value} |"
 
-    L += ["## Result", "", "| | |", "|---|---|"]
-    L.append(f"| State | {rec.get('state', '?')}{' (stopped by the user)' if rec.get('stopped_by_user') else ''} |")
+    L = ["# " + t("rpt.title", app=brand.NAME), ""]
+    L += [t("rpt.intro_run", run=rec.get("id", run_dir.name), profile=sc.text(rec.get("profile_name", "?"))),
+          t("rpt.intro_made", app=brand.NAME, version=brand.VERSION), ""]
+
+    L += ["## " + t("rpt.h_result"), "", "| | |", "|---|---|"]
+    state = rec.get("state", "?")
+    L.append(row("rpt.state", t("rpt.state_by_user", state=state) if rec.get("stopped_by_user") else state))
     if rec.get("refused"):
-        L.append(f"| Refused | {sc.text(rec['refused'])} |")
-    L.append(f"| Exit code | {_rc(rec.get('exit_code'))} |")
-    L.append(f"| Started | {_fmt_time(rec.get('started'))} |")
-    L.append(f"| Duration | {_fmt_dur(rec)} |")
-    L.append(f"| GPU guard | {_guard_text(rec)} |")
+        L.append(row("rpt.refused", sc.text(rec["refused"])))
+    L.append(row("rpt.exit_code", _rc(rec.get("exit_code"))))
+    L.append(row("rpt.started", _fmt_time(rec.get("started"))))
+    L.append(row("rpt.duration_label", _fmt_dur(rec)))
+    L.append(row("rpt.guard_label", _guard_text(rec)))
     L.append("")
 
-    L += ["## Settings used", "", "| | |", "|---|---|"]
-    L.append(f"| Kind | {rec.get('kind', '?')}{', hidden (headless gamescope)' if rec.get('hidden') else ''} |")
-    L.append(f"| Two-GPU rendering | {'on' if rec.get('enabled') else 'off'} |")
+    L += ["## " + t("rpt.h_settings"), "", "| | |", "|---|---|"]
+    kind = rec.get("kind", "?")
+    L.append(row("rpt.kind", t("rpt.kind_hidden", kind=kind) if rec.get("hidden") else kind))
+    L.append(row("rpt.two_gpu", t("rpt.on") if rec.get("enabled") else t("rpt.off")))
     if rec.get("enabled"):
-        L.append(f"| Split (GPU0 : GPU1) | {envd.get('O2G_SPLIT', rec.get('split', NOT_MEASURED))} |")
-        L.append(f"| Frame copy | {envd.get('O2G_CROSS', NOT_MEASURED)} |")
-        hz = envd.get("O2G_PACER_HZ")
-        L.append(f"| Pacer | {envd.get('O2G_PACER', 'not sent')}{f' at {hz} Hz' if hz else ''} |")
+        L.append(row("rpt.split", envd.get("O2G_SPLIT", rec.get("split", NOT_MEASURED))))
+        L.append(row("rpt.cross", envd.get("O2G_CROSS", NOT_MEASURED)))
+        hz, pacer = envd.get("O2G_PACER_HZ"), envd.get("O2G_PACER", t("rpt.not_sent"))
+        L.append(row("rpt.pacer", t("rpt.pacer_at", pacer=pacer, hz=hz) if hz else pacer))
         cfg = envd.get("DXVK_CONFIG", "")
-        L.append(f"| DXVK config | {sc.text(cfg) if cfg else 'none'} |")
+        L.append(row("rpt.dxvk_config", sc.text(cfg) if cfg else t("rpt.none")))
     L.append("")
     if env:
-        L += ["Variables the app set:", "", "```"]
+        L += [t("rpt.variables"), "", "```"]
         L += [f"{k}=<removed>" if SECRET_VAR_RX.match(f"{k}=x") else f"{k}={sc.value(v)}" for k, v in env]
         L += ["```", ""]
 
-    L += ["## Pacer", ""]
-    L.append(f"Render build said: `{sc.text(pacer_line)}`" if pacer_line else
-             f"Pacer result: {NOT_MEASURED} (the render build wrote no pacer line).")
+    L += ["## " + t("rpt.h_pacer"), ""]
+    L.append(t("rpt.pacer_said", line=sc.text(pacer_line)) if pacer_line else t("rpt.pacer_none"))
     L.append("")
 
-    L += ["## Frames", ""]
+    L += ["## " + t("rpt.h_frames"), ""]
     if fs.get("avg_fps") is not None:
         L += ["| | |", "|---|---|",
-              f"| Frames | {fs['frames']} |",
-              f"| Average FPS | {fs['avg_fps']:.1f} |",
-              f"| 1 % low FPS | {fs['low1_fps']:.1f} (from the 99th-percentile frame time) |",
-              f"| Worst frame time | {fs['max_ms']:.1f} ms |"]
+              row("rpt.frames", fs["frames"]),
+              row("rpt.avg_fps", f"{fs['avg_fps']:.1f}"),
+              row("rpt.low1", t("rpt.low1_value", fps=f"{fs['low1_fps']:.1f}")),
+              row("rpt.worst", t("rpt.worst_value", ms=f"{fs['max_ms']:.1f}"))]
         share = fs.get("share") or []
         if share:
-            L.append("| GPU share | " + " / ".join(f"GPU{x['gpu']} {x['pct']:.0f} %" for x in share) + " |")
+            L.append(row("rpt.share", " / ".join(t("rpt.share_part", gpu=x["gpu"], pct=f"{x['pct']:.0f}")
+                                                for x in share)))
         else:
-            L.append(f"| GPU share | {NOT_MEASURED} (the frame log has no GPU column) |")
+            L.append(row("rpt.share", t("rpt.share_none")))
         L.append("")
-        L.append("Frame times are present-to-present times from the run's frame log (frames.csv), written "
-                 "by the render build. They are not display scan-out times.")
+        L.append(t("rpt.frames_note"))
     elif fs.get("frames"):
-        L.append(f"Only {fs['frames']} frame logged: frame rate {NOT_MEASURED}.")
+        L.append(t("rpt.one_frame", frames=fs["frames"]))
     else:
-        why = ("Open2GPU was off for this run" if not rec.get("enabled") and rec.get("kind") != "test"
-               else "the render build wrote no frame log")
-        L.append(f"Frame rate, 1 % low, worst frame time and GPU share: {NOT_MEASURED} ({why}).")
+        why = (t("rpt.why_off") if not rec.get("enabled") and rec.get("kind") != "test" else t("rpt.why_no_log"))
+        L.append(t("rpt.frames_none", why=why))
     L.append("")
 
-    L += ["## Not measured by the app", ""]
-    L.append(", ".join(GPU_FIELDS) + f": {NOT_MEASURED}. The app shows GPU readings live but does not keep "
-             "them per run; use the bench runner (`tools/bench`) for logged GPU data.")
+    L += ["## " + t("rpt.h_not_kept"), ""]
+    L.append(t("rpt.not_kept", fields=", ".join(GPU_FIELDS)))
     L.append("")
 
     files = sorted(p.name for p in run_dir.iterdir() if p.is_file() and p.name != "report.md")
     guard_files = [f for f in files if f.startswith("guard")]
-    L += ["## Files in the run folder", ""]
-    L.append(", ".join(f"`{f}`" for f in files) if files else "none")
+    L += ["## " + t("rpt.h_files"), ""]
+    L.append(", ".join(f"`{f}`" for f in files) if files else t("rpt.none"))
     if guard_files:
         L.append("")
-        L.append("GPU guard files (kept for review, not copied here): " + ", ".join(f"`{f}`" for f in guard_files))
+        L.append(t("rpt.guard_files", files=", ".join(f"`{f}`" for f in guard_files)))
     L.append("")
     return "\n".join(L)
 

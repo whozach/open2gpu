@@ -174,11 +174,11 @@ class FramesTail:
                 continue
             parts = line.split(",")
             try:
-                t = int(parts[self.cols.index("present_ns")])
+                ts = int(parts[self.cols.index("present_ns")])
                 g = int(parts[self.cols.index("gpu")]) if "gpu" in self.cols else -1
             except (ValueError, IndexError):
                 continue
-            self.frames.append((t, g))
+            self.frames.append((ts, g))
             self.total += 1
             n += 1
         return n
@@ -191,8 +191,8 @@ class FramesTail:
         if len(fr) < 2:
             return out
         last = fr[-1][0]
-        win1 = [t for t, _ in fr if t >= last - 1_000_000_000]
-        recent = [(t, g) for t, g in fr if t >= last - 5_000_000_000]
+        win1 = [ts for ts, _ in fr if ts >= last - 1_000_000_000]
+        recent = [(ts, g) for ts, g in fr if ts >= last - 5_000_000_000]
         if len(win1) > 1:
             out["fps"] = (len(win1) - 1) / ((win1[-1] - win1[0]) / 1e9) if win1[-1] > win1[0] else 0.0
         iv = [(recent[i][0] - recent[i - 1][0]) / 1e6 for i in range(1, len(recent))]

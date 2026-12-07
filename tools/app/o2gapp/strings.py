@@ -1,4 +1,4 @@
-"""Every message the app's Python code shows in the window, in one place, so it can be translated later.
+"""Every message the app's Python code writes for people, in one place, so it can be translated later.
 
     from .strings import t
     t("launch.stop_set", path=stopf)   # "GPU_STOP is set (<path>): no GPU run starts until it is removed."
@@ -9,13 +9,14 @@ own way; singular and plural are separate keys. A translation would be a second 
 same keys and the same fields (test/test_app.py TestStrings checks that keys and fields match the code).
 
 In this file: launch refusals, editor field problems, Settings checks, the Health check, the Setup
-guide, GPU states, toasts, profile import errors, unreadable-file reasons and the pacer lines.
+guide, GPU states, toasts, profile import errors, unreadable-file reasons, the pacer lines, the dry run,
+the command line's output and --help, the run report (report.md) and the diagnostics bundle.
 Not in this file (yet):
   - the static labels in the QML files (buttons, headings): to be wrapped in qsTr() later;
-  - the command line's own output (main.py; its window messages are here) and `open2gpu doctor`'s line marks;
   - the keyboard shortcut list (already one list, shortcuts.py);
-  - run reports and diagnostics bundles (report.py, diagnostics.py): files for issue reports, kept in English;
-  - log lines and the error log.
+  - fixed tokens that tools read: status marks such as [ok  ]/[FAIL], file and variable names, the
+    redaction marks <user>, <host>, <e-mail>, <removed>, and the lines run.sh writes into log.txt;
+  - the error log's own lines (errors.py).
 docs/app-faq.md quotes many of these messages; its test reads this file.
 SPDX-License-Identifier: MIT
 """
@@ -46,6 +47,7 @@ MESSAGES = {
     "launch.could_not_start": "Could not start: {reason}",
     "window.load_failed": "The main window could not be loaded",
     "window.no_window": "Main.qml created no window.",
+    "window.start_failed": "The app failed while starting: {error}",
     "procs.not_on_windows": "Starting games on Windows is not available yet: the app's Windows process backend "
                             "is not written (see docs/app-windows.md).",
 
@@ -175,7 +177,6 @@ MESSAGES = {
     "doctor.sum_ok": "Ready: everything Open2GPU needs is in place.",
 
     # ---------- Setup guide (guide.py) ----------
-    "guide.not_measured": "not measured",
     "guide.no_cards": "No graphics card found in sysfs.",
     "guide.fix_no_cards": "Install the GPU driver (NVIDIA: the nvidia package) and reboot.",
     "guide.fix_unbound": "Install or load the driver for every card (NVIDIA: the nvidia package).",
@@ -283,6 +284,164 @@ MESSAGES = {
     "run.exit": "exit {code}",
     "run.guard_stop": "GPU guard STOP",
     "run.guard_rc2": "guard rc 2",
+    "common.not_measured": "not measured",
+
+    # ---------- run report, report.md (report.py) ----------
+    "rpt.title": "{app} run report",
+    "rpt.intro_run": "Run `{run}` of profile **{profile}**.",
+    "rpt.intro_made": "Made by the {app} app {version}. Paths are shown relative to the run folder or as a name "
+                      "with a short hash; no personal paths.",
+    "rpt.no_record": "no run.json in {run}",
+    "rpt.h_result": "Result",
+    "rpt.state": "State",
+    "rpt.state_by_user": "{state} (stopped by the user)",
+    "rpt.refused": "Refused",
+    "rpt.exit_code": "Exit code",
+    "rpt.started": "Started",
+    "rpt.duration_label": "Duration",
+    "rpt.duration": "{minutes}:{seconds} (m:ss)",
+    "rpt.guard_label": "GPU guard",
+    "rpt.no_guard": "no GPU guard was set for this run",
+    "rpt.guard": "pre rc {pre}, post rc {post}",
+    "rpt.guard_stop": "pre rc {pre}, post rc {post} (STOP: all GPU work stops until the cause is found)",
+    "rpt.guard_pcie": "pre rc {pre}, post rc {post} (correctable PCIe errors were logged)",
+    "rpt.h_settings": "Settings used",
+    "rpt.kind": "Kind",
+    "rpt.kind_hidden": "{kind}, hidden (headless gamescope)",
+    "rpt.two_gpu": "Two-GPU rendering",
+    "rpt.on": "on",
+    "rpt.off": "off",
+    "rpt.split": "Split (GPU0 : GPU1)",
+    "rpt.cross": "Frame copy",
+    "rpt.pacer": "Pacer",
+    "rpt.not_sent": "not sent",
+    "rpt.pacer_at": "{pacer} at {hz} Hz",
+    "rpt.dxvk_config": "DXVK config",
+    "rpt.none": "none",
+    "rpt.variables": "Variables the app set:",
+    "rpt.h_pacer": "Pacer",
+    "rpt.pacer_said": "Render build said: `{line}`",
+    "rpt.pacer_none": "Pacer result: not measured (the render build wrote no pacer line).",
+    "rpt.h_frames": "Frames",
+    "rpt.frames": "Frames",
+    "rpt.avg_fps": "Average FPS",
+    "rpt.low1": "1 % low FPS",
+    "rpt.low1_value": "{fps} (from the 99th-percentile frame time)",
+    "rpt.worst": "Worst frame time",
+    "rpt.worst_value": "{ms} ms",
+    "rpt.share": "GPU share",
+    "rpt.share_part": "GPU{gpu} {pct} %",
+    "rpt.share_none": "not measured (the frame log has no GPU column)",
+    "rpt.frames_note": "Frame times are present-to-present times from the run's frame log (frames.csv), written by "
+                       "the render build. They are not display scan-out times.",
+    "rpt.one_frame": "Only {frames} frame logged: frame rate not measured.",
+    "rpt.why_off": "Open2GPU was off for this run",
+    "rpt.why_no_log": "the render build wrote no frame log",
+    "rpt.frames_none": "Frame rate, 1 % low, worst frame time and GPU share: not measured ({why}).",
+    "rpt.h_not_kept": "Not measured by the app",
+    "rpt.gpu_load": "GPU load",
+    "rpt.vram_used": "VRAM used",
+    "rpt.power": "Power",
+    "rpt.temperature": "Temperature",
+    "rpt.pcie_traffic": "PCIe traffic",
+    "rpt.pcie_link": "PCIe link during the run",
+    "rpt.not_kept": "{fields}: not measured. The app shows GPU readings live but does not keep them per run; use "
+                    "the bench runner (`tools/bench`) for logged GPU data.",
+    "rpt.h_files": "Files in the run folder",
+    "rpt.guard_files": "GPU guard files (kept for review, not copied here): {files}",
+
+    # ---------- diagnostics bundle (diagnostics.py) ----------
+    "diag.readme": """{app} diagnostics ({version}), made {made}
+
+Attach the zip to an issue. Personal details are replaced: home paths and other paths become a
+name and a short hash, the user and host names become <user> and <host>, e-mail addresses,
+Steam IDs and account-like variable values are removed. Profiles are summarised without their
+command lines or paths. No Steam or game account file is read. The run log is not included.
+errors.txt is the end of the app's own error log (Python and QML errors), redacted the same way.
+
+Files:
+{files}
+""",
+    "diag.not_installed": "not installed",
+    "diag.nvidia_none": "not loaded (or not an NVIDIA system)",
+    "diag.v_app": "Open2GPU app",
+    "diag.v_kernel": "Kernel",
+    "diag.v_os": "Operating system",
+    "diag.v_nvidia": "NVIDIA driver (kernel module)",
+    "diag.v_render_build": "Render build (DXVK fork)",
+    "diag.render_build_unknown": "not measured: the DLLs carry no version file; see settings below",
+    "diag.v_wine": "Wine or Proton",
+    "diag.wine_unknown": "not measured: the app does not start Wine to ask",
+    "diag.part_failed": "{part}: not made ({error})",
+    "diag.empty": "(empty)",
+    "diag.profile": "profile {n}: {name}\n  {values}\n  command line, arguments and paths: not included",
+    "diag.no_profiles": "no profiles",
+    "diag.no_report": "newest run: report not made ({error})",
+    "diag.no_runs": "no runs yet",
+    "diag.stop_set": "GPU_STOP: set (no GPU run starts)\nreason given in the file:\n{reason}",
+    "diag.stop_not_set": "GPU_STOP: not set",
+    "diag.stop_unknown": "GPU_STOP: unknown (no GPU guard set)",
+    "diag.errors": "The end of the app's error log (newest last):\n{tail}",
+    "diag.no_errors": "no errors logged",
+    "diag.guard_copied": "{name}  {size} bytes  copied (redacted) into guard/",
+    "diag.guard_not_copied": "{name}  {size} bytes  not copied (large or not text)",
+    "diag.guard_files": "GPU guard files of the newest run:\n{files}",
+    "diag.no_guard_files": "the newest run has no GPU guard files",
+    "diag.leak": "personal details left in {where}",
+    "diag.leak_home": "home path",
+    "diag.leak_user": "user name",
+    "diag.leak_host": "host name",
+    "diag.leak_mail": "e-mail address",
+    "diag.leak_steam": "Steam ID",
+    "doctor.what_to_do": "what to do: {fix}",
+
+    # ---------- dry run text (launcher.py; the command line and the Copy button) ----------
+    "dry.title": "Open2GPU dry run: nothing was started or written.",
+    "dry.refused": "A launch would be refused now:",
+    "dry.command": "command",
+    "dry.vars_set": "variables set",
+    "dry.none": "(none)",
+    "dry.vars_removed": "variables removed",
+    "dry.files": "files a launch writes in {folder}",
+
+    # ---------- command line (main.py) ----------
+    "cli.no_profile": "no profile '{profile}'",
+    "cli.no_profile_in": "no profile '{profile}' in {folder}",
+    "cli.no_profile_see": "no profile '{profile}' (see: {app} list)",
+    "cli.no_run": "no run '{run}'",
+    "cli.refused": "refused: {reason}",
+    "cli.started": "run {run} started (pid {pid}), folder {folder}",
+    "cli.ended": "run {run} {state}, exit code {code}",
+    "cli.list_row": "{id:24} {kind:7} {state:3} split {split}  {name}",
+    "cli.on": "on",
+    "cli.off": "off",
+    "cli.not_imported": "not imported:",
+    "cli.import_profile_on": "profile: {name} ({kind}, Open2GPU on)",
+    "cli.import_profile_off": "profile: {name} ({kind}, Open2GPU off)",
+    "cli.import_runs": "runs:    {runs}",
+    "cli.check_only": "check only: nothing saved",
+    "cli.import_exists": 'a profile named "{name}" exists: add --replace to overwrite it or --copy to keep both',
+    "cli.import_saved": "saved as {id} (nothing was started)",
+    "cli.diag_not_saved": "not saved: {reason}",
+    "cli.h_select": "profile id to select on the Games page",
+    "cli.h_run": "start a profile without the window",
+    "cli.h_wait": "wait for the run to end and return its result",
+    "cli.h_list": "list profiles",
+    "cli.h_env": "print the variables a launch would set",
+    "cli.h_dry_run": "show the exact command, scripts and variables of a launch; starts nothing",
+    "cli.h_doctor": "health check: is this machine ready? (read-only, no GPU call)",
+    "cli.h_export": "write a profile as one JSON file (stdout, or -o FILE)",
+    "cli.h_output": "file to write (adds .open2gpu.json when it has no .json)",
+    "cli.h_import": "check a profile file and save it; never starts anything",
+    "cli.h_check": "only check the file; save nothing",
+    "cli.h_replace": "overwrite a profile with the same name",
+    "cli.h_copy": "keep both when a profile with the same name exists",
+    "cli.h_diagnostics": "save a redacted diagnostics bundle (folder + zip) to attach to an issue",
+    "cli.h_out": "folder to put the bundle in (default: the app's state folder)",
+    "cli.h_no_zip": "keep only the folder",
+    "cli.h_report": "write report.md (Markdown, no personal paths) into a run folder",
+    "cli.h_report_run": "run id (see the Runs page) or run folder",
+    "cli.h_stdout": "print the report instead of writing it",
 }
 
 

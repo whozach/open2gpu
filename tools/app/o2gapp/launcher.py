@@ -106,18 +106,18 @@ def dry_run(p, s, display_hz=0, now=None):
 
 def dry_run_text(d):
     """Plain-text form of dry_run() for the CLI and the Copy button."""
-    lines = ["# Open2GPU dry run: nothing was started or written."]
+    lines = ["# " + t("dry.title")]
     if d["errors"]:
-        lines.append("# A launch would be refused now:")
+        lines.append("# " + t("dry.refused"))
         lines += [f"#   {e}" for e in d["errors"]]
     if not d["command"]:
         return "\n".join(lines) + "\n"
-    lines += ["", "## command", d["command"], "", "## variables set"]
-    lines += [f"{r['k']}={r['v']}" for r in d["env"]] or ["(none)"]
+    lines += ["", "## " + t("dry.command"), d["command"], "", "## " + t("dry.vars_set")]
+    lines += [f"{r['k']}={r['v']}" for r in d["env"]] or [t("dry.none")]
     if d["removed"]:
-        lines += ["", "## variables removed", " ".join(d["removed"])]
+        lines += ["", "## " + t("dry.vars_removed"), " ".join(d["removed"])]
     lines += ["", "## run.sh", d["run_sh"].rstrip("\n"), "", "## game.sh", d["game_sh"].rstrip("\n"),
-              "", f"## files a launch writes in {RUN_FOLDER}", " ".join(d["files"])]
+              "", "## " + t("dry.files", folder=RUN_FOLDER), " ".join(d["files"])]
     return "\n".join(lines) + "\n"
 
 

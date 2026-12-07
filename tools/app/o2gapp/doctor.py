@@ -158,7 +158,7 @@ def text(rows):
     for r in rows:
         out.append(f"[{mark[r['state']]}] {r['title']}: {r['text']}")
         if r["fix"]:
-            out.append(f"       what to do: {r['fix']}")
+            out.append("       " + t("doctor.what_to_do", fix=r["fix"]))
     out.append("")
     out.append(summary(rows)[1])
     return "\n".join(out) + "\n"

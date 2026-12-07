@@ -42,36 +42,37 @@ def _reduced_motion():
 def cmd_run(a):
     p = profiles.get_profile(a.profile)
     if not p:
-        print(f"no profile '{a.profile}' in {paths.profiles_dir()}", file=sys.stderr)
+        print(t("cli.no_profile_in", profile=a.profile, folder=paths.profiles_dir()), file=sys.stderr)
         return 2
     paths.ensure()
     pl = launcher.plan(p, profiles.load_settings())
     if pl.errors:
         for e in pl.errors:
-            print("refused:", e, file=sys.stderr)
+            print(t("cli.refused", reason=e), file=sys.stderr)
         return 3
     r = launcher.Runner()
     rec = r.start(pl, p)
-    print(f"run {rec['id']} started (pid {rec['pid']}), folder {rec['dir']}")
+    print(t("cli.started", run=rec["id"], pid=rec["pid"], folder=rec["dir"]))
     if a.wait:
         while r.active():
             time.sleep(0.2)
         rec = launcher.read_record(rec["dir"])
-        print(f"run {rec['id']} {rec['state']}, exit code {rec['exit_code']}")
+        print(t("cli.ended", run=rec["id"], state=rec["state"], code=rec["exit_code"]))
         return 0 if rec["exit_code"] == 0 else 1
     return 0
 
 
 def cmd_list(_a):
     for p in profiles.load_profiles():
-        print(f"{p.id:24} {p.kind:7} {'on ' if p.enabled else 'off'} split {p.split}  {p.name}")
+        print(t("cli.list_row", id=p.id, kind=p.kind, state=t("cli.on" if p.enabled else "cli.off"), split=p.split,
+                name=p.name))
     return 0
 
 
 def cmd_env(a):
     p = profiles.get_profile(a.profile)
     if not p:
-        print(f"no profile '{a.profile}'", file=sys.stderr)
+        print(t("cli.no_profile", profile=a.profile), file=sys.stderr)
         return 2
     for k, v in launcher.preview_env(p, profiles.load_settings()).items():
         print(f"{k}={v}")
@@ -82,7 +83,7 @@ def cmd_report(a):
     from . import report
     d = report.find_run(a.run)
     if d is None:
-        print(f"no run '{a.run}'", file=sys.stderr)
+        print(t("cli.no_run", run=a.run), file=sys.stderr)
         return 2
     if a.stdout:
         sys.stdout.write(report.build(d))
@@ -95,7 +96,7 @@ def cmd_export(a):
     from . import profile_io
     p = profiles.get_profile(a.profile)
     if p is None:
-        print(f"no profile '{a.profile}' (see: {brand.APP_ID} list)", file=sys.stderr)
+        print(t("cli.no_profile_see", profile=a.profile, app=brand.APP_ID), file=sys.stderr)
         return 2
     if a.output in (None, "-"):
         sys.stdout.write(profile_io.export_text(p))
@@ -109,27 +110,26 @@ def cmd_import(a):
     from . import profile_io
     pv = profile_io.preview(a.file)
     if not pv["ok"]:
-        print("not imported:", file=sys.stderr)
+        print(t("cli.not_imported"), file=sys.stderr)
         for e in pv["errors"]:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    print(f"profile: {pv['profile']['name']} ({pv['profile']['kind']}, Open2GPU "
-          f"{'on' if pv['profile']['enabled'] else 'off'})")
-    print(f"runs:    {pv['runs']}")
+    pr = pv["profile"]
+    print(t("cli.import_profile_on" if pr["enabled"] else "cli.import_profile_off", name=pr["name"], kind=pr["kind"]))
+    print(t("cli.import_runs", runs=pv["runs"]))
     if a.check:
-        print("check only: nothing saved")
+        print(t("cli.check_only"))
         return 0
     mode = "replace" if a.replace else "copy" if a.copy else "new"
     if pv["exists"] and mode == "new":
-        print(f"a profile named \"{pv['existing_name']}\" exists: add --replace to overwrite it or "
-              "--copy to keep both", file=sys.stderr)
+        print(t("cli.import_exists", name=pv["existing_name"]), file=sys.stderr)
         return 2
     pid, errs = profile_io.import_file(a.file, mode)
     if errs:
         for e in errs:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    print(f"saved as {pid} (nothing was started)")
+    print(t("cli.import_saved", id=pid))
     return 0
 
 
@@ -138,7 +138,7 @@ def cmd_diagnostics(a):
     try:
         out = diagnostics.make(a.out, zip_it=not a.no_zip)
     except diagnostics.Leak as e:
-        print(f"not saved: {e}", file=sys.stderr)
+        print(t("cli.diag_not_saved", reason=e), file=sys.stderr)
         return 1
     print(out)
     return 0
@@ -158,7 +158,7 @@ def cmd_doctor(a):
 def cmd_dry_run(a):
     p = profiles.get_profile(a.profile)
     if not p:
-        print(f"no profile '{a.profile}'", file=sys.stderr)
+        print(t("cli.no_profile", profile=a.profile), file=sys.stderr)
         return 2
     d = launcher.dry_run(p, profiles.load_settings())
     if a.json:
@@ -303,7 +303,7 @@ def build_window(page=None, select=None, qml_file=None, backend_factory=None):
         details = traceback.format_exc()
         errors.log("start", details)
         sys.stderr.write(details)
-        title = "The app failed while starting: " + errors.summary(type(e), e)
+        title = t("window.start_failed", error=errors.summary(type(e), e))
         eng, helper = errorui.open_window(title, details)
         return {"kind": "error", "engine": eng, "helper": helper, "title": title, "details": details}
 
@@ -366,34 +366,34 @@ def _save_geometry(win):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=brand.APP_ID, description=f"{brand.NAME}: {brand.TAGLINE}")
     ap.add_argument("--page", choices=("games", "live", "runs", "settings", "health", "guide"))
-    ap.add_argument("--select", help="profile id to select on the Games page")
+    ap.add_argument("--select", help=t("cli.h_select"))
     sub = ap.add_subparsers(dest="cmd")
-    r = sub.add_parser("run", help="start a profile without the window")
+    r = sub.add_parser("run", help=t("cli.h_run"))
     r.add_argument("profile")
-    r.add_argument("--wait", action="store_true", help="wait for the run to end and return its result")
-    sub.add_parser("list", help="list profiles")
-    e = sub.add_parser("env", help="print the variables a launch would set")
+    r.add_argument("--wait", action="store_true", help=t("cli.h_wait"))
+    sub.add_parser("list", help=t("cli.h_list"))
+    e = sub.add_parser("env", help=t("cli.h_env"))
     e.add_argument("profile")
-    dr = sub.add_parser("dry-run", help="show the exact command, scripts and variables of a launch; starts nothing")
+    dr = sub.add_parser("dry-run", help=t("cli.h_dry_run"))
     dr.add_argument("profile")
     dr.add_argument("--json", action="store_true")
-    dc = sub.add_parser("doctor", help="health check: is this machine ready? (read-only, no GPU call)")
+    dc = sub.add_parser("doctor", help=t("cli.h_doctor"))
     dc.add_argument("--json", action="store_true")
-    ex = sub.add_parser("export", help="write a profile as one JSON file (stdout, or -o FILE)")
+    ex = sub.add_parser("export", help=t("cli.h_export"))
     ex.add_argument("profile")
-    ex.add_argument("-o", "--output", help="file to write (adds .open2gpu.json when it has no .json)")
-    im = sub.add_parser("import", help="check a profile file and save it; never starts anything")
+    ex.add_argument("-o", "--output", help=t("cli.h_output"))
+    im = sub.add_parser("import", help=t("cli.h_import"))
     im.add_argument("file")
     g = im.add_mutually_exclusive_group()
-    g.add_argument("--check", action="store_true", help="only check the file; save nothing")
-    g.add_argument("--replace", action="store_true", help="overwrite a profile with the same name")
-    g.add_argument("--copy", action="store_true", help="keep both when a profile with the same name exists")
-    dg = sub.add_parser("diagnostics", help="save a redacted diagnostics bundle (folder + zip) to attach to an issue")
-    dg.add_argument("--out", help="folder to put the bundle in (default: the app's state folder)")
-    dg.add_argument("--no-zip", action="store_true", help="keep only the folder")
-    rp = sub.add_parser("report", help="write report.md (Markdown, no personal paths) into a run folder")
-    rp.add_argument("run", help="run id (see the Runs page) or run folder")
-    rp.add_argument("--stdout", action="store_true", help="print the report instead of writing it")
+    g.add_argument("--check", action="store_true", help=t("cli.h_check"))
+    g.add_argument("--replace", action="store_true", help=t("cli.h_replace"))
+    g.add_argument("--copy", action="store_true", help=t("cli.h_copy"))
+    dg = sub.add_parser("diagnostics", help=t("cli.h_diagnostics"))
+    dg.add_argument("--out", help=t("cli.h_out"))
+    dg.add_argument("--no-zip", action="store_true", help=t("cli.h_no_zip"))
+    rp = sub.add_parser("report", help=t("cli.h_report"))
+    rp.add_argument("run", help=t("cli.h_report_run"))
+    rp.add_argument("--stdout", action="store_true", help=t("cli.h_stdout"))
     a = ap.parse_args(argv)
     if a.cmd == "report":
         return cmd_report(a)

@@ -4,6 +4,7 @@
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1998,15 +1999,18 @@ class TestFaq(unittest.TestCase):
 
 
 class TestStrings(unittest.TestCase):
-    """Every window message is in o2gapp/strings.py: keys and fields match the code, nothing is left inline."""
+    """Every message the app shows or writes for people is in o2gapp/strings.py (window, command line,
+    report.md, diagnostics bundle): keys and fields match the code, nothing is left inline."""
 
-    # Calls whose arguments are window messages; a bare text in them means a message was not moved.
-    MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable"}
-    MODULES = ("backend", "checks", "doctor", "fileio", "guide", "launcher", "live", "main", "procs", "profile_io",
-               "profiles", "safety")
-    # Not window messages: TOML text, the run log viewer's text, `open2gpu doctor`'s command-line lines.
-    NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "doctor.text"}
-    NOT_MESSAGE_LISTS = {"lines"}     # launcher.py builds shell scripts and the dry-run text in `lines`
+    # Calls whose arguments are messages; a bare sentence in them means a message was not moved.
+    MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable", "print",
+                     "write", "Leak", "FileNotFoundError", "row"}
+    MODULES = ("backend", "checks", "diagnostics", "doctor", "fileio", "guide", "launcher", "live", "main", "procs",
+               "profile_io", "profiles", "report", "safety")
+    # Not messages: TOML text, the run log viewer's text, the error log, shell scripts.
+    NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "launcher.plan", "launcher.write_record"}
+    NOT_MESSAGE_LISTS = set()
+    WORDS = re.compile(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}")      # two words in a row: text for people
 
     @classmethod
     def setUpClass(cls):
@@ -2062,12 +2066,20 @@ class TestStrings(unittest.TestCase):
         """No text with a space, and no f-string, as an argument of a message call (outside t())."""
         ast, bad = self.ast, []
 
+        def text_of(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return " ".join(v.value for v in node.values if isinstance(v, ast.Constant))
+            return None
+
         def inline(node, where):
             if isinstance(node, ast.Call):
                 return                         # t(), or a call checked on its own (strftime formats and such)
-            if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                                                   and " " in node.value):
-                bad.append(f"{where}:{node.lineno}: {ast.unparse(node)[:70]}")
+            text = text_of(node)
+            if text is not None:
+                if self.WORDS.search(text):
+                    bad.append(f"{where}:{node.lineno}: {ast.unparse(node)[:70]}")
                 return
             for c in ast.iter_child_nodes(node):
                 inline(c, where)
@@ -2086,13 +2098,25 @@ class TestStrings(unittest.TestCase):
                             if name in self.MESSAGE_CALLS and on not in self.NOT_MESSAGE_LISTS:
                                 for a in n.args:
                                     inline(a, f"{mod}.{getattr(fn, 'name', '')}")
+                        elif isinstance(n, ast.AugAssign):                # L += ["## Heading", ...]
+                            inline(n.value, f"{mod}.{getattr(fn, 'name', '')}")
         self.assertEqual(sorted(set(bad)), [])
+
+    def test_t_is_never_shadowed(self):
+        """A local named t in a module that imports t() breaks every message after it in that function."""
+        ast, bad = self.ast, []
+        for mod, tree in self.trees.items():
+            for n in ast.walk(tree):
+                if (isinstance(n, ast.Name) and n.id == "t" and isinstance(n.ctx, ast.Store)) or \
+                        (isinstance(n, ast.arg) and n.arg == "t"):
+                    bad.append(f"{mod}:{n.lineno}")
+        self.assertEqual(bad, [])
 
     def test_every_message_formats(self):
         for k in self.S.MESSAGES:
             text = self.S.t(k, **{f: "X" for f in self.fields(k)})
             self.assertNotIn("{", text, k)
-            self.assertEqual(text, text.strip(), k)
+            self.assertEqual(text, text.strip(" \t"), k)
 
     def test_unknown_key_or_missing_field_raises(self):
         with self.assertRaises(KeyError):
