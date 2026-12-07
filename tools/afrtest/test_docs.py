@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Open2GPU: the user docs are real (CPU only).
 
-Checks docs/using-open2gpu.md, docs/troubleshooting.md and docs/glossary.md
-against the code:
+Checks docs/using-open2gpu.md, docs/troubleshooting.md, docs/glossary.md,
+docs/architecture.md, docs/portability.md and CONTRIBUTING.md against the code:
   1. every O2G_* name in them is read somewhere: getenv() in core/ or
      tools/afrtest/src, the app's FORK_ENV (what it sends to the DXVK build),
      or, when O2G_FORK_SRC points at a DXVK build checkout, its getEnvVar();
@@ -36,7 +36,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 B = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "afrtest", "afrtest")
-DOCS = ["docs/using-open2gpu.md", "docs/troubleshooting.md", "docs/glossary.md"]
+DOCS = ["docs/using-open2gpu.md", "docs/troubleshooting.md", "docs/glossary.md",
+        "docs/architecture.md", "docs/portability.md", "CONTRIBUTING.md"]
 
 NO_DRIVER = {"VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
              "VK_LOADER_LAYERS_DISABLE": "~all~", "VK_INSTANCE_LAYERS": "", "DISABLE_LAYER_NV_OPTIMUS_1": "1"}
@@ -50,7 +51,9 @@ AFRTEST_READS = {"O2G_PACER", "O2G_PACER_HZ", "O2G_PACER_DIV", "O2G_GPU0", "O2G_
 
 # Options of other tools quoted in the docs: option -> tool named on the same line.
 OTHER_TOOL_OPTS = {"--summary": "vulkaninfo", "--query-gpu": "nvidia-smi", "--format": "nvidia-smi",
-                   "--build": "cmake", "--test-dir": "ctest"}
+                   "--build": "cmake", "--test-dir": "ctest", "--minutes": "o2g_soak",
+                   "--seeds": "o2g_split_property_tests", "--cases": "test_reader_fuzz", "--seed": "test_reader_fuzz",
+                   "--history": "prepush-scan"}
 
 # (doc, figure as written, source doc it is cited from)
 FIGURES = [

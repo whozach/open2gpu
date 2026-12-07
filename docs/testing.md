@@ -48,6 +48,11 @@ for the process). The sanitizer variants also run `o2g_tick_study` and a
 120-minute `o2g_soak`. `.github/workflows/cpu-tests.yml` runs the same script,
 one variant per job.
 
+`tools/ci/win-cross-check.sh <llvm-mingw>/bin [wine]` cross-builds the core
+parts without Vulkan and five CPU test programs for Windows and, with a Wine
+binary, runs them headless with graphics DLLs disabled
+([portability.md](portability.md)).
+
 Under a sanitizer the memory rules (soak, frame log) measure the live heap
 from the sanitizer's allocator instead of RSS, because RSS there includes the
 sanitizer's own growing memory (`core/tests/mem_probe.h`).

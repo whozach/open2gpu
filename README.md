@@ -39,6 +39,11 @@ Frame pacing: Open2GPU uses a fixed-tick pacer by default. A second pacer (`ema`
 
 **Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Some anti-cheat systems treat modified graphics DLLs or extra layers as tampering, and your account may be banned. Use it at your own risk. Open2GPU does not hide from, spoof or bypass anti-cheat, and it still loads in games that have it: the decision is yours. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) (build, tests, rules for changes) and
+[docs/architecture.md](docs/architecture.md) (how the parts fit).
+
 ## License
 
 [MIT](LICENSE). Parts based on DXVK keep DXVK's zlib license.
