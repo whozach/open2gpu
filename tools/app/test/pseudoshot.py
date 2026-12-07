@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +41,9 @@ work.mkdir(parents=True, exist_ok=True)
 os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = make_sysfs(work / "sysfs")
 os.environ.pop("O2G_GPU_STOP_FILE", None)
 os.environ.pop("O2G_GPU_GUARD", None)
+VM_FILE = work / "GPU1_IN_VM"                                # made for the GPU1-in-a-VM steps only
+VM_FILE.unlink(missing_ok=True)
+os.environ["O2G_GPU1_IN_VM_FILE"] = str(VM_FILE)
 
 from PySide6.QtCore import QObject, QPointF, QTimer, QtMsgType, qInstallMessageHandler   # noqa: E402
 from PySide6.QtGui import QGuiApplication                    # noqa: E402
@@ -296,6 +300,21 @@ def show_error():
     backend.errorRaised.emit("[[Test error]]", "Traceback (most recent call last):\n  test only")
 
 
+def gpu1_vm(on, then):
+    def f():
+        if on:
+            VM_FILE.write_text("example\n")
+        else:
+            VM_FILE.unlink(missing_ok=True)
+            end = time.monotonic() + 10                      # both GPUs listed again before the shot, so the
+            while time.monotonic() < end and len(backend.gpus) < 2:   # rail is not caught mid-change
+                app.processEvents()
+                time.sleep(0.02)
+        backend._update_gpu_state()
+        then()
+    return f
+
+
 def go(key, select=None):
     def f():
         js("help.open = false")
@@ -323,7 +342,9 @@ STEPS = [("games", go("games")), ("editor", go("games", "demo")), ("editor-dry-r
          ("editor-refused", go("games", "arena")), ("editor-one-gpu", go("games", "native-demo")),
          ("live", go("live")), ("runs", go("runs")), ("titles", go("titles")), ("titles-import", titles_import),
          ("settings", lambda: (titles_import_closed(), go("settings")())), ("health", go("health")),
-         ("guide", go("guide")), ("help", show_help), ("error", show_error)]
+         ("guide", go("guide")), ("gpu1-vm-games", gpu1_vm(True, go("games"))), ("gpu1-vm-live", go("live")),
+         ("gpu1-vm-guide", go("guide")), ("gpu1-vm-health", go("health")),
+         ("help", gpu1_vm(False, show_help)), ("error", show_error)]
 result = {"pages": 0, "texts": 0, "cut": [], "untranslated": [], "warnings": warnings, "size": None}
 queue = list(STEPS)
 
