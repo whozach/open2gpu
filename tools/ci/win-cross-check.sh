@@ -27,8 +27,9 @@ mkdir -p "$OUT/obj"
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -I"$R/core" -I"$R/core/tests")
 SRC=(afr/pacer.cpp afr/show_pacer.cpp afr/tick_pacer.cpp afr/latest_ready.cpp afr/split.cpp
      metrics/dist.cpp metrics/frame_log.cpp metrics/frame_ring.cpp metrics/submit_trace.cpp
-     platform/clock.cpp platform/dynlib.cpp platform/file_map.cpp platform/host_memory.cpp)
-TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests tick_study)
+     platform/clock.cpp platform/dynlib.cpp platform/file_map.cpp platform/host_memory.cpp
+     profile/title_profile.cpp)
+TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests profile_tests tick_study)
 TOOLS=(frame_ring_tool wait_jitter)  # built, run below (not pass/fail tests)
 # Vulkan parts: syntax check only (no Vulkan loader in the cross build).
 VKSRC=(core/vk/check.cpp core/vk/instance.cpp core/vk/device.cpp core/vk/resources.cpp
@@ -57,6 +58,14 @@ for t in "${TESTS[@]}" "${TOOLS[@]}"; do
   [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
   echo "ok   build o2g_$t.exe"
 done
+# The title profile tool (docs/title-profiles.md).
+if log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -static "$R/core/profile/o2g_profile.cpp" "${objs[@]}" -o "$OUT/o2g_profile.exe" 2>&1); then
+  w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+  [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+  echo "ok   build o2g_profile.exe"
+else
+  echo "FAIL build o2g_profile.exe"; echo "$log" | grep -E "error" | head -5; fail=1
+fi
 # o2g_simrun needs no Vulkan: afrtest's command line (args.cpp) on simulated timings (docs/rehearsal.md).
 if log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -I"$R/tools/afrtest/src" -static -pthread "$R/tools/afrtest/src/simrun.cpp" \
          "$R/tools/afrtest/src/args.cpp" "${objs[@]}" -o "$OUT/o2g_simrun.exe" 2>&1); then
@@ -115,6 +124,7 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
   for t in "${TESTS[@]}"; do
     args=()
     [ "$t" = soak ] && args=(--minutes 10)
+    [ "$t" = profile_tests ] && args=("Z:$R/core/profile/cases")
     out=$(run "$OUT/o2g_$t.exe" "${args[@]}" 2>&1); rc=$?
     out=$(echo "$out" | tr -d '\r')
     # The soak's memory rule must have read a real value (the Windows working set), not 0.
@@ -133,7 +143,7 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
   if [ "$rc" = 0 ]; then echo "ok   run o2g_link_health_unit.exe: $(echo "$out" | grep -v '^\s*$' | tail -1)"
   else echo "FAIL run o2g_link_health_unit.exe (rc $rc)"; echo "$out" | grep -E "FAIL|error" | head -8; fail=1; fi
   # o2g_simrun under Wine: its settings, then a short simulated run whose summary says simulated.
-  out=$(run "$OUT/o2g_simrun.exe" --gpus gpu0,gpu1 --print-config 2>&1 | tr -d '\r')
+  out=$(run "$OUT/o2g_simrun.exe" --gpus gpu0,gpu1 --steps 584 --print-config 2>&1 | tr -d '\r')
   sd="$pfx/simrun-out"
   run "$OUT/o2g_simrun.exe" --gpus gpu0,gpu1 --split 2:3 --steps 584 --frames 200 --warmup 10 --out "Z:$sd" >/dev/null 2>&1; rc=$?
   if [ "$rc" = 0 ] && [[ $out == *"simulated 1"* ]] && grep -q '"simulated": true' "$sd/summary.json" 2>/dev/null && [ -e "$sd/SIMULATED" ]; then
@@ -149,6 +159,17 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
     if out=$(python3 "$R/tools/framefeed/test_frame_ring.py" "$tool" 2>&1); then
       echo "ok   python ring reader on rings from the Windows writer: $(echo "$out" | tail -1)"
     else echo "FAIL python ring reader on rings from the Windows writer"; echo "$out" | grep -E "FAIL|rror" | head -8; fail=1; fi
+  fi
+  # The title profile tool's tests (run here, on the host) against the Windows build under Wine.
+  if command -v python3 >/dev/null; then
+    tool="$OUT/profile-tool-wine.sh"
+    printf '#!/usr/bin/env bash\nexec env -u DISPLAY -u WAYLAND_DISPLAY WINEPREFIX=%q WINEDEBUG=-all WINEDLLOVERRIDES=%q VK_DRIVER_FILES=/nonexistent/o2g-none.json VK_ICD_FILENAMES=/nonexistent/o2g-none.json timeout 120 %q %q "$@"\n' \
+      "$pfx" "winemenubuilder.exe,winevulkan,vulkan-1,d3d9,d3d10core,d3d11,d3d12,dxgi,opengl32,nvapi,nvapi64=d" \
+      "$WINE" "$OUT/o2g_profile.exe" > "$tool"
+    chmod +x "$tool"
+    if out=$(python3 "$R/core/tests/test_profile_cli.py" "$tool" 2>&1); then
+      echo "ok   profile tool tests on the Windows build: $(echo "$out" | tail -1)"
+    else echo "FAIL profile tool tests on the Windows build"; echo "$out" | grep -E "FAIL|rror" | head -8; fail=1; fi
   fi
   # Wake-up jitter of the pacer's wait under Wine (CPU only; not a Windows measurement).
   echo "     wait jitter under Wine (this CPU, not Windows):"

@@ -73,6 +73,7 @@ build/afrtest/o2g_simrun --gpus gpu0,gpu1 --split 2:3 --steps 584 --frames 600 -
 | `tools/afrtest/p1b_report.py` (every mode) | exit 7, "Verdict: REFUSED", no numbers | exit 8, the rules are computed and printed as "Rules on SIMULATED input (not a verdict)", the only verdict line is "Verdict: SIMULATED ... NOT an acceptance" |
 | `tools/afrtest/frame_log_analysis.py` | exit 7 | reads the files, first line "SIMULATED INPUT" |
 | the team's analysis tools (testing folder) | exit 7 | exit 8, verdict "SIMULATED" |
+| `o2g_profile build` / `check --runs-root` (docs/title-profiles.md) | exit 7, no profile entry written | (no flag: a rehearsal is never evidence) |
 
 One simulated run anywhere in a folder makes the whole folder simulated: a
 file named `SIMULATED` in the folder, below it or in a folder above it (up to

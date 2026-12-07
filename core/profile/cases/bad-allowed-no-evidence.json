@@ -1,0 +1,54 @@
+{
+  "format": "open2gpu-title-profiles",
+  "version": 1,
+  "titles": [
+    {
+      "id": "example-allowed",
+      "name": "Example title A",
+      "match": {
+        "exe": "ExampleA.exe"
+      },
+      "api": "d3d11",
+      "afr": "allowed",
+      "reason": "",
+      "copy_budget_mib": 16,
+      "rules": {
+        "render-target": "recompute",
+        "texture": "copy"
+      },
+      "evidence": null,
+      "tested": "2026-12-01",
+      "notes": "example data"
+    },
+    {
+      "id": "example-refused",
+      "name": "Example title B",
+      "match": {
+        "exe": "ExampleB.exe"
+      },
+      "api": "d3d12",
+      "afr": "refused",
+      "reason": "example: video decode objects cannot be mirrored",
+      "copy_budget_mib": null,
+      "rules": {},
+      "evidence": null,
+      "tested": "",
+      "notes": ""
+    },
+    {
+      "id": "example-untested",
+      "name": "Example title C",
+      "match": {
+        "exe": "ExampleC.exe"
+      },
+      "api": "vulkan",
+      "afr": "untested",
+      "reason": "",
+      "copy_budget_mib": null,
+      "rules": {},
+      "evidence": null,
+      "tested": "",
+      "notes": ""
+    }
+  ]
+}

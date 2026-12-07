@@ -1,0 +1,70 @@
+{
+  "format": "open2gpu-title-profiles",
+  "version": "1",
+  "titles": [
+    {
+      "id": "example-allowed",
+      "name": "Example title A",
+      "match": {
+        "exe": "ExampleA.exe"
+      },
+      "api": "d3d11",
+      "afr": "allowed",
+      "reason": "",
+      "copy_budget_mib": 16,
+      "rules": {
+        "render-target": "recompute",
+        "texture": "copy"
+      },
+      "evidence": {
+        "run": "runs/example-a/r4-detect",
+        "detector": "step-f-v1",
+        "log_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "frames": 1200,
+        "frames_with_cross": 1180,
+        "resources": 1,
+        "max_reads": 1,
+        "mib_per_frame": 3.6875,
+        "max_copy_mib": 3.751,
+        "classes_seen": [
+          "texture"
+        ],
+        "uncleared_first_reads": null,
+        "mirrored_write_mib_per_frame": null,
+        "simulated": false
+      },
+      "tested": "2026-12-01",
+      "notes": "example data"
+    },
+    {
+      "id": "example-refused",
+      "name": "Example title B",
+      "match": {
+        "exe": "ExampleB.exe"
+      },
+      "api": "d3d12",
+      "afr": "refused",
+      "reason": "example: video decode objects cannot be mirrored",
+      "copy_budget_mib": null,
+      "rules": {},
+      "evidence": null,
+      "tested": "",
+      "notes": ""
+    },
+    {
+      "id": "example-untested",
+      "name": "Example title C",
+      "match": {
+        "exe": "ExampleC.exe"
+      },
+      "api": "vulkan",
+      "afr": "untested",
+      "reason": "",
+      "copy_budget_mib": null,
+      "rules": {},
+      "evidence": null,
+      "tested": "",
+      "notes": ""
+    }
+  ]
+}

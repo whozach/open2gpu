@@ -35,7 +35,8 @@ add_library(o2g_core STATIC
   platform/clock.cpp
   platform/dynlib.cpp
   platform/file_map.cpp
-  platform/host_memory.cpp)
+  platform/host_memory.cpp
+  profile/title_profile.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS})
@@ -86,6 +87,18 @@ if(O2G_CORE_TESTS)
   add_executable(o2g_tick_study tests/tick_study.cpp)
   target_link_libraries(o2g_tick_study PRIVATE o2g_core)
   target_compile_options(o2g_tick_study PRIVATE -Wall -Wextra)
+  # Per-title profiles (docs/title-profiles.md): the tool, the loader's tests (with the shared
+  # case files the app's importer reads too), the tool's tests and the mutation check.
+  add_executable(o2g_profile profile/o2g_profile.cpp)
+  target_link_libraries(o2g_profile PRIVATE o2g_core)
+  target_compile_options(o2g_profile PRIVATE -Wall -Wextra)
+  add_executable(o2g_profile_tests tests/profile_tests.cpp)
+  target_link_libraries(o2g_profile_tests PRIVATE o2g_core)
+  target_compile_options(o2g_profile_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_profile_tests COMMAND o2g_profile_tests ${CMAKE_CURRENT_SOURCE_DIR}/profile/cases)
+  add_test(NAME o2g_profile_cli COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_profile_cli.py $<TARGET_FILE:o2g_profile>)
+  add_test(NAME o2g_profile_mutants COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_mutants.py ${CMAKE_CXX_COMPILER})
+  set_tests_properties(o2g_profile_mutants PROPERTIES TIMEOUT 900)
   add_test(NAME o2g_pacer_firewall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacer_firewall.sh ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()
 
