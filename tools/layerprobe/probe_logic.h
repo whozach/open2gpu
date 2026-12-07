@@ -56,6 +56,10 @@ struct Args {
     int checkEvery = 30;        // read back every n-th even frame (0 = never)
     std::string out = ".";      // folder for layer_probe.json and layer_probe.csv
     bool preflight = false;     // only the safety decision: no Vulkan, exit 0 or 5
+    bool content = false;       // OPEN2GPU_AFR_CONTENT=1: the layer replays the frame on GPU1 (needs --afr=hooks)
+    std::string scene = "clear";  // clear: clear the swapchain image; copy: clear an offscreen image, copy it in
+    bool checkAll = false;      // read back odd frames too (they run on GPU1 unless the layer keeps them on GPU0)
+    std::string lookup;         // a device command to look up once after vkCreateDevice (a test aid)
 };
 
 inline bool parseUnsigned(const std::string& v, long long lo, long long hi, long long& out) {
@@ -104,10 +108,15 @@ inline bool parseArgs(int argc, char** argv, Args& a, std::string& err) {
         else if (k == "--check-every" && hasV && parseUnsigned(v, 0, 1000000, n)) a.checkEvery = int(n);
         else if (k == "--out" && hasV && !v.empty()) a.out = v;
         else if (k == "--preflight" && !hasV) a.preflight = true;
+        else if (k == "--content" && !hasV) a.content = true;
+        else if (k == "--scene" && hasV && (v == "clear" || v == "copy")) a.scene = v;
+        else if (k == "--check-all" && !hasV) a.checkAll = true;
+        else if (k == "--lookup" && hasV && v.size() > 2 && v.size() < 128 && v.rfind("vk", 0) == 0) a.lookup = v;
         else return err = "bad option: " + s, false;
     }
     if (a.afr != "off" && a.layerDir.empty()) return err = "--afr=" + a.afr + " needs --layer-dir", false;
     if (a.afr == "off" && !a.layerDir.empty()) return err = "--layer-dir without --afr=pass|hooks", false;
+    if (a.content && a.afr != "hooks") return err = "--content needs --afr=hooks", false;
     return true;
 }
 
@@ -117,7 +126,8 @@ using ExistsFn = std::function<bool(const std::string&)>;
 using ReadFn = std::function<bool(const std::string&, std::string&)>;
 
 // The variables the probe sets for itself; inherited, they were on its parent too.
-inline const char* const kOwnVars[] = {"OPEN2GPU_AFR", "OPEN2GPU_AFR_TEST_HOOKS", "VK_ADD_IMPLICIT_LAYER_PATH"};
+inline const char* const kOwnVars[] = {"OPEN2GPU_AFR", "OPEN2GPU_AFR_TEST_HOOKS", "OPEN2GPU_AFR_CONTENT",
+                                       "VK_ADD_IMPLICIT_LAYER_PATH"};
 
 // "library_path" of a driver manifest, "" if it has none.
 inline std::string manifestLibrary(const std::string& json) {
@@ -247,8 +257,12 @@ inline void pixelBytes(Rgba8 c, bool bgra, uint8_t out[4]) {
     out[2] = bgra ? c.r : c.b;
     out[3] = c.a;
 }
-// Read back on frame f? Even frames only (GPU0's under 1:1 routing), every n-th.
-inline bool checkFrame(int f, int every) { return every > 0 && f % 2 == 0 && (f / 2) % every == 0; }
+// Read back on frame f? Even frames only (GPU0's under 1:1 routing), every n-th;
+// with `all` (--check-all) every n-th frame of either parity.
+inline bool checkFrame(int f, int every, bool all = false) {
+    if (every <= 0) return false;
+    return all ? f % every == 0 : f % 2 == 0 && (f / 2) % every == 0;
+}
 
 // ---- outputs -------------------------------------------------------------------
 inline std::string jsonEscape(const std::string& s) {

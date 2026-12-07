@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 #include "probe_logic.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <map>
 #include <set>
 
@@ -34,7 +36,8 @@ void testArgs() {
     gTest = "args";
     Args a;
     CHECK(parse({}, a) && a.frames == 600 && a.afr == "off" && a.surface == "xcb" && a.pci == "0000:01:00.0" &&
-          a.timeline && a.checkEvery == 30 && a.width == 1280 && a.height == 720 && !a.preflight);
+          a.timeline && a.checkEvery == 30 && a.width == 1280 && a.height == 720 && !a.preflight && !a.content &&
+          a.scene == "clear" && !a.checkAll);
     CHECK(parse({"--afr=hooks", "--layer-dir=/x", "--no-timeline", "--frames=12", "--ramp-s=0.5", "--ramp-fps=20",
                  "--surface=headless", "--width=640", "--height=360", "--pci=0000:07:00.0", "--check-every=1",
                  "--out=/tmp/o", "--preflight"},
@@ -43,6 +46,10 @@ void testArgs() {
           a.rampFps == 20 && a.surface == "headless" && a.width == 640 && a.height == 360 && a.pci == "0000:07:00.0" &&
           a.checkEvery == 1 && a.out == "/tmp/o" && a.preflight);
     CHECK(parse({"--pci="}, a) && a.pci.empty());  // any GPU
+    CHECK(parse({"--afr=hooks", "--layer-dir=/x", "--content", "--scene=copy", "--check-all"}, a) && a.content &&
+          a.scene == "copy" && a.checkAll);
+    CHECK(parse({"--scene=copy"}, a) && a.scene == "copy" && !a.content);  // a copy scene without the layer
+    CHECK(parse({"--lookup=vkCmdDraw"}, a) && a.lookup == "vkCmdDraw");
     std::string why;
     // each of these is refused
     for (std::vector<std::string> bad : std::vector<std::vector<std::string>>{
@@ -52,7 +59,11 @@ void testArgs() {
              {"--layer-dir=/x"},            // a layer folder with the layer off
              {"--afr=hooks", "--layer-dir="}, {"--surface=wayland"}, {"--width=8"}, {"--height=99999"},
              {"--pci=01:00.0"}, {"--pci=0000:01:00.8"}, {"--pci=0000:0G:00.0"}, {"--pci=0000:01:00.0x"},
-             {"--no-timeline=1"}, {"--preflight=yes"}, {"--out="}, {"frames=3"}, {"--unknown"}}) {
+             {"--no-timeline=1"}, {"--preflight=yes"}, {"--out="}, {"frames=3"}, {"--unknown"},
+             {"--content"},                                   // content without the layer
+             {"--afr=pass", "--layer-dir=/x", "--content"},  // content needs the test hooks
+             {"--content=1", "--afr=hooks", "--layer-dir=/x"}, {"--scene=draw"}, {"--scene="}, {"--check-all=1"},
+             {"--lookup="}, {"--lookup=CmdDraw"}, {"--lookup"}}) {
         bool ok = parse(bad, a, &why);
         CHECK(!ok && !why.empty());
         if (ok) std::fprintf(stderr, "  accepted: %s\n", bad[0].c_str());
@@ -108,7 +119,9 @@ void testSafety() {
     w.env.erase("VK_DRIVER_FILES");
     w.env["VK_ICD_FILENAMES"] = "/b/fake.json:/b/fake.json";
     CHECK(w.decide(head).ok && w.decide(head).fake);
-    // the layer's variables inherited: refused, whatever the driver
+    // the layer's variables inherited: refused, whatever the driver (the content switch is one of them)
+    CHECK(std::count_if(std::begin(kOwnVars), std::end(kOwnVars),
+                        [](const char* v) { return std::string(v) == "OPEN2GPU_AFR_CONTENT"; }) == 1);
     for (const char* v : kOwnVars) {
         w = fakeWorld();
         w.env[v] = "1";
@@ -204,6 +217,9 @@ void testFrames() {
     // even frames only, every n-th even frame
     CHECK(checkFrame(0, 30) && !checkFrame(30, 30) && checkFrame(60, 30) && !checkFrame(61, 1) && checkFrame(2, 1));
     CHECK(!checkFrame(0, 0));
+    // --check-all: every n-th frame of either parity
+    CHECK(checkFrame(1, 1, true) && checkFrame(0, 1, true) && checkFrame(3, 3, true) && !checkFrame(4, 3, true) &&
+          !checkFrame(1, 0, true));
 }
 
 void testOutputs() {

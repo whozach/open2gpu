@@ -5,15 +5,24 @@
 //   o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timeline]
 //                   [--frames=600] [--ramp-s=2] [--ramp-fps=10] [--surface=xcb|headless]
 //                   [--width=1280] [--height=720] [--pci=0000:01:00.0] [--check-every=30]
-//                   [--out=<folder>] [--preflight]
+//                   [--out=<folder>] [--preflight] [--content] [--scene=clear|copy] [--check-all]
+//                   [--lookup=<vkCommand>]
 //
 // Per frame: acquire, clear the swapchain image to a colour that encodes the
 // frame number, submit (signalling a timeline semaphore unless --no-timeline),
 // present. Every n-th even frame the same command buffer also copies a small
 // square of the image to a host buffer, checked after the frame's fence
-// (odd frames run on GPU1 under the layer's 1:1 rule, where the layer does not
-// copy commands yet, so they are never checked). Ramps of --ramp-s seconds at
+// (odd frames run on GPU1 under the layer's 1:1 rule, where only --content
+// replays the frame, so they are checked only with --check-all; a read-back
+// keeps its frame on GPU0, see the content slice's limits). Ramps of --ramp-s seconds at
 // --ramp-fps before and after the main frames.
+//
+// --scene=copy clears an offscreen image (one per slot, device-local) and
+// copies it into the swapchain image instead: the smallest frame whose
+// content GPU1 cannot get without the layer's replay (docs/p5-gpu1-frame-
+// content.md). --content asks the layer for that replay (test driver only);
+// --check-all reads back odd frames too. --lookup asks the device for one
+// command by name after vkCreateDevice (the JSON's lookupFound); a test aid.
 //
 // Safety (decided before the Vulkan loader is loaded, see probe_logic.h):
 // - the layer's variables are set by the probe for itself only, from --afr and
@@ -105,6 +114,7 @@ struct Report {
     std::string reason;
     Safety safety;
     bool loaderLoaded = false, layerLoaded = false;
+    bool lookupFound = false;  // --lookup
     std::string gpuName, gpuPci;
     uint32_t vendorID = 0, deviceID = 0, driverVersion = 0;
     std::vector<std::string> shownPci;
@@ -135,7 +145,8 @@ std::string reportJson(const Args& a, const Report& r) {
     args.num("frames", a.frames).real("rampS", a.rampS).real("rampFps", a.rampFps).str("afr", a.afr)
         .str("layerDir", a.layerDir).flag("timeline", a.timeline).str("surface", a.surface)
         .num("width", a.width).num("height", a.height).str("pci", a.pci).num("checkEvery", a.checkEvery)
-        .flag("preflight", a.preflight);
+        .flag("preflight", a.preflight).flag("content", a.content).str("scene", a.scene)
+        .flag("checkAll", a.checkAll).str("lookup", a.lookup);
     JsonObj safety;
     safety.flag("ok", r.safety.ok).flag("fakeDriverOnly", r.safety.fake).str("refusal", r.safety.refusal)
         .raw("notes", jsonList(r.safety.notes));
@@ -159,7 +170,8 @@ std::string reportJson(const Args& a, const Report& r) {
     JsonObj top;
     top.str("format", "o2g-layer-probe").num("version", 1).num("exitCode", r.code).str("exitName", exitName(r.code))
         .str("exitReason", r.reason).raw("args", args.done()).raw("safety", safety.done())
-        .flag("loaderLoaded", r.loaderLoaded).flag("layerLoaded", r.layerLoaded).raw("gpu", gpu.done())
+        .flag("loaderLoaded", r.loaderLoaded).flag("layerLoaded", r.layerLoaded).flag("lookupFound", r.lookupFound)
+        .raw("gpu", gpu.done())
         .raw("swapchain", sc.done()).raw("schedule", sched.done()).raw("frames", frames.done())
         .raw("pixelChecks", checks.done()).raw("timing", timing.done())
         .raw("layer", r.layerDump.empty() ? "null" : r.layerDump)
@@ -395,6 +407,7 @@ void run(const Args& a, Report& r) {
     if (!okOr(r, vkCreateDevice(vk.pd, &dci, nullptr, &vk.dev), "vkCreateDevice", lost)) return finishInstance();
 
     DFN(vkDestroyDevice);
+    if (!a.lookup.empty()) r.lookupFound = vk.d<PFN_vkVoidFunction>(a.lookup.c_str()) != nullptr;
     DFN(vkGetDeviceQueue);
     DFN(vkDeviceWaitIdle);
     DFN(vkCreateSwapchainKHR);
@@ -418,6 +431,11 @@ void run(const Args& a, Report& r) {
     DFN(vkCmdPipelineBarrier);
     DFN(vkCmdClearColorImage);
     DFN(vkCmdCopyImageToBuffer);
+    DFN(vkCmdCopyImage);
+    DFN(vkCreateImage);
+    DFN(vkDestroyImage);
+    DFN(vkGetImageMemoryRequirements);
+    DFN(vkBindImageMemory);
     DFN(vkCreateBuffer);
     DFN(vkDestroyBuffer);
     DFN(vkGetBufferMemoryRequirements);
@@ -441,6 +459,8 @@ void run(const Args& a, Report& r) {
     VkDeviceMemory rbMem[kSlots] = {};
     void* rbPtr[kSlots] = {};
     int pendingCheck[kSlots] = {-1, -1, -1};  // frame whose read-back waits in the slot
+    VkImage off[kSlots] = {};  // --scene=copy: the offscreen image each slot clears
+    VkDeviceMemory offMem[kSlots] = {};
     std::vector<VkSemaphore> done;
     auto teardown = [&]() {
         if (!lost) {
@@ -454,6 +474,8 @@ void run(const Args& a, Report& r) {
             if (rbMem[s]) vkFreeMemory(vk.dev, rbMem[s], nullptr);
             if (fences[s]) vkDestroyFence(vk.dev, fences[s], nullptr);
             if (acq[s]) vkDestroySemaphore(vk.dev, acq[s], nullptr);
+            if (off[s]) vkDestroyImage(vk.dev, off[s], nullptr);
+            if (offMem[s]) vkFreeMemory(vk.dev, offMem[s], nullptr);
         }
         for (VkSemaphore s : done) vkDestroySemaphore(vk.dev, s, nullptr);
         if (timeline) vkDestroySemaphore(vk.dev, timeline, nullptr);
@@ -560,6 +582,39 @@ void run(const Args& a, Report& r) {
                 return teardown();
         }
     }
+    if (a.scene == "copy") {  // offscreen images: the swapchain's format and size, device-local memory
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(vk.pd, &mp);
+        for (int s = 0; s < kSlots; ++s) {
+            VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            ici.imageType = VK_IMAGE_TYPE_2D;
+            ici.format = fmt.format;
+            ici.extent = {ext.width, ext.height, 1};
+            ici.mipLevels = 1;
+            ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (!okOr(r, vkCreateImage(vk.dev, &ici, nullptr, &off[s]), "vkCreateImage", lost)) return teardown();
+            VkMemoryRequirements req{};
+            vkGetImageMemoryRequirements(vk.dev, off[s], &req);
+            int type = -1;
+            for (uint32_t t = 0; t < mp.memoryTypeCount && type < 0; ++t)
+                if ((req.memoryTypeBits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+                    type = int(t);
+            for (uint32_t t = 0; t < mp.memoryTypeCount && type < 0; ++t)
+                if (req.memoryTypeBits & (1u << t)) type = int(t);
+            if (type < 0) return r.fail(kVulkanError, "no memory type for the offscreen image"), teardown();
+            VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = uint32_t(type);
+            if (!okOr(r, vkAllocateMemory(vk.dev, &mai, nullptr, &offMem[s]), "vkAllocateMemory", lost) ||
+                !okOr(r, vkBindImageMemory(vk.dev, off[s], offMem[s], 0), "vkBindImageMemory", lost))
+                return teardown();
+        }
+    }
     const bool bgra = fmt.format == VK_FORMAT_B8G8R8A8_UNORM;
     auto verify = [&](int slot) {
         int f = pendingCheck[slot];
@@ -627,7 +682,7 @@ void run(const Args& a, Report& r) {
         row.frame = f;
         row.phase = phase;
         row.acquireNs = nowNs();
-        const bool check = r.checksEnabled && checkFrame(f, a.checkEvery);
+        const bool check = r.checksEnabled && checkFrame(f, a.checkEvery, a.checkAll);
         VkCommandBuffer cb = cbs[slot];
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -635,15 +690,29 @@ void run(const Args& a, Report& r) {
             !okOr(r, vkBeginCommandBuffer(cb, &bi), "vkBeginCommandBuffer", lost))
             break;
         VkImage img = images[idx];
-        barrier(cb, img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        const VkImage target = a.scene == "copy" ? off[slot] : img;  // the image the clear writes
+        barrier(cb, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         const Rgba8 c = colourOf(uint64_t(f));
         VkClearColorValue cv{};
         cv.float32[0] = c.r / 255.0f;
         cv.float32[1] = c.g / 255.0f;
         cv.float32[2] = c.b / 255.0f;
         cv.float32[3] = 1.0f;
-        vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range);
+        vkCmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range);
+        if (a.scene == "copy") {  // offscreen -> swapchain image
+            barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            barrier(cb, img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkImageCopy ic{};
+            ic.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            ic.dstSubresource = ic.srcSubresource;
+            ic.extent = {ext.width, ext.height, 1};
+            vkCmdCopyImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &ic);
+        }
         VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         if (check) {
             barrier(cb, img, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -743,6 +812,7 @@ int main(int argc, char** argv) {
             setenv("VK_ADD_IMPLICIT_LAYER_PATH", a.layerDir.c_str(), 1);
         }
         if (a.afr == "hooks") setenv("OPEN2GPU_AFR_TEST_HOOKS", "1", 1);
+        if (a.content) setenv("OPEN2GPU_AFR_CONTENT", "1", 1);
         setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 1);
         setenv("VK_LOADER_LAYERS_ALLOW", "VK_LAYER_OPEN2GPU_afr", 1);
         run(a, r);

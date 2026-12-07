@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "probe_logic.h"
 #include "source_commit.h"
 
 #include <cstdio>
@@ -297,6 +298,129 @@ void checkPacing(const Result& r) {
     CHECK(acq(kTotal - 1) - acq(kTotal - kRamp) >= (kRamp - 1) * 19'000'000LL);
 }
 
+// The fake driver's present log (O2G_FAKE_ICD_PRESENT_LOG): per presented
+// image its colour (rrggbb) and the count of commands that used another
+// device's handle so far. Frames whose colour is not colourOf(frame) go to `wrong`.
+struct Presented {
+    int lines = 0, lastMisuse = -1;
+    std::vector<int> wrong;
+};
+Presented presentLog(const std::string& path) {
+    Presented p;
+    const std::string body = slurp(path);
+    for (size_t a = 0, b; (b = body.find('\n', a)) != std::string::npos; a = b + 1) {
+        const std::string l = body.substr(a, b - a);
+        const o2g::probe::Rgba8 c = o2g::probe::colourOf(uint64_t(p.lines));
+        char want[8];
+        std::snprintf(want, sizeof want, "%02x%02x%02x", c.r, c.g, c.b);
+        if (l.size() < 8 || l.compare(0, 6, want) != 0 || l[6] != ' ') p.wrong.push_back(p.lines);
+        p.lastMisuse = l.size() > 7 ? std::atoi(l.c_str() + 7) : -1;
+        ++p.lines;
+    }
+    return p;
+}
+std::string framesOf(const std::vector<int>& v) {
+    std::string o;
+    for (size_t i = 0; i < v.size() && i < 12; ++i) o += (i ? "," : "") + std::to_string(v[i]);
+    return v.size() > 12 ? o + ",..." : o;
+}
+// A content run: the switch's case name and extra arguments, with the present log on.
+Result runContent(const std::string& name, std::vector<std::string> extra, Presented& seen) {
+    const std::string log = outDir(name) + "/presented.txt";
+    unlink(log.c_str());
+    std::vector<std::string> args = {"--afr=hooks", kLayerArgs};
+    for (auto& e : extra) args.push_back(e);
+    Result r = run({name, args, {{"O2G_FAKE_ICD_PRESENT_LOG", log}}});
+    seen = presentLog(log);
+    const std::string c = "layer.device.content.";
+    if (std::getenv("O2G_PROBE_TEST_VERBOSE") || seen.lines != kTotal)
+        std::fprintf(stderr,
+                     "  [%s] presented %d, wrong [%s], misuse %d; content enabled %s replayed %s blocked %s images %s/%s "
+                     "memory %s/%s live %s/%s note \"%s\"; crossings %s fallbacks %s\n",
+                     name.c_str(), seen.lines, framesOf(seen.wrong).c_str(), seen.lastMisuse,
+                     r.json[c + "enabled"].c_str(), r.json[c + "cmdsReplayed"].c_str(), r.json[c + "cmdsBlocked"].c_str(),
+                     r.json[c + "imagesMirrored"].c_str(), r.json[c + "imagesNotMirrored"].c_str(),
+                     r.json[c + "memoryMirrored"].c_str(), r.json[c + "memoryNotMirrored"].c_str(),
+                     r.json[c + "liveTwinImages"].c_str(), r.json[c + "liveTwinMemory"].c_str(),
+                     r.json[c + "note"].c_str(), r.json["layer.device.crossings"].c_str(),
+                     r.json["layer.device.fallbacks"].c_str());
+    return r;
+}
+
+void testContent() {
+    const std::string c = "layer.device.content.";
+    Presented seen;
+    // Every frame shows its own colour: GPU1's frames (odd) are the app's
+    // real frame, replayed on the twin with the twin's handles.
+    begin("content_copy");
+    Result r = runContent("content_copy", {"--content", "--scene=copy"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n(c + "enabled") == 1 &&
+          r.json[c + "note"] == "on: clear, copy and barriers replayed on GPU1; first block: vkCmdCopyImageToBuffer "
+                                "is not recorded on GPU1");
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.fallbacks") == 0 &&
+          r.json.n("layer.device.routedGpu1") == kTotal / 2);
+    // per frame 6 replayed: 4 barriers, the clear and the copy (odd frames); the even frames'
+    // read-back replays its barrier, then its copy to a host buffer blocks that twin command
+    // buffer (the frame is GPU0's anyway) and the last barrier is not recorded on GPU1
+    CHECK(r.json.n(c + "cmdsReplayed") == 6 * kTotal && r.json.n(c + "cmdsBlocked") == kTotal / 2);
+    // the 3 offscreen images and their device-local memory; the read-back memory (host-visible) has no twin
+    CHECK(r.json.n(c + "imagesMirrored") == 3 && r.json.n(c + "imagesNotMirrored") == 0 &&
+          r.json.n(c + "memoryMirrored") == 3 && r.json.n(c + "memoryNotMirrored") == 3);
+    CHECK(r.json.n(c + "liveTwinImages") == 3 && r.json.n(c + "liveTwinMemory") == 3);
+    CHECK(r.json["layerAfter.device"] == "null" && r.json.n("layerAfter.counters.liveDevices") == 0);
+
+    // The same app without the switch: GPU1's frames are empty, and the log sees it.
+    begin("copy_no_content");
+    r = runContent("copy_no_content", {"--scene=copy"}, seen);
+    CHECK(r.rc == 0);  // the probe checks only GPU0's frames
+    CHECK(seen.lines == kTotal && seen.wrong.size() == size_t(kTotal / 2) && seen.lastMisuse == 0);
+    for (size_t i = 0; i < seen.wrong.size(); ++i) CHECK(seen.wrong[i] == 2 * int(i) + 1);
+    CHECK(r.json.n(c + "enabled") == 0 && r.json[c + "note"] == "off: no OPEN2GPU_AFR_CONTENT=1" &&
+          r.json.n(c + "cmdsReplayed") == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2);
+
+    // The clear straight into the swapchain image: the image GPU1 renders is the stand-in.
+    begin("content_clear");
+    r = runContent("content_clear", {"--content"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n(c + "cmdsReplayed") == 3 * kTotal && r.json.n(c + "cmdsBlocked") == kTotal / 2 &&
+          r.json.n(c + "imagesMirrored") == 0 && r.json.n("layer.device.crossings") == kTotal / 2);
+
+    // Reading every frame back: a copy to a host buffer blocks the twin, so
+    // every frame stays on GPU0 (fallbacks), and every frame is checked right.
+    begin("content_readback");
+    r = runContent("content_readback", {"--content", "--scene=copy", "--check-all"}, seen);
+    CHECK(r.rc == 0);
+    CHECK(r.json.n("pixelChecks.done") == kTotal && r.json.n("pixelChecks.failed") == 0);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n("layer.device.fallbacks") == kTotal / 2 &&
+          r.json.n(c + "cmdsBlocked") == kTotal);
+
+    // A command the layer's headers do not know (a newer driver's): once the
+    // app asks for it, nothing GPU1 records can be trusted, so every frame
+    // stays on GPU0 and the note says why.
+    begin("content_future_cmd");
+    r = runContent("content_future_cmd", {"--content", "--scene=copy", "--lookup=vkCmdO2gTestFutureCommand"}, seen);
+    CHECK(r.rc == 0 && r.json["lookupFound"] == "true");
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n(c + "enabled") == 1 &&
+          r.json[c + "note"] == "stopped: vkCmdO2gTestFutureCommand is not known to this build");
+    CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n("layer.device.fallbacks") == kTotal / 2 &&
+          r.json.n(c + "cmdsBlocked") == kTotal && r.json.n(c + "cmdsReplayed") == 0);
+
+    // The switch off on its own terms: routing off (no timeline semaphores).
+    begin("content_no_routing");
+    r = runContent("content_no_routing", {"--content", "--scene=copy", "--no-timeline"}, seen);
+    CHECK(r.rc == 0 && r.json.n(c + "enabled") == 0 && r.json[c + "note"] == "off: routing is off" &&
+          r.json.n(c + "imagesMirrored") == 0);
+    CHECK(seen.lines == kTotal && seen.wrong.empty());  // all frames on GPU0
+}
+
 void testCases() {
     // ---- S0: no layer
     begin("off");
@@ -421,7 +545,7 @@ void testCases() {
     CHECK(r.rc == 0 && r.json["gpu.pci"].empty());
 
     // ---- exit 5: refused before the Vulkan loader is loaded
-    for (const char* var : {"OPEN2GPU_AFR", "OPEN2GPU_AFR_TEST_HOOKS", "VK_ADD_IMPLICIT_LAYER_PATH"}) {
+    for (const char* var : {"OPEN2GPU_AFR", "OPEN2GPU_AFR_TEST_HOOKS", "OPEN2GPU_AFR_CONTENT", "VK_ADD_IMPLICIT_LAYER_PATH"}) {
         begin(std::string("inherited_") + var);
         r = run({gCase, {"--afr=off"}, {{var, "1"}}});
         CHECK(r.rc == 5 && r.json["exitName"] == "refused" && r.json["loaderLoaded"] == "false");
@@ -496,6 +620,7 @@ int main() {
         return 77;
     }
     testCases();
+    testContent();
     std::printf("layer_probe_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }
