@@ -257,7 +257,8 @@ check "S3 stage.json probe's own exit" test "$(jget "$J" result.timedOut) $(jget
 check "S3 stage.json surface" test "$(jget "$J" args.surface)" = xcb
 check "S3 run.log surface" has "$W/s3/run.log" "^surface=xcb$"
 check "S3 run.log probe's own exit" test "$(sed -n 's/^probe_rc=//p; s/^probe_exit=//p' "$W/s3/run.log" | tr '\n' ' ')" = "0 ok "
-check "S3 run.log no timed_out" lacks "$W/s3/run.log" "^timed_out="
+check "S3 run.log no timed_out" lacks "$W/s3/run.log" "^timed_out=|^probe_stop="
+check "S3 stage.json no probeStop" test "$(jget "$J" result.probeStop)" = null
 check "S3 guard.txt pre and post" test "$(grep -v '^== guard [a-z]* 20' "$W/s3/guard.txt")" = "pre: healthy (stand-in)
 == guard pre rc=0
 post: clean (stand-in)
@@ -406,7 +407,8 @@ check "timeout run.log probe's exit" test "$(sed -n 's/^probe_rc=//p; s/^probe_e
 J=$W/tmo/stage.json
 check "timeout stage.json" test "$(jget "$J" result.rc) $(jget "$J" result.timedOut) $(jget "$J" result.signal) $(jget "$J" result.probeRc) $(jget "$J" result.probeEnded)" = \
     "124 true TERM 8 true"
-check "timeout stage.json probeExit" test "$(jget "$J" result.probeExit)" = "stopped by signal"
+check "timeout stage.json probeExit" test "$(jget "$J" result.probeExit)|$(jget "$J" result.probeStop)" = "stopped by signal|stopped by TERM"
+check "timeout run.log probe_stop" has "$W/tmo/run.log" "^probe_stop=stopped by TERM$"
 check "timeout: no STOP" test ! -e "$W/tmo/STOP"
 # a probe that dies of the TERM writes nothing; an older layer_probe.json in the folder is not taken
 mkdir -p "$W/tmo-die"
@@ -416,8 +418,9 @@ STUB_TERM=die run --stage=S0 "${common[@]}" --out="$W/tmo-die" --timeout=10
 check "timeout die rc" test $? = 1
 check "timeout die run.log" test "$(sed -n 's/^rc=//p; s/^probe_rc=//p; s/^probe_exit=//p' "$W/tmo-die/run.log" | tr '\n' '|')" = "124|none|none|"
 J=$W/tmo-die/stage.json
-check "timeout die stage.json" test "$(jget "$J" result.rc) $(jget "$J" result.timedOut) $(jget "$J" result.probeRc) $(jget "$J" result.probeExit)" = \
-    "124 true null null"
+check "timeout die stage.json" test "$(jget "$J" result.rc) $(jget "$J" result.timedOut) $(jget "$J" result.probeRc) $(jget "$J" result.probeExit) $(jget "$J" result.probeStop)" = \
+    "124 true null null null"
+check "timeout die: no probe_stop" lacks "$W/tmo-die/run.log" "^probe_stop="
 
 echo "run_stage_test: $checks checks, $failed failed"
 [ "$failed" = 0 ]

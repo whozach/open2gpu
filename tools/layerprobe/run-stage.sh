@@ -19,11 +19,13 @@
 # What the run folder records (it survives copying: no file times are needed):
 # - run.log: stage=, commit=, probe_commit=, probe_sha256=, layer_commit=,
 #   layer_sha256=, surface=, gamescope_version=, start_utc=, command:,
-#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, guard=, end_utc=.
+#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, probe_stop=, guard=,
+#   end_utc=.
 #   rc is the command's (timeout's) exit status: 124 when the timeout sent
 #   its TERM. probe_rc and probe_exit are the probe's own exit, from its
-#   layer_probe.json (written in this run), "none" without one: after a
-#   timeout, probe_exit "stopped by signal" means the probe ended on our TERM.
+#   layer_probe.json (written in this run), "none" without one (timeout's
+#   status hides the probe's then). After a timeout, a probe whose exit is
+#   "stopped by signal" ended on our TERM: probe_stop=stopped by TERM.
 # - guard.txt: everything the guard printed (pre and post), as on the console.
 # - STOP: written when the guard refuses the start (pre), when the guard's
 #   post check returns 3 or more (its STOP lines follow), or when the probe
@@ -33,8 +35,8 @@
 #   the probe's start and end, and the stage's end. Written when the stage
 #   starts and again when it ends (a stage that stops half-way leaves the
 #   first one, its end times null). result: guardPre, rc, timedOut,
-#   probeRc, probeExit, signal ("TERM" when the timeout sent it), probeEnded,
-#   guard.
+#   probeRc, probeExit, signal ("TERM" when the timeout sent it), probeStop,
+#   probeEnded, guard.
 # The commits come from the files themselves: the layer and the probe keep
 # "o2g-source-commit=<commit>" as one string (layer/src/source_commit.h), so
 # the commit is that of the build being run, not of a source tree that may
@@ -211,7 +213,7 @@ fi
 
 # stage.json: written at the stage's start and again at its end (atomically).
 gs_version= stage_start_utc= stage_start_ms= probe_start_utc= probe_start_ms= probe_end_utc= probe_end_ms=
-stage_end_utc= stage_end_ms= pre= rc_s= probe_ended= post= timed_out= probe_rc= probe_exit=
+stage_end_utc= stage_end_ms= pre= rc_s= probe_ended= post= timed_out= probe_rc= probe_exit= probe_stop=
 write_stage_json() {
     local f=$out/stage.json layer=null rcj ended=null
     if [ "$stage" != S0 ]; then
@@ -238,7 +240,8 @@ write_stage_json() {
         case $timed_out in true) tj=true sig='"TERM"' ;; false) tj=false ;; esac
         printf '"result":{"guardPre":%s,"rc":%s,"timedOut":%s,"probeRc":%s,"probeExit":%s,"signal":%s,' \
             "$(jnum_or_null "$pre")" "$rcj" "$tj" "$(jnum_or_null "$probe_rc")" "$(jstr_or_null "$probe_exit")" "$sig"
-        printf '"probeEnded":%s,"guard":%s}}\n' "$ended" "$(jnum_or_null "$post")"
+        printf '"probeStop":%s,"probeEnded":%s,"guard":%s}}\n' "$(jstr_or_null "$probe_stop")" "$ended" \
+            "$(jnum_or_null "$post")"
     } >"$f.tmp" && mv -f "$f.tmp" "$f"
 }
 end_stage() {  # the stage's end: time, run.log, stage.json
@@ -375,6 +378,10 @@ else
     fi
     echo "probe_rc=${probe_rc:-none}" >>"$log"
     echo "probe_exit=${probe_exit:-none}" >>"$log"
+    if [ "$timed_out" = true ] && [ "$probe_exit" = "stopped by signal" ]; then
+        probe_stop="stopped by TERM"
+        echo "probe_stop=$probe_stop" >>"$log"
+    fi
 fi
 
 echo "== guard post $(utc_now)" >>"$out/guard.txt"

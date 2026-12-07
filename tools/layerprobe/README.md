@@ -122,8 +122,9 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
   When the timeout fires, `rc=124` stays (timeout's status) and the probe's
   own exit is recorded beside it from its `layer_probe.json` (one written in
-  this run only): `probe_rc=8`, `probe_exit=stopped by signal` is a probe
-  that ended on that TERM; `none` when it wrote nothing.
+  this run only): `probe_rc=8`, `probe_exit=stopped by signal` and
+  `probe_stop=stopped by TERM` is a probe that ended on that TERM; `none`
+  when it wrote nothing (timeout's status hides the probe's own then).
 - With `--watch-port`, a side watch writes the port's link speed and width
   once a second (never GPU1's own) and follows the kernel journal, until the
   guard's post check has returned: its looks 2 s and 10 s after the run are
@@ -143,12 +144,13 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
     `surface=`, `gamescope_version=` (`none (headless)` without gamescope),
     `start_utc=`, `command:`, `guard_pre=`, `probe_start_utc=`,
     `probe_end_utc=`, `rc=` (or `hung`), `timed_out=` (only when the timeout
-    sent its TERM), `probe_rc=`, `probe_exit=`, `guard=`, `end_utc=`.
+    sent its TERM), `probe_rc=`, `probe_exit=`, `probe_stop=` (after a
+    timeout), `guard=`, `end_utc=`.
   - `stage.json` (`"format":"o2g-run-stage","version":1`): the same plus the
     arguments, with `times` (`stageStartUtc`, `probeStartUtc`, `probeEndUtc`,
     `stageEndUtc`, each also as `...UnixMs`) and `result` (`guardPre`, `rc`,
     `timedOut`, `probeRc`, `probeExit`, `signal` (`"TERM"` when the timeout
-    sent it, else null), `probeEnded`, `guard`); `args.surface`. Written when the stage starts and again when it
+    sent it, else null), `probeStop`, `probeEnded`, `guard`); `args.surface`. Written when the stage starts and again when it
     ends; a stage stopped half-way leaves the first, with its end times null.
     The gap between two stages is the next one's `stageStartUnixMs` minus
     this one's `stageEndUnixMs`.
