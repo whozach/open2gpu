@@ -105,13 +105,24 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
   `VK_LAYER_OPEN2GPU_afr`, `enable_environment` `OPEN2GPU_AFR=1`,
   `disable_environment` `DISABLE_OPEN2GPU_AFR=1` (required for implicit layers).
 - `src/afr_layer.cpp`: the layer, loader interface version 2.
-  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and four read-only
+  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and five read-only
     diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo`,
-    `o2gAfrLayerDeviceInfo` and `o2gAfrLayerDumpJson` (all three as one JSON
-    object for analysis tools, snprintf-style; format in `src/json_dump.h`)
-    (`src/afr_layer.h`); `src/exports.map` keeps everything else, C++
-    template instances included, local. No symbol lookup in the game can bind
-    to the layer by name.
+    `o2gAfrLayerDeviceInfo`, `o2gAfrLayerRouteHistory` and
+    `o2gAfrLayerDumpJson` (all four as one JSON object for analysis tools,
+    snprintf-style; format in `src/json_dump.h`) (`src/afr_layer.h`);
+    `src/exports.map` keeps everything else, C++ template instances included,
+    local. No symbol lookup in the game can bind to the layer by name.
+  - Route history (`src/route_history.h`): every change of a device's route
+    state (off / on / GPU0 only / lost) goes through one function, which
+    records it. It starts when `vkCreateDevice` returns (`routeStateInitial`:
+    1 when routing was set up, 0 when it stayed off) and keeps `routeStateMin`
+    / `routeStateMax` over every state since, the number of changes
+    (`routeStateChanges`), and the first 16 changes with the frame each
+    happened in (`routeChanges`: presents seen before the change, from, to;
+    `routeChangesDropped` counts the rest). So "routing stayed on for the
+    whole run" is measured (initial 1, min = max = 1, no changes), not read
+    from the final state. The JSON dump's device section ends with these keys;
+    a dump without them comes from a layer from before the history.
   - `vkCreateInstance` / `vkCreateDevice`: read the next layer's entry points
     from the loader's chain info, advance the chain, call down once, fill the
     dispatch table (`src/dispatch.h`). The layer never creates an instance or

@@ -64,7 +64,11 @@ PCI addresses shown), the swapchain, the frame counts, the pixel checks and,
 when the layer was loaded, its counters from `o2gAfrLayerDumpJson`: `layer`
 taken after `vkDeviceWaitIdle` and before anything of the device is destroyed,
 `layerAfter` after `vkDestroyDevice` (its `counters.lastTeardown` is the
-teardown record).
+teardown record). `layer.device` ends with the route history
+(`routeStateInitial`, `routeStateMin`, `routeStateMax`, `routeStateChanges`,
+`routeChangesDropped`, `routeChanges[]` with each change's frame, from and to;
+`layer/README.md`): S3 "routing on for the whole run" is initial 1, min = max
+= 1, 0 changes.
 
 ## Exit codes
 

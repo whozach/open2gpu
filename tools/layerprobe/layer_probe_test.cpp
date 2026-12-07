@@ -231,6 +231,27 @@ const std::string kLayerArgs = std::string("--layer-dir=") + O2G_LAYER_MANIFEST_
 
 void begin(const std::string& name) { gCase = name; }
 
+// The layer's route history in the dump (o2gAfrLayerRouteHistory): initial,
+// min, max, changes, and as many listed changes as there were (up to 16).
+bool routeHistory(const Json& j, int initial, int mn, int mx, int changes) {
+    const std::string d = "layer.device.";
+    bool ok = j.n(d + "routeStateInitial") == initial && j.n(d + "routeStateMin") == mn &&
+              j.n(d + "routeStateMax") == mx && j.n(d + "routeStateChanges") == changes &&
+              j[d + "routeStateInitial"] != "(missing)" && j[d + "routeChanges"] == "[]" &&
+              j.n(d + "routeChangesDropped") == 0 && j[d + "routeChanges[" + std::to_string(changes) + "]"] == "(missing)" &&
+              (changes == 0 || j[d + "routeChanges[" + std::to_string(changes - 1) + "]"] == "{}");
+    if (!ok)
+        std::fprintf(stderr, "  [%s] route history: initial %s min %s max %s changes %s\n", gCase.c_str(),
+                     j[d + "routeStateInitial"].c_str(), j[d + "routeStateMin"].c_str(), j[d + "routeStateMax"].c_str(),
+                     j[d + "routeStateChanges"].c_str());
+    for (int k = 0; !ok && k < 16 && j[d + "routeChanges[" + std::to_string(k) + "]"] == "{}"; ++k) {
+        const std::string e = d + "routeChanges[" + std::to_string(k) + "].";
+        std::fprintf(stderr, "    change %d: frame %s, %s -> %s\n", k, j[e + "frame"].c_str(), j[e + "fromName"].c_str(),
+                     j[e + "toName"].c_str());
+    }
+    return ok;
+}
+
 // The run went through: every frame presented, every even frame checked, CSV complete.
 void checkFullRun(const Result& r, bool checksPass = true) {
     const Json& j = r.json;
@@ -295,6 +316,7 @@ void testCases() {
     CHECK(r.json.n("layer.instance.gate") == 3 && r.json["layer.instance.gateName"] == "off: no OPEN2GPU_AFR_TEST_HOOKS=1");
     CHECK(r.json.n("layer.instance.gpusBelow") == 0);  // pass-through: the layer does not list GPUs
     CHECK(r.json.n("layer.device.twinCreated") == 0 && r.json.n("layer.device.routeState") == 0);
+    CHECK(routeHistory(r.json, 0, 0, 0, 0));  // off from vkCreateDevice to the end
     CHECK(r.json.n("gpu.shown") == 2);
 
     // ---- S2: the twin, no routing (no timeline semaphores)
@@ -307,6 +329,7 @@ void testCases() {
     CHECK(r.json.n("layer.device.twinCreated") == 1 && r.json.n("layer.device.twinQueueReady") == 1 &&
           r.json.n("layer.device.twinMissingExtensions") == 0 && r.json.n("layer.device.twinLive") == 1);
     CHECK(r.json.n("layer.device.routeState") == 0 && r.json.n("layer.device.routedGpu1") == 0);
+    CHECK(routeHistory(r.json, 0, 0, 0, 0));
     CHECK(r.json["layer.device.routeNote"].find("timeline") != std::string::npos);
     CHECK(r.json.n("layer.device.presentedImages") == kTotal && r.json.n("layer.device.frame") == kTotal);
     CHECK(r.json.n("layerAfter.counters.liveDevices") == 0 && r.json["layerAfter.device"] == "null");
@@ -320,6 +343,7 @@ void testCases() {
     checkFullRun(r);  // GPU0 (even) frames read back right through the layer's game lane
     const Json& j = r.json;
     CHECK(j.n("layer.device.routeState") == 1 && j["layer.device.routeStateName"] == "on");
+    CHECK(routeHistory(j, 1, 1, 1, 0));  // on for the whole run, measured
     CHECK(j.n("layer.device.submits") == kTotal && j.n("layer.device.routedGpu1") == kTotal / 2 &&
           j.n("layer.device.routedGpu0") == kTotal / 2);
     CHECK(j.n("layer.device.crossings") == kTotal / 2 && j.n("layer.device.crossSkipped") == 0 &&
@@ -339,10 +363,18 @@ void testCases() {
     CHECK(r.json["exitReason"].find("vkQueueSubmit: VK_ERROR_DEVICE_LOST") != std::string::npos);
     CHECK(r.json.n("frames.submitted") == 4 && r.json.n("frames.presented") == 4 && r.csv.size() == 5);
 
-    begin("lost_routed");  // GPU0's lane fails under routing: the game's submit sees it
+    begin("lost_routed");  // the device is lost under routing: the game's submit sees it
     r = run({"lost_routed", {"--afr=hooks", kLayerArgs}, {{"O2G_FAKE_ICD_LOSE_AT_SUBMIT", "6"}}});
     CHECK(r.rc == 3 && r.json["exitName"] == "device lost" && r.json.n("frames.presented") < kTotal);
     CHECK(r.json["layerAfter.counters.lastTeardown"] != "(missing)");
+    // The history shows the order (the final state alone says only "lost"): the fake driver counts
+    // submits over both GPUs, so the 6th is the twin's in frame 1 (GPU0 only from there), and the
+    // next one, GPU0's in frame 2, loses the device; the probe stops in that frame.
+    CHECK(routeHistory(r.json, 1, 1, 3, 2));
+    CHECK(r.json.n("layer.device.routeChanges[0].frame") == 1 && r.json["layer.device.routeChanges[0].fromName"] == "on" &&
+          r.json["layer.device.routeChanges[0].toName"] == "gpu0 only");
+    CHECK(r.json.n("layer.device.routeChanges[1].frame") == 2 && r.json["layer.device.routeChanges[1].toName"] == "lost" &&
+          r.json.n("frames.presented") == 2);
 
     // ---- exit 4: a GPU0 frame reads back wrong
     begin("corrupt");

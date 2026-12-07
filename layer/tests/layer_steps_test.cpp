@@ -530,6 +530,47 @@ O2gAfrDeviceInfo infoOf(VkDevice d) {
     return i;
 }
 
+// The route history (o2gAfrLayerRouteHistory), checked against the device's
+// final route state: the last kept change ends in it, min/max hold every
+// state passed through, no change without a kept entry while there is room.
+O2gAfrRouteHistory histOf(VkDevice d, uint32_t finalState) {
+    O2gAfrRouteHistory h{};
+    auto fn = reinterpret_cast<PFN_o2gAfrLayerRouteHistory>(dlsym(L.lib, "o2gAfrLayerRouteHistory"));
+    CHECK(fn != nullptr);
+    if (!fn) return h;
+    CHECK(fn(d, &h) == 0);
+    CHECK(fn(nullptr, &h) == -1 && fn(d, nullptr) == -1);
+    CHECK(h.current == finalState);
+    CHECK(h.kept == (h.changes < 16 ? h.changes : 16));
+    CHECK(h.min <= h.initial && h.initial <= h.max && h.min <= h.current && h.current <= h.max);
+    uint32_t at = h.initial, lo = at, hi = at;
+    uint64_t lastFrame = 0;
+    for (uint32_t k = 0; k < h.kept; ++k) {
+        CHECK(h.first[k].from == at && h.first[k].to != at && h.first[k].frame >= lastFrame);
+        at = h.first[k].to;
+        lastFrame = h.first[k].frame;
+        lo = at < lo ? at : lo;
+        hi = at > hi ? at : hi;
+    }
+    if (h.changes <= 16) CHECK(at == h.current && lo == h.min && hi == h.max);
+    return h;
+}
+bool histIs(const O2gAfrRouteHistory& h, uint32_t initial, uint32_t mn, uint32_t mx, uint64_t changes) {
+    bool ok = h.initial == initial && h.min == mn && h.max == mx && h.changes == changes;
+    if (!ok)
+        std::fprintf(stderr, "  route history: initial %u min %u max %u changes %llu (want %u %u %u %llu)\n", h.initial,
+                     h.min, h.max, (unsigned long long)h.changes, initial, mn, mx, (unsigned long long)changes);
+    return ok;
+}
+bool changeIs(const O2gAfrRouteHistory& h, uint32_t k, uint64_t frame, uint32_t from, uint32_t to) {
+    bool ok = k < h.kept && h.first[k].frame == frame && h.first[k].from == from && h.first[k].to == to;
+    if (!ok && k < h.kept)
+        std::fprintf(stderr, "  route change %u: frame %llu %u -> %u (want frame %llu %u -> %u)\n", k,
+                     (unsigned long long)h.first[k].frame, h.first[k].from, h.first[k].to, (unsigned long long)frame,
+                     from, to);
+    return ok;
+}
+
 const std::string kChain = std::to_string(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) + "," +
                            std::to_string(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
 
@@ -543,10 +584,12 @@ void testTwinCreated() {
     GameView ref = play(false, "Game");
     setEnv("1", "1");
     O2gAfrDeviceInfo info{};
+    O2gAfrRouteHistory hist{};
     std::vector<std::string> loaderDuring;
     bool twinQueueKeySet = false;
     GameView v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) {
         info = infoOf(d);
+        hist = histOf(d, info.routeState);
         loaderDuring = E.loaderLog;
         twinQueueKeySet = E.devices.size() == 2 && E.devices[1]->queues[0].key == E.devices[1]->obj.key &&
                           E.devices[1]->obj.key != E.devices[0]->obj.key;
@@ -556,6 +599,7 @@ void testTwinCreated() {
     CHECK(info.twinGpuIndex == 1 && info.gameGpuIndex == 0);
     CHECK(contains(info.twinNote, "twin created on GPU index 1"));
     CHECK(info.routeState == 0 && contains(info.routeNote, "does not enable timeline semaphores"));
+    CHECK(histIs(hist, 0, 0, 0, 0));  // off from the start (S2): never on
     CHECK(twinQueueKeySet);  // the loader's data callback set the twin queue's dispatch pointer
     CHECK(fake::LS.layerGipaPassed == L.gipa);  // the loader stops the chain at this layer
     auto log = lines(v.driverLog);
@@ -906,6 +950,7 @@ struct RouteRun {
     int recreations = 0;
     GameView v;
     O2gAfrDeviceInfo info{};
+    O2gAfrRouteHistory hist{};
     std::string json, jsonAfter;  // o2gAfrLayerDumpJson with the live device, and after its teardown
     std::vector<sim::Event> ev;
     std::vector<std::string> misuse, violations, submits;
@@ -936,6 +981,7 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
     };
     r.v = play(true, engine, frames, [&](VkInstance inst, VkDevice d, VkQueue) {
         r.info = infoOf(d);
+        r.hist = histOf(d, r.info.routeState);
         r.json = dumpAll(inst, d);
         r.routeHooks = r.driverHooks = true;
         for (const char* n : {"vkQueueWaitIdle", "vkDeviceWaitIdle", "vkCreateCommandPool", "vkDestroyCommandPool",
@@ -1103,6 +1149,7 @@ void testRouting() {
             RouteRun r = runRoute(frames);
             checkClean(r);
             CHECK(r.info.routeState == 1 && std::string(r.info.routeNote) == "on");
+            CHECK(histIs(r.hist, 1, 1, 1, 0) && r.hist.kept == 0);  // on for the whole run
             if (std::string(r.info.routeNote) != "on") std::fprintf(stderr, "  note: %s (state %u)\n", r.info.routeNote, r.info.routeState);
             CHECK(r.routeHooks);
             CHECK(r.info.routedGpu1 == 2 * (frames / 2) && r.info.routedGpu0 == 2 * (frames - frames / 2));
@@ -1151,6 +1198,7 @@ void testRouting() {
         RouteRun r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 0 && contains(r.info.routeNote, o.note));
+        CHECK(histIs(r.hist, 0, 0, 0, 0));
         CHECK(r.driverHooks);  // no routing: the driver's own command buffer and wait commands
         if (!contains(r.info.routeNote, o.note)) std::fprintf(stderr, "  note: %s\n", r.info.routeNote);
         CHECK(r.submits == refSubmits);  // byte for byte
@@ -1172,6 +1220,7 @@ void testRouting() {
         for (size_t i = 0; i < r.violations.size() && i < 3; ++i) std::fprintf(stderr, "  violation: %s\n", r.violations[i].c_str());
         CHECK(r.info.routeState == 0 && contains(r.info.routeNote, "off: submit struct sType"));
         CHECK(r.info.routedGpu1 == 4 && r.info.routedGpu0 == 4);  // frames 0-3 routed, then pass-through
+        CHECK(histIs(r.hist, 1, 0, 1, 1) && changeIs(r.hist, 0, 4, 1, 0));  // on, then off in frame 4
         checkStrict(r, frames, 2);
         // the call that turned it off and every later one went down unchanged
         CHECK(std::count_if(r.submits.begin(), r.submits.end(), [](const std::string& l) { return l.rfind("Q0 ", 0) == 0; }) >= 2 * (frames - 4));
@@ -1184,6 +1233,7 @@ void testRouting() {
         r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "twin's submit failed"));
+        CHECK(histIs(r.hist, 1, 1, 2, 1) && changeIs(r.hist, 0, 1, 1, 2));  // GPU0 only from frame 1 (the first GPU1 frame)
         checkStrict(r, frames, 0);
 
         gTest = "routing: the twin's submit with a bridge fails -> replayed on the order queue" + sd;
@@ -1214,6 +1264,7 @@ void testRouting() {
         r = runRoute(frames);
         checkClean(r);
         CHECK(r.info.routeState == 1 && contains(r.info.routeNote, "the host waited"));
+        CHECK(histIs(r.hist, 1, 1, 1, 0));  // a host wait is no change of state
         checkStrict(r, frames, frames / 2);
 
         gTest = "routing: a hand-off to GPU0 fails and GPU1 does not finish -> GPU0 only, the frame on GPU0" + sd;
@@ -1357,6 +1408,9 @@ void checkJsonDump(const RouteRun& r) {
         CHECK(ok);
     }
     CHECK(jsonHas(j, "device", "routeStateName", "\"on\"") && jsonHas(j, "device", "gateName", "\"on\""));
+    // the route history closes the device section (on for the whole run: no changes)
+    CHECK(j.find("\"routeStateInitial\":1,\"routeStateMin\":1,\"routeStateMax\":1,\"routeStateChanges\":0,"
+                 "\"routeChangesDropped\":0,\"routeChanges\":[]}") != std::string::npos);
     CHECK(jsonHas(j, "instance", "gate", "0,") && jsonHas(j, "instance", "gpusShown", "1,"));
     CHECK(jsonHas(j, "counters", "liveDevices", "1,"));
     // after the teardown: no device or instance asked for, the teardown record is there
@@ -1713,6 +1767,7 @@ void testPresentPath() {
     gOpt.failSubmitResult = VK_ERROR_DEVICE_LOST;
     r = runRoute(frames);
     CHECK(r.info.routeState == 3 && contains(r.info.routeNote, "lost: the wait for an acquire"));
+    CHECK(histIs(r.hist, 1, 1, 3, 1) && r.hist.kept == 1 && r.hist.first[0].to == 3);
     {
         // lost: nothing more goes on the layer's order queue
         const std::string log = r.v.driverLog;

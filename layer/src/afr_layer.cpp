@@ -24,6 +24,7 @@
 #include "image_link.h"
 #include "json_dump.h"
 #include "real_twin_gate.h"
+#include "route_history.h"
 #include "link/frame_link.h"
 #include "vk/check.h"
 #include "routing.h"
@@ -121,7 +122,9 @@ enum class RouteState : uint32_t { Off = 0, On = 1, Gpu0Only = 2, Lost = 3 };
 // the gate on, a live twin, the link's extensions on both devices, timeline
 // semaphores enabled by the game and a spare queue for the order lane.
 struct Route {
-    std::atomic<RouteState> state{RouteState::Off};  // changed under `submit`; read without it to pick the path
+    std::atomic<RouteState> state{RouteState::Off};  // changed under `submit` (setRoute); read without it to pick the path
+    RouteHistory hist;                    // every change of `state` (under `submit`; src/route_history.h)
+    std::atomic<uint64_t> presents{0};    // presents seen: the frame a change happened in
     std::string note = "off";
     // set up at vkCreateDevice
     bool orderQueueAdded = false;
@@ -173,6 +176,13 @@ struct Route {
     uint64_t routedGpu0 = 0, routedGpu1 = 0, bridges = 0, handoffs = 0, acquireMoved = 0, fallbacks = 0,
              otherQueueSubmits = 0;
 };
+
+// Every change of the route state goes through here (the caller holds
+// `submit`, or the device is not published yet), so the history sees it.
+void setRoute(Route& rt, RouteState s) {
+    rt.state = s;
+    rt.hist.set(static_cast<uint32_t>(s), rt.presents.load(std::memory_order_relaxed));
+}
 
 // Plan markers for the hand-offs (never real handles).
 constexpr uint64_t kHandOut1 = 1, kHandIn0 = 2, kHandOut0 = 3, kHandIn1 = 4;
@@ -1340,7 +1350,7 @@ void setupRoute(DeviceState& d) {
         rt.note = "off: the present path could not be set up";
         return;
     }
-    rt.state = RouteState::On;
+    setRoute(rt, RouteState::On);
     rt.note = "on";
 }
 
@@ -1381,7 +1391,7 @@ void teardownRoute(DeviceState& d) {
     }
     rt.twinPools.clear();
     rt.twinCmds.clear();
-    rt.state = RouteState::Off;
+    setRoute(rt, RouteState::Off);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
@@ -1499,6 +1509,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
         d->routing = RoutingTable(d->twin.planned);
         setupRoute(*d);
     }
+    d->route.hist.start();  // the route history starts with the state vkCreateDevice leaves
     {
         std::unique_lock lk(gLock);
         gDevices[keyOf(*pDevice)] = d;
@@ -1683,7 +1694,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
     auto lost = [&](VkResult r, const std::string& what) {
         // what the order lane holds runs first (later calls go down on the game's queue unchanged)
         d.next.QueueWaitIdle(rt.orderQueue);
-        rt.state = RouteState::Lost;
+        setRoute(rt, RouteState::Lost);
         rt.note = "lost: " + what + " (VkResult " + std::to_string(r) + "); every call goes down unchanged";
         return r;
     };
@@ -1694,7 +1705,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
     auto gpu0Failed = [&](const LaneSubmit& ls, VkResult r, SubmitStore& st, VkFence f) -> VkResult {
         if (r != VK_ERROR_OUT_OF_HOST_MEMORY && r != VK_ERROR_OUT_OF_DEVICE_MEMORY)
             return lost(r, "a submit on GPU0 failed");
-        rt.state = RouteState::Gpu0Only;
+        setRoute(rt, RouteState::Gpu0Only);
         rt.note = "GPU0 only: a submit on GPU0 ran out of memory (VkResult " + std::to_string(r) + ")";
         if (!anySubmitted) return replay(false);
         if (gameLaneSubmitted && ls.lane == Lane::Order) {
@@ -1740,7 +1751,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                 if (!s) {
                     for (auto& [x, e] : exportsHere) (ls.lane == Lane::Twin ? rt.handSrc : rt.bridgeSrc).free.push_back(e);
                     if (ls.lane == Lane::Twin) {
-                        rt.state = RouteState::Gpu0Only;
+                        setRoute(rt, RouteState::Gpu0Only);
                         rt.note = "GPU0 only: no hand-off semaphore on GPU1";
                         return replay(true);
                     }
@@ -1759,7 +1770,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
             VkResult r = rt.twin.QueueSubmit(d.twinDev.queue, n, st.infos.data(), VK_NULL_HANDLE);
             if (r != VK_SUCCESS) {
                 for (auto& [x, s] : exportsHere) rt.handSrc.free.push_back(s);  // never signalled
-                rt.state = RouteState::Gpu0Only;
+                setRoute(rt, RouteState::Gpu0Only);
                 rt.note = "GPU0 only: the twin's submit failed (VkResult " + std::to_string(r) + ")";
                 return replay(true);
             }
@@ -1787,7 +1798,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
             if (!handOut1Here) {  // bridge: GPU0 -> GPU1
                 VkSemaphore dst = takeSemaphore(rt.twin, twinDev, rt.bridgeDst, false, rt.twinDone);
                 if (!dst || !handOff(d.next, d.device, src, rt.twin, twinDev, dst)) {
-                    rt.state = RouteState::Gpu0Only;
+                    setRoute(rt, RouteState::Gpu0Only);
                     rt.note = "GPU0 only: a hand-off to GPU1 failed";
                     return replay(true);
                 }
@@ -1805,7 +1816,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                     wi.pValues = &num;
                     if (rt.twin.WaitSemaphores(twinDev, &wi, 5'000'000'000ull) != VK_SUCCESS) {
                         // GPU1 does not finish: the frame runs on GPU0 instead
-                        rt.state = RouteState::Gpu0Only;
+                        setRoute(rt, RouteState::Gpu0Only);
                         rt.note = "GPU0 only: GPU1 did not finish a batch after a failed hand-off";
                         return replay(true);
                     }
@@ -1858,7 +1869,7 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
         // every later call through unchanged.
         d->next.QueueWaitIdle(rt.orderQueue);
         if (rt.state == RouteState::On) rt.twin.QueueWaitIdle(d->twinDev.queue);
-        rt.state = RouteState::Off;
+        setRoute(rt, RouteState::Off);
         rt.note = "off: " + why;
         recordSubmit(*d, count);
         return down();
@@ -2143,7 +2154,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapc
                 rt.swaps[h64(*pSc)] = std::move(st);
             } else {
                 // GPU1 frames could not be shown: the rest of the frames stay on GPU0
-                rt.state = RouteState::Gpu0Only;
+                setRoute(rt, RouteState::Gpu0Only);
                 rt.note = "GPU0 only: " + why;
             }
         }
@@ -2247,7 +2258,7 @@ void presentFailed(DeviceState& d, VkResult r, const char* what) {
     Route& rt = d.route;
     const bool oom = r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (!oom) d.next.QueueWaitIdle(rt.orderQueue);  // as at any loss: the order lane's work first
-    rt.state = oom ? RouteState::Gpu0Only : RouteState::Lost;
+    setRoute(rt, oom ? RouteState::Gpu0Only : RouteState::Lost);
     rt.note = std::string(oom ? "GPU0 only: " : "lost: ") + what + " (VkResult " + std::to_string(r) + ")";
 }
 
@@ -2341,7 +2352,7 @@ bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi
                 taken = acq;  // the gate's acquires (if any) were waited: the present goes without them
                 return false;
             } else {
-                rt.state = RouteState::Gpu0Only;
+                setRoute(rt, RouteState::Gpu0Only);
                 rt.note = "GPU0 only: the link failed";
             }
             if (tickets.empty() && acq.empty()) return false;
@@ -2429,6 +2440,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i)
             d->book.presented(h64(pPresentInfo->pSwapchains[i]), pPresentInfo->pImageIndices[i]);
     d->routing.recordPresent();
+    d->route.presents.fetch_add(1, std::memory_order_relaxed);
     return r;
 }
 
@@ -2620,6 +2632,24 @@ O2G_LAYER_EXPORT int o2gAfrLayerDeviceInfo(void* device, O2gAfrDeviceInfo* out) 
     return 0;
 }
 
+O2G_LAYER_EXPORT int o2gAfrLayerRouteHistory(void* device, O2gAfrRouteHistory* out) {
+    if (!device || !out) return -1;
+    auto d = findDevice(keyOf(device));
+    if (!d) return -1;
+    *out = O2gAfrRouteHistory{};
+    std::lock_guard sl(d->route.submit);  // the history changes under it
+    const o2g::layer::RouteHistory& h = d->route.hist;
+    out->initial = h.initial;
+    out->min = h.min;
+    out->max = h.max;
+    out->current = h.current;
+    out->changes = h.changes;
+    static_assert(o2g::layer::RouteHistory::kKept == sizeof out->first / sizeof out->first[0]);
+    out->kept = h.kept;
+    for (uint32_t k = 0; k < h.kept; ++k) out->first[k] = O2gAfrRouteChange{h.first[k].frame, h.first[k].from, h.first[k].to};
+    return 0;
+}
+
 O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* buf, size_t size) {
     O2gAfrLayerCounters c{};
     o2gAfrLayerCounters(&c);
@@ -2627,8 +2657,11 @@ O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* 
     const bool haveInst = instance && o2gAfrLayerInstanceInfo(instance, &ii) == 0;
     O2gAfrDeviceInfo di{};
     const bool haveDev = device && o2gAfrLayerDeviceInfo(device, &di) == 0;
+    O2gAfrRouteHistory rh{};
+    const bool haveHist = haveDev && o2gAfrLayerRouteHistory(device, &rh) == 0;
     try {
-        return o2g::layer::copyOut(o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr), buf, size);
+        return o2g::layer::copyOut(
+            o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr, haveHist ? &rh : nullptr), buf, size);
     } catch (...) {  // out of memory: no exception crosses into the caller
         if (buf && size) buf[0] = 0;
         return 0;

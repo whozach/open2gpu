@@ -6,6 +6,13 @@
 //    "counters":{...},
 //    "instance":{...} | null,      (null: no instance given, or one the layer does not know)
 //    "device":{...} | null}
+// The device section ends with the route history when the caller has it:
+//   "routeStateInitial","routeStateMin","routeStateMax" (states, numbers),
+//   "routeStateChanges" (every change since vkCreateDevice returned),
+//   "routeChangesDropped" (changes not in the list),
+//   "routeChanges":[{"frame":F,"from":S,"fromName":"..","to":S,"toName":".."},...]
+//     (the first changes, in order; frame = presents seen before the change).
+// Without it these keys are absent (a layer from before the history).
 // Numbers are plain integers (uint32/uint64), strings are escaped JSON
 // strings, gates and route states also come with their names
 // ("gateName", "routeStateName"). A new field in a struct must be added to
@@ -131,7 +138,35 @@ inline void jsonKey(std::string& out, bool& first, const char* key) {
     first = false;
 }
 
-inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceInfo* inst, const O2gAfrDeviceInfo* dev) {
+inline void jsonRouteHistory(std::string& out, bool& first, const O2gAfrRouteHistory& h) {
+    jsonField(out, first, "routeStateInitial", h.initial);
+    jsonField(out, first, "routeStateMin", h.min);
+    jsonField(out, first, "routeStateMax", h.max);
+    jsonField(out, first, "routeStateChanges", h.changes);
+    const uint32_t kept = h.kept < 16 ? h.kept : 16;
+    jsonField(out, first, "routeChangesDropped", h.changes >= kept ? h.changes - kept : 0);
+    jsonKey(out, first, "routeChanges");
+    out += '[';
+    for (uint32_t k = 0; k < kept; ++k) {
+        const O2gAfrRouteChange& e = h.first[k];
+        out += k ? ",{" : "{";
+        bool f = true;
+        jsonField(out, f, "frame", e.frame);
+        jsonField(out, f, "from", e.from);
+        jsonKey(out, f, "fromName");
+        const char* fn = routeStateName(e.from);
+        jsonString(out, fn, std::strlen(fn));
+        jsonField(out, f, "to", e.to);
+        jsonKey(out, f, "toName");
+        const char* tn = routeStateName(e.to);
+        jsonString(out, tn, std::strlen(tn));
+        out += '}';
+    }
+    out += ']';
+}
+
+inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceInfo* inst, const O2gAfrDeviceInfo* dev,
+                            const O2gAfrRouteHistory* hist = nullptr) {
     std::string out = "{\"format\":\"o2g-afr-layer-dump\",\"version\":1,\"counters\":{";
     bool first = true;
 #define O2G_X(f) jsonField(out, first, #f, static_cast<uint64_t>(c.f));
@@ -170,6 +205,7 @@ inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceIn
         jsonString(out, dev->routeNote, sizeof dev->routeNote);
         jsonKey(out, first, "twinNote");
         jsonString(out, dev->twinNote, sizeof dev->twinNote);
+        if (hist) jsonRouteHistory(out, first, *hist);
         out += '}';
     } else {
         out += "null";

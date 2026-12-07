@@ -4,6 +4,7 @@
 #include "gate.h"
 #include "json_dump.h"
 #include "real_twin_gate.h"
+#include "route_history.h"
 #include "routing.h"
 #include "swapchain_book.h"
 #include "twin_plan.h"
@@ -304,8 +305,9 @@ void testChainCopy() {
 }
 
 // ---- JSON dump (src/json_dump.h) ----------------------------------------------
-// A small strict JSON reader for the test: objects, strings, unsigned integers,
-// null. Flattens into "section.key" -> value (strings decoded, null as "null").
+// A small strict JSON reader for the test: objects, arrays, strings, unsigned
+// integers, null. Flattens into "section.key" -> value (strings decoded, null
+// as "null"; array elements as "key.0", "key.1", ..., the array itself as "[n]").
 struct JsonReader {
     std::string s;  // a copy: readers are made from temporaries
     size_t i = 0;
@@ -349,6 +351,19 @@ struct JsonReader {
                 if (i < s.size() && s[i] == ',') { ++i; continue; }
                 eat('}');
                 flat[path] = "{}";
+                return;
+            }
+        }
+        if (s[i] == '[') {
+            ++i;
+            size_t n = 0;
+            if (i < s.size() && s[i] == ']') { ++i; flat[path] = "[0]"; return; }
+            for (;;) {
+                value(path + "." + std::to_string(n++));
+                if (!ok) return;
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                eat(']');
+                flat[path] = "[" + std::to_string(n) + "]";
                 return;
             }
         }
@@ -477,6 +492,97 @@ void testJsonDump() {
     CHECK(o2g::layer::copyOut(full, big.data(), big.size()) == full.size() && std::string(big.data()) == full);
     char one = '#';
     CHECK(o2g::layer::copyOut(full, &one, 1) == full.size() && one == 0);
+
+    // the route history: absent without one (a layer from before it), at the device section's end with one
+    gTest = "json dump: route history";
+    static_assert(sizeof(O2gAfrRouteChange) == 16 && sizeof(O2gAfrRouteHistory) == 4 * 4 + 8 + 2 * 4 + 16 * 16,
+                  "O2gAfrRouteHistory changed: update json_dump.h");
+    di.routeState = 2;
+    CHECK(o2g::layer::dumpJson(c, &ii, &di).find("routeState" "Initial") == std::string::npos);
+    O2gAfrRouteHistory h{};
+    h.initial = 1;
+    h.min = 1;
+    h.max = 3;
+    h.current = 3;
+    h.changes = 18;  // more than are kept
+    h.kept = 16;
+    for (uint32_t k = 0; k < 16; ++k) h.first[k] = O2gAfrRouteChange{100 + k, k % 2 ? 2u : 1u, k == 15 ? 3u : (k % 2 ? 1u : 2u)};
+    h.first[0].frame = UINT64_MAX;
+    std::string jh = o2g::layer::dumpJson(c, &ii, &di, &h);
+    JsonReader rh(jh);
+    CHECK(rh.parse());
+    CHECK(rh.flat["device.routeStateInitial"] == "1" && rh.flat["device.routeStateMin"] == "1" &&
+          rh.flat["device.routeStateMax"] == "3" && rh.flat["device.routeStateChanges"] == "18" &&
+          rh.flat["device.routeChangesDropped"] == "2" && rh.flat["device.routeChanges"] == "[16]");
+    CHECK(rh.flat["device.routeChanges.0.frame"] == "18446744073709551615");
+    CHECK(rh.flat["device.routeChanges.1.frame"] == "101" && rh.flat["device.routeChanges.1.from"] == "2" &&
+          rh.flat["device.routeChanges.1.fromName"] == "gpu0 only" && rh.flat["device.routeChanges.1.to"] == "1" &&
+          rh.flat["device.routeChanges.1.toName"] == "on");
+    CHECK(rh.flat["device.routeChanges.15.to"] == "3" && rh.flat["device.routeChanges.15.toName"] == "lost");
+    CHECK(rh.flat.count("device.routeChanges.16.frame") == 0);
+    CHECK(jh.size() > 3 && jh.compare(jh.size() - 3, 3, "]}}") == 0);  // the device section's last key
+    CHECK(jh.find("\"twinNote\"") < jh.find("\"routeStateInitial\""));
+    // the history only adds its own keys (6, and per change the object and its 5 fields): every other one is as without it
+    JsonReader base(o2g::layer::dumpJson(c, &ii, &di));
+    CHECK(base.parse());
+    size_t added = 0;
+    for (auto& [k, val] : rh.flat) {
+        auto it = base.flat.find(k);
+        if (it == base.flat.end()) {
+            ++added;
+            CHECK(k.rfind("device.route", 0) == 0);
+        } else {
+            CHECK(it->second == val);
+        }
+    }
+    CHECK(added == 6 + 16 * 6 && rh.flat.size() == base.flat.size() + added);
+    // none kept, and a count that says more were kept than exist (clamped, never read past the array)
+    h = O2gAfrRouteHistory{};
+    JsonReader r0(o2g::layer::dumpJson(c, &ii, &di, &h));
+    CHECK(r0.parse() && r0.flat["device.routeChanges"] == "[0]" && r0.flat["device.routeStateChanges"] == "0" &&
+          r0.flat["device.routeChangesDropped"] == "0");
+    h.kept = 99;
+    h.changes = 5;
+    JsonReader r9(o2g::layer::dumpJson(c, &ii, &di, &h));
+    CHECK(r9.parse() && r9.flat["device.routeChanges"] == "[16]" && r9.flat["device.routeChangesDropped"] == "0");
+    // no device: no history either
+    JsonReader rn(o2g::layer::dumpJson(c, &ii, nullptr, &h));
+    CHECK(rn.parse() && rn.flat["device"] == "null");
+}
+
+// RouteHistory (src/route_history.h): set-up before the start, the start,
+// changes, repeats, the kept list's end.
+void testRouteHistory() {
+    gTest = "route history";
+    using o2g::layer::RouteHistory;
+    RouteHistory h;
+    h.set(1, 0);  // the route's set-up inside vkCreateDevice: not a change
+    CHECK(!h.started && h.current == 1 && h.changes == 0 && h.kept == 0);
+    h.start();
+    CHECK(h.started && h.initial == 1 && h.min == 1 && h.max == 1 && h.current == 1 && h.changes == 0);
+    h.set(1, 5);  // the same state again: no change
+    CHECK(h.changes == 0 && h.kept == 0);
+    h.set(2, 7);
+    CHECK(h.changes == 1 && h.kept == 1 && h.first[0].frame == 7 && h.first[0].from == 1 && h.first[0].to == 2);
+    CHECK(h.min == 1 && h.max == 2 && h.current == 2 && h.initial == 1 && h.dropped() == 0);
+    h.set(0, 9);  // teardown
+    CHECK(h.min == 0 && h.max == 2 && h.changes == 2 && h.first[1].from == 2 && h.first[1].to == 0);
+
+    RouteHistory off;
+    off.start();  // never set up: off from the start
+    CHECK(off.initial == 0 && off.min == 0 && off.max == 0 && off.changes == 0);
+
+    RouteHistory many;
+    many.start();
+    for (uint32_t k = 0; k < 40; ++k) many.set(k % 2 ? 0 : 3, 1000 + k);
+    CHECK(many.changes == 40 && many.kept == RouteHistory::kKept && many.dropped() == 40 - RouteHistory::kKept);
+    CHECK(many.first[15].frame == 1015 && many.first[15].from == 3 && many.first[15].to == 0);
+    CHECK(many.min == 0 && many.max == 3 && many.current == 0);
+    // a state at its largest value
+    RouteHistory big;
+    big.start();
+    big.set(UINT32_MAX, UINT64_MAX);
+    CHECK(big.max == UINT32_MAX && big.first[0].frame == UINT64_MAX && big.changes == 1);
 }
 
 }  // namespace
@@ -527,6 +633,7 @@ int main() {
     testVisibleGpus();
     testGameExtensions();
     testJsonDump();
+    testRouteHistory();
     std::printf("layer_logic_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }

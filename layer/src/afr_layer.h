@@ -76,6 +76,33 @@ typedef struct O2gAfrDeviceInfo {
 
 typedef int (*PFN_o2gAfrLayerDeviceInfo)(void* device, O2gAfrDeviceInfo* out);
 
+// How one device's route state (routeState above) changed over the run.
+// Exported as "o2gAfrLayerRouteHistory"; returns 0, or -1 for a device the
+// layer does not know. The history starts when vkCreateDevice returns
+// (`initial`: 1 when routing was set up, 0 when it stayed off); min and max
+// cover `initial` and every later state; `changes` counts every change after
+// the start, the first 16 are in `first` with the frame they happened in
+// (presents seen before the change). A separate struct, so O2gAfrDeviceInfo
+// keeps its layout.
+typedef struct O2gAfrRouteChange {
+    uint64_t frame;
+    uint32_t from;
+    uint32_t to;
+} O2gAfrRouteChange;
+
+typedef struct O2gAfrRouteHistory {
+    uint32_t initial;
+    uint32_t min;
+    uint32_t max;
+    uint32_t current;
+    uint64_t changes;
+    uint32_t kept;  // entries in `first`
+    uint32_t reserved;
+    O2gAfrRouteChange first[16];
+} O2gAfrRouteHistory;
+
+typedef int (*PFN_o2gAfrLayerRouteHistory)(void* device, O2gAfrRouteHistory* out);
+
 // What the layer recorded for one instance: the GPU list below the layer and
 // what the game sees. Exported as "o2gAfrLayerInstanceInfo"; returns 0, or -1
 // for an instance the layer does not know.
@@ -96,7 +123,8 @@ typedef int (*PFN_o2gAfrLayerInstanceInfo)(void* instance, O2gAfrInstanceInfo* o
 // be null (their sections are then null, as for one the layer does not know).
 // Works like snprintf: writes at most size-1 bytes and a NUL (when size > 0)
 // and returns the full length without the NUL, so a caller can ask with
-// size 0 first. Read-only; safe to call from any thread.
+// size 0 first. Read-only; safe to call from any thread. The device section
+// also holds the route history (O2gAfrRouteHistory).
 typedef size_t (*PFN_o2gAfrLayerDumpJson)(void* instance, void* device, char* buf, size_t size);
 
 #ifdef __cplusplus

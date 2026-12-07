@@ -354,6 +354,7 @@ void testExportsAndNegotiation() {
     CHECK(dlsym(L.lib, "o2gAfrLayerCounters") != nullptr);
     CHECK(dlsym(L.lib, "o2gAfrLayerDeviceInfo") != nullptr);
     CHECK(dlsym(L.lib, "o2gAfrLayerDumpJson") != nullptr);
+    CHECK(dlsym(L.lib, "o2gAfrLayerRouteHistory") != nullptr);
     for (const char* s : {"vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkCreateInstance", "vkCreateDevice",
                           "vkQueuePresentKHR", "o2g_afr_layer_env_wants_active"})
         CHECK(dlsym(L.lib, s) == nullptr);
