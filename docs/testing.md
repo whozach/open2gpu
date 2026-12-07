@@ -59,6 +59,19 @@ step that needs a GPU (there is none). Options: `--ref`, `--out`, `--steps`
 (see `--help`). Its own tests, with planted leaks:
 `python3 tools/ci/test_release_check.py`.
 
+## Patch series of a fork
+
+`scripts/export-fork-patches.sh --repo DIR --base COMMIT --out DIR` writes a
+fork branch's own commits (base..head) as numbered `git format-patch` files,
+with `series`, `BASE`, `README.txt` and `SHA256SUMS`. It refuses (exit 1,
+nothing left behind) a merge in the range, a base that is not an ancestor, any
+author or committer that is not a GitHub noreply address (so upstream history
+is never exported), and a home path, e-mail address or private blocklist entry
+in a commit message or an added line. Then it applies the series to a
+temporary clone at base and requires exactly head's tree. Read-only on the
+fork; `--upstream` and `--license` go into `README.txt`. Its tests, on
+synthetic repositories: `python3 tools/ci/test_export_fork_patches.py`.
+
 ## App and bench tests in CI
 
 `tools/ci/app-tests.sh` runs the app tests (`python3 -m test.run`) and the
