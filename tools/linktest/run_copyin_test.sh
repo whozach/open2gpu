@@ -40,7 +40,7 @@ if [ "$1" = watch ]; then
         sleep "$STUB_GAME_AFTER"
         echo "STOP (not a GPU fault): a game started during the run (stand-in)"
         echo "game appeared during the run: stand-in" >"$2/guard.invalid"
-        kill -TERM "$3" 2>/dev/null
+        [ -n "${STUB_GAME_NOKILL-}" ] || kill -TERM "$3" 2>/dev/null
         exit 3
     fi
     while kill -0 "$3" 2>/dev/null; do sleep 0.2; done
@@ -232,6 +232,12 @@ check "game: linktest ended on the TERM" has "$W/linktest.term" "^TERM$"
 check "game: not a timeout" has "$out/run.log" "^timed_out=no$"
 check "game: no STOP file (not a GPU fault)" [ ! -e "$out/STOP" ]
 check "game: guard post still ran" has "$out/run.log" "^guard=0$"
+
+# 5d. the watch says a game but linktest ended well by itself (no TERM reached it): still exit 1
+out=$W/run-game2
+STUB_GAME_AFTER=0 STUB_GAME_NOKILL=1 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "game, run ended well: exit 1" [ $? = 1 ]
+check "game, run ended well: rc 0, guard_watch=3" [ "$(grep -E '^(rc|guard_watch)=' "$out/run.log" | tr '\n' ' ')" = "rc=0 guard_watch=3 " ]
 
 # 6. the guard's post check says stop: STOP in the run folder only
 out=$W/run-post

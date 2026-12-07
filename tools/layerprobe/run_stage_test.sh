@@ -49,7 +49,7 @@ if [ "$1" = watch ]; then
         sleep "$STUB_GAME_AFTER"
         echo "STOP (not a GPU fault): a game started during the run (stand-in)"
         echo "game appeared during the run: stand-in" >"$2/guard.invalid"
-        kill -TERM "$3" 2>/dev/null
+        [ -n "${STUB_GAME_NOKILL-}" ] || kill -TERM "$3" 2>/dev/null
         exit 3
     fi
     while kill -0 "$3" 2>/dev/null; do sleep 0.2; done
@@ -467,6 +467,12 @@ check "game: no STOP file (not a GPU fault)" test ! -e "$W/game/STOP"
 check "game: guard post still ran" has "$W/game/run.log" "^guard=0$"
 check "game: ended well before the timeout" test "$(jget "$W/game/stage.json" times.probeEndUnixMs)" -lt \
     $(( $(jget "$W/game/stage.json" times.probeStartUnixMs) + 15000 ))
+
+# the watch says a game but the run ended well by itself (no TERM reached it): still exit 1
+STUB_GAME_AFTER=0 STUB_GAME_NOKILL=1 run --stage=S1 "${common[@]}" --out="$W/game2" --timeout=20
+rc=$?
+check "game, run ended well: exit 1" test $rc = 1
+check "game, run ended well: rc 0, guard_watch=3" test "$(grep -E '^(rc|guard_watch)=' "$W/game2/run.log" | tr '\n' ' ')" = "rc=0 guard_watch=3 "
 
 # ---- one GPU: GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver
 # refused <case> <why text> <run-stage args...>: exit 2, the reason, no run folder, no guard, no probe
