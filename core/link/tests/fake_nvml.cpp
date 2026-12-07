@@ -33,12 +33,23 @@ State& st() {
 }
 constexpr int kOk = 0, kUninit = 1, kInvalid = 2, kNotFound = 6;
 Dev* dev(void* h) { return static_cast<Dev*>(h); }
+}  // namespace
+
+// The same struct names as core/link/gpu_monitor.cpp: Clang's function-type
+// sanitizer compares the parameter types of a call made through a pointer
+// with the function's own, so the fake's structs must be the caller's types.
+namespace o2g {
 struct NvmlMemory {
     unsigned long long total, free, used;
 };
 struct NvmlUtil {
     unsigned int gpu, memory;
 };
+}  // namespace o2g
+using o2g::NvmlMemory;
+using o2g::NvmlUtil;
+
+namespace {
 template <class F>
 int onDev(void* h, F f) {
     State& s = st();
