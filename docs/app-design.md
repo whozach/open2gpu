@@ -281,7 +281,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
   present. Not a separate Vulkan layer.
 - Steam games: only through a wrapper the user adds to a game's launch options by hand
   (`open2gpu run <profile> -- %command%`); the app would never edit Steam's config.
-- Windows build of the app; Direct3D 12 / Vulkan profiles when those paths exist.
+- Windows build of the app (readiness: `docs/app-windows.md`); Direct3D 12 / Vulkan profiles when those paths exist.
 
 ## 8. Code map and tests
 
@@ -291,6 +291,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
 | Errors | `o2gapp/errors.py`, `o2gapp/errorui.py` | Error log, hooks for uncaught Python and QML errors, the fallback window's helper |
 | Safe files | `o2gapp/fileio.py` | Atomic writes, reads that say why a file is unreadable, leftover temporary files |
+| Folders | `o2gapp/paths.py` | XDG folders on Linux, `%APPDATA%` and `%LOCALAPPDATA%` on Windows, the single-instance socket |
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
 | Diagnostics | `o2gapp/diagnostics.py` | The redacted bundle for issue reports, with a final leak check |
 | Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
@@ -320,7 +321,7 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
   `GPU_STOP`), every page at 1.5x and 2x scale in the smallest window, the command line, paths, install
   in a temporary home, packaging files, the error panel and fallback window, screen-reader names and
-  roles of every control, and theme contrast.
+  roles of every control, theme contrast, and the Windows folder layout (simulated).
 - `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
   `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
 

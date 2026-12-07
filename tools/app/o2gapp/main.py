@@ -175,7 +175,7 @@ def run_window(page=None, select=None):
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
     errors.install()                                            # uncaught errors: logged and shown, never a blank window
-    sock_path = str(paths.runtime_dir() / SOCKET_NAME)
+    sock_path = paths.local_socket(SOCKET_NAME)
     msg = json.dumps({"page": page or "", "select": select or ""}).encode()
     probe = QLocalSocket()
     probe.connectToServer(sock_path)

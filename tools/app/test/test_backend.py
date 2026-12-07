@@ -921,6 +921,25 @@ class TestMain(Base):
 
 
 class TestPaths(Base):
+    def test_windows_folders(self):
+        """The Windows layout, simulated: %APPDATA% and %LOCALAPPDATA% (an XDG variable still wins)."""
+        from unittest import mock
+        from o2gapp import paths
+        env = {"APPDATA": str(self.root / "Roaming"), "LOCALAPPDATA": str(self.root / "Local")}
+        with mock.patch.object(paths, "is_windows", return_value=True), mock.patch.dict(os.environ, env):
+            for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
+                os.environ.pop(k, None)
+            self.assertEqual(paths.config_dir(), self.root / "Roaming/open2gpu")
+            self.assertEqual(paths.settings_file(), self.root / "Roaming/open2gpu/settings.toml")
+            self.assertEqual(paths.runs_dir(), self.root / "Local/open2gpu/state/runs")
+            self.assertEqual(paths.prefixes_dir(), self.root / "Local/open2gpu/data/prefixes")
+            self.assertEqual(paths.local_socket("open2gpu.sock"), "open2gpu.sock")
+            os.environ.pop("APPDATA")
+            self.assertEqual(paths.config_dir(), Path.home() / "AppData/Roaming/open2gpu")
+            os.environ["XDG_CONFIG_HOME"] = str(self.root / "portable")
+            self.assertEqual(paths.config_dir(), self.root / "portable/open2gpu")
+        self.assertEqual(paths.local_socket("x.sock"), str(paths.runtime_dir() / "x.sock"))
+
     def test_xdg_folders(self):
         from o2gapp import paths
         self.assertEqual(paths.profiles_dir(), self.root / "c/open2gpu/profiles")
