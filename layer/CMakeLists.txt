@@ -172,6 +172,17 @@ if(BUILD_TESTING)
             WORK=${CMAKE_CURRENT_BINARY_DIR}/lvp-passthrough-work VULKAN_CORE_H=${VULKAN_HEADERS_DIR}/vulkan/vulkan_core.h
             bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/lvp_passthrough/run.sh check)
   set_tests_properties(layer_lvp_passthrough PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # The loader's VK_LOADER_DEBUG=layer wording that the single-GPU layer-loaded
+  # proof reads (tests/run_loader_wording_test.sh).
+  add_executable(loader_wording_probe tests/loader_wording_probe.cpp)
+  target_include_directories(loader_wording_probe PRIVATE ${VULKAN_HEADERS_DIR})
+  target_link_libraries(loader_wording_probe PRIVATE ${CMAKE_DL_LIBS})
+  target_compile_options(loader_wording_probe PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_dependencies(loader_wording_probe VkLayer_open2gpu_afr o2g_fake_icd)
+  add_test(NAME layer_loader_wording
+    COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_loader_wording_test.sh $<TARGET_FILE:loader_wording_probe>
+            ${CMAKE_CURRENT_BINARY_DIR}/manifest ${CMAKE_CURRENT_BINARY_DIR}/fake_icd/o2g_fake_icd.json)
+  set_tests_properties(layer_loader_wording PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 
 # The bring-up probe (tools/layerprobe): a small Vulkan program that turns the
