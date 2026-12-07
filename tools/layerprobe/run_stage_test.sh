@@ -7,7 +7,8 @@
 # Checks: the dry run prints every variable and the command, runs and writes
 # nothing, and never puts a layer variable in gamescope's environment; a run
 # with the stand-ins gives gamescope none of them and the probe its switches;
-# the refusals (inherited variables, GPU_STOP, no IDLE_PAIR_READY, no OK file
+# the refusals (inherited variables, GPU_STOP, no IDLE_GPU0_READY or a no from
+# the idle-flag tool, the old IDLE_PAIR_READY not counted, no OK file
 # for S2/S3, an installed implicit manifest); timeout sends one TERM and a
 # probe that ignores it is reported, not signalled again; the run folder's
 # record (run.log and stage.json): the probe's and the layer's commits read
@@ -39,7 +40,7 @@ lacks() { ! grep -q -E -- "$2" "$1"; }
 # a testing folder with the guard stand-in
 T=$W/testing
 mkdir -p "$T/tools" "$W/bin" "$W/implicit"
-touch "$T/IDLE_PAIR_READY"
+touch "$T/IDLE_GPU0_READY"
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
 # watch <dir> <pid>: STUB_GAME_AFTER=<s> plays a game starting that long after the run did
@@ -60,6 +61,7 @@ echo "$1 $2" >>"$(dirname "$0")/../guard.log"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
 [ "$1" = pre ] && { echo "pre: healthy (stand-in)"; exit 0; }
 [ -n "${STUB_GUARD_POST_SLEEP-}" ] && sleep "$STUB_GUARD_POST_SLEEP"
+[ -n "${STUB_GUARD_INVALID-}" ] && { echo "INVALID: $STUB_GUARD_INVALID (stand-in)"; echo "$STUB_GUARD_INVALID" >"$2/guard.invalid"; }
 case ${STUB_GUARD_POST_RC-0} in
     2) echo "note: correctable AER counter changed during this run (logged only)"; exit 2 ;;
     3) echo "STOP: Xid in kernel log"; echo "STOP (10 s after end): stand-in health"; echo "post: done"; exit 3 ;;
@@ -337,10 +339,29 @@ run --stage=S0 "${common[@]}" --out="$W/stop"
 check "GPU_STOP refused" test $? = 2
 check "GPU_STOP says so" has "$W/run.txt" "GPU_STOP exists"
 rm -f "$T/GPU_STOP"
-rm -f "$T/IDLE_PAIR_READY"
+rm -f "$T/IDLE_GPU0_READY"
+touch "$T/IDLE_PAIR_READY"   # the old two-GPU flag does not count
 run --stage=S0 "${common[@]}" --out="$W/idle"
-check "no IDLE_PAIR_READY refused" test $? = 2
-touch "$T/IDLE_PAIR_READY"
+check "no IDLE_GPU0_READY refused" test $? = 2
+check "no IDLE_GPU0_READY says so" has "$W/run.txt" "refused: $T/IDLE_GPU0_READY does not exist (IDLE_PAIR_READY does not count)"
+check "no IDLE_GPU0_READY: no run folder" test ! -e "$W/idle"
+rm -f "$T/IDLE_PAIR_READY"
+touch "$T/IDLE_GPU0_READY"
+# the idle-flag tool, when the testing folder has it, decides (not the file alone)
+printf '%s\n' '#!/bin/sh' '[ "$1" = check ] || exit 64' \
+    '[ -n "${STUB_IDLE_NO-}" ] && { echo "IDLE FLAG REFUSED: $STUB_IDLE_NO"; exit 2; }' 'exit 0' >"$T/tools/idle-flag.sh"
+chmod +x "$T/tools/idle-flag.sh"
+rm -f "$T/guard.log"
+STUB_IDLE_NO="the flag is from another boot" run --stage=S0 "${common[@]}" --out="$W/idle2"
+check "idle-flag check no: refused" test $? = 2
+check "idle-flag check no: says why" has "$W/run.txt" "refused: $T/tools/idle-flag.sh check: IDLE FLAG REFUSED: the flag is from another boot"
+check "idle-flag check no: no run folder, no guard" test ! -e "$W/idle2" -a ! -e "$T/guard.log"
+rm -f "$T/IDLE_GPU0_READY"   # the tool's yes is enough (it checks the file itself)
+run --stage=S0 "${common[@]}" --out="$W/idle3" --timeout=10
+check "idle-flag check yes: runs" test $? = 0
+rm -f "$T/guard.log" "$T/guard-watch.log" "$STUB_OUT"/*   # the refusals' check below starts clean
+touch "$T/IDLE_GPU0_READY"
+rm -f "$T/tools/idle-flag.sh"
 rm -f "$T/LAYER_REAL_OK"
 run --stage=S2 "${common[@]}" --out="$W/s2"
 check "S2 without OK file refused" test $? = 2
@@ -473,6 +494,14 @@ STUB_GAME_AFTER=0 STUB_GAME_NOKILL=1 run --stage=S1 "${common[@]}" --out="$W/gam
 rc=$?
 check "game, run ended well: exit 1" test $rc = 1
 check "game, run ended well: rc 0, guard_watch=3" test "$(grep -E '^(rc|guard_watch)=' "$W/game2/run.log" | tr '\n' ' ')" = "rc=0 guard_watch=3 "
+
+# the guard marks the run invalid (guard rc unchanged, e.g. the VM flag changed in a perf run): exit 1
+STUB_GUARD_INVALID="vm_running changed during the run" run --stage=S1 "${common[@]}" --out="$W/inv" --timeout=10
+rc=$?
+check "invalid: exit 1" test $rc = 1
+check "invalid: run.log" has "$W/inv/run.log" "^invalid=vm_running changed during the run$"
+check "invalid: guard 0, rc 0" test "$(grep -E '^(rc|guard)=' "$W/inv/run.log" | tr '\n' ' ')" = "rc=0 guard=0 "
+check "S3 run.log no invalid" lacks "$W/s3/run.log" "^invalid="
 
 # ---- one GPU: GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver
 # refused <case> <why text> <run-stage args...>: exit 2, the reason, no run folder, no guard, no probe

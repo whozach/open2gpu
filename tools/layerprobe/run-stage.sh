@@ -19,7 +19,7 @@
 # What the run folder records (it survives copying: no file times are needed):
 # - run.log: stage=, commit=, probe_commit=, probe_sha256=, layer_commit=,
 #   layer_sha256=, surface=, gamescope_version=, start_utc=, command:,
-#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, probe_stop=, guard_watch=, guard=,
+#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, probe_stop=, guard_watch=, guard=, invalid=,
 #   end_utc=.
 #   rc is the command's (timeout's) exit status: 124 when the timeout sent
 #   its TERM. probe_rc and probe_exit are the probe's own exit, from its
@@ -70,9 +70,15 @@
 # - The side watch (--watch-port) runs until the guard's post check has
 #   returned (it looks again 2 s and 10 s after the run), so the log shows how
 #   long the port stays awake after the probe.
-# - Nothing starts while <testing-dir>/GPU_STOP exists or without
-#   <testing-dir>/IDLE_PAIR_READY; the guard (<testing-dir>/tools/gpu-guard.sh)
-#   runs before and after, with the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
+# - Nothing starts while <testing-dir>/GPU_STOP exists or without a valid
+#   single-GPU idle flag: <testing-dir>/tools/idle-flag.sh check (exit 0)
+#   when that tool is there, else <testing-dir>/IDLE_GPU0_READY must exist
+#   (the old two-GPU IDLE_PAIR_READY does not count). The guard
+#   (<testing-dir>/tools/gpu-guard.sh) runs before and after, with the
+#   caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
+# - A run the guard marks invalid (guard.invalid in the run folder: a game,
+#   or the VM flag changing during a performance run) ends with exit 1 and
+#   run.log invalid=<its first line>.
 # - The second GPU (default 0000:07:00.0, $G1ADDR) is not usable while
 #   <testing-dir>/GPU1_IN_VM exists (handed to a virtual machine), while
 #   <testing-dir>/GPU1_VM_ONLY exists (kept for one), or when fewer than two
@@ -301,7 +307,7 @@ if [ "$dry" = 1 ]; then
     echo "# run-stage $stage (dry run: nothing is started or written)"
     echo "run folder: $out"
     echo "testing dir: $T"
-    echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent"
+    echo "preconditions: $T/GPU_STOP absent; idle flag: $T/tools/idle-flag.sh check (else $T/IDLE_GPU0_READY exists; IDLE_PAIR_READY does not count)"
     echo "second GPU ($G1ADDR): $(why=$(no_gpu1); echo "${why:-usable (two GPUs on the nvidia driver, no GPU1_IN_VM or GPU1_VM_ONLY)}")"
     why=$(single_gpu_refusal)
     [ -z "$why" ] || echo "now: $why: a real run would be refused"
@@ -316,7 +322,7 @@ if [ "$dry" = 1 ]; then
     else
         echo "layer: manifest ${layer_manifest:-(none in $layerdir)} library ${layer_lib:-(not resolved)} commit $layer_commit sha256 ${layer_sha:-(no file)}"
     fi
-    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 surface gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc timed_out probe_rc probe_exit guard_watch guard end_utc"
+    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 surface gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc timed_out probe_rc probe_exit guard_watch guard invalid end_utc"
     if [ "$surface" = xcb ]; then
         echo "surface: xcb, the probe inside a headless gamescope ($gamescope)"
     else
@@ -341,13 +347,18 @@ if [ "$dry" = 1 ]; then
     exit 0
 fi
 
-[ -e "$T/IDLE_PAIR_READY" ] || die "refused: $T/IDLE_PAIR_READY does not exist"
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
 why=$(single_gpu_refusal)
 [ -z "$why" ] || die "refused: $why"
 if [ -x "$T/tools/single-gpu-refuse.sh" ]; then
     sg=$(RUN_KIND=correctness "$T/tools/single-gpu-refuse.sh" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1)
     [ $? = 0 ] || die "refused by $T/tools/single-gpu-refuse.sh: $sg"
+fi
+# the single-GPU idle flag (reads files and /proc only)
+if [ -x "$T/tools/idle-flag.sh" ]; then
+    idle=$("$T/tools/idle-flag.sh" check 2>&1) || die "refused: $T/tools/idle-flag.sh check: $idle"
+else
+    [ -e "$T/IDLE_GPU0_READY" ] || die "refused: $T/IDLE_GPU0_READY does not exist (IDLE_PAIR_READY does not count)"
 fi
 case $stage in
     S2|S3) [ -f "$okfile" ] || die "refused: $stage needs the real-twin OK file $okfile" ;;
@@ -469,6 +480,11 @@ if [ "$post" -ge 3 ] 2>/dev/null; then  # the guard says stop: in the run folder
         sed -n '/^== guard post /,$p' "$out/guard.txt" | grep -a '^STOP' || true
     } >>"$out/STOP"
 fi
+invalid=
+if [ -e "$out/guard.invalid" ]; then
+    invalid=$(head -n 1 "$out/guard.invalid")
+    echo "invalid=${invalid:-yes}" >>"$log"
+fi
 end_stage
-[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && exit 0
+[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && [ ! -e "$out/guard.invalid" ] && exit 0
 exit 1

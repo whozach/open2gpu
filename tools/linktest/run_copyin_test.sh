@@ -51,6 +51,7 @@ echo "$1 $2" >>"$(dirname "$0")/../guard.log"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_TOUCH-}" ] && touch "$STUB_GUARD_PRE_TOUCH"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
 [ "$1" = pre ] && { echo "pre: healthy (stand-in)"; exit 0; }
+[ -n "${STUB_GUARD_INVALID-}" ] && { echo "INVALID: $STUB_GUARD_INVALID (stand-in)"; echo "$STUB_GUARD_INVALID" >"$2/guard.invalid"; }
 case ${STUB_GUARD_POST_RC-0} in
     3) echo "STOP: Xid in kernel log"; echo "post: done"; exit 3 ;;
 esac
@@ -238,6 +239,14 @@ out=$W/run-game2
 STUB_GAME_AFTER=0 STUB_GAME_NOKILL=1 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
 check "game, run ended well: exit 1" [ $? = 1 ]
 check "game, run ended well: rc 0, guard_watch=3" [ "$(grep -E '^(rc|guard_watch)=' "$out/run.log" | tr '\n' ' ')" = "rc=0 guard_watch=3 " ]
+
+# 5e. the guard marks the run invalid (guard rc unchanged): exit 1, invalid= in run.log
+out=$W/run-inv
+STUB_GUARD_INVALID="vm_running changed during the run" "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "invalid: exit 1" [ $? = 1 ]
+check "invalid: run.log" has "$out/run.log" "^invalid=vm_running changed during the run$"
+check "invalid: rc 0, guard 0" [ "$(grep -E '^(rc|guard)=' "$out/run.log" | tr '\n' ' ')" = "rc=0 guard=0 " ]
+check "a clean run has no invalid=" lacks "$W/run-ok/run.log" "^invalid="
 
 # 6. the guard's post check says stop: STOP in the run folder only
 out=$W/run-post

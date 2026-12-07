@@ -17,7 +17,8 @@
 # What the run folder gets:
 # - run.log: commit=, linktest_sha256=, start_utc=, command:, guard_pre=,
 #   rc= (124: the timeout sent its TERM), timed_out=, copyin_ok= (from
-#   copyin.json), guard_watch=, guard=, end_utc=.
+#   copyin.json), guard_watch=, guard=, invalid= (the guard marked the run
+#   invalid: guard.invalid's first line; the exit is then 1), end_utc=.
 # - copyin.json (linktest's result), copyin.log (its console output).
 # - guard.txt: everything the guard printed (pre and post).
 # - STOP: when the guard refuses the start, when its post check returns 3 or
@@ -234,6 +235,10 @@ if [ "$post" -ge 3 ] 2>/dev/null; then
         sed -n '/^== guard post /,$p' "$out/guard.txt" | grep -a '^STOP' || true
     } >>"$out/STOP"
 fi
+if [ -e "$out/guard.invalid" ]; then
+    invalid=$(head -n 1 "$out/guard.invalid")
+    echo "invalid=${invalid:-yes}" >>"$log"
+fi
 echo "end_utc=$(utc_now)" >>"$log"
-[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && exit 0
+[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && [ ! -e "$out/guard.invalid" ] && exit 0
 exit 1
