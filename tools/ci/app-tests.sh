@@ -18,6 +18,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/home" "$TMP/run" && chmod 700 "$TMP/run"
 
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software PYTHONDONTWRITEBYTECODE=1
+export PYTHONFAULTHANDLER=1     # a crash in a test prints the Python stack (which test, which line)
 export VK_DRIVER_FILES=/nonexistent VK_ICD_FILENAMES=/nonexistent VK_LOADER_LAYERS_DISABLE='~all~'
 export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/c" XDG_STATE_HOME="$TMP/s" XDG_DATA_HOME="$TMP/d"
 export XDG_RUNTIME_DIR="$TMP/run"
