@@ -28,9 +28,9 @@ unset O2G_GPU_GUARD O2G_GPU_STOP_FILE O2G_FORK_SRC
 # (desktop-file-utils) is optional.
 ALLOWED_SKIPS='O2G_FORK_SRC not set|desktop-file-validate not installed'
 [ "$O2G_REQUIRE_QT" = 1 ] || ALLOWED_SKIPS="$ALLOWED_SKIPS|PySide6 cannot load"
-# The render core's shared title profile cases must run once they are in the tree (O2G_TITLE_CASES is not used here).
+# The render core's shared title profile cases are in the tree and must run (no skip allowed; the tree's own
+# cases, not O2G_TITLE_CASES).
 unset O2G_TITLE_CASES
-[ -f "$ROOT/core/profile/cases/expected.tsv" ] || ALLOWED_SKIPS="$ALLOWED_SKIPS|no shared title profile cases"
 
 "$PY" -c 'import sys, PySide6; print("python", sys.version.split()[0], "PySide6", PySide6.__version__)' \
     || echo "PySide6 not importable: the Qt tests will skip"
