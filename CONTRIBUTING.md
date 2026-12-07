@@ -84,14 +84,10 @@ the numbers.
   addresses and benchmark scores. Extra private patterns can go in
   `.git/info/scan-blocklist` (one `LABEL<TAB>REGEX` per line; never pushed).
 
-## Licence of contributions
+## Terms for contributions
 
-Open2GPU's own code is under the MIT licence ([LICENSE](LICENSE)). By sending a change you agree that it
-is under that licence. Every code file starts with `SPDX-License-Identifier: MIT`; a new file needs the
-line too (`scripts/spdx-headers.py` checks, and `--fix` adds it).
-
-Changes to the forks are different: a change to DXVK is under DXVK's zlib licence, and a change to
-vkd3d-proton is under the LGPL 2.1 or later, like the files it changes. The same holds for their patches
-in `patches/` ([patches/README.md](patches/README.md)). Do not copy third-party code into this repository;
-if something must be vendored, it goes in its own folder with its licence text and a line in
-[THIRD-PARTY.md](THIRD-PARTY.md).
+Open2GPU's own code is MIT, and a change you send is under the same terms. Changes to the forks follow
+their upstream projects' terms (DXVK: zlib; vkd3d-proton: LGPL 2.1 or later), and so do their patches in
+`patches/`. Every code file starts with the SPDX line; `scripts/spdx-headers.py` checks it and can
+add it (see its help). Do not copy third-party code into this repository. The details: [NOTICE](NOTICE),
+[THIRD-PARTY.md](THIRD-PARTY.md) and [patches/README.md](patches/README.md).
