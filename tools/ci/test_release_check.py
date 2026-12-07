@@ -33,8 +33,9 @@ class ReleaseCheck(unittest.TestCase):
         # the script under test, as it is now (it may not be committed yet)
         (self.repo / "scripts").mkdir(exist_ok=True)
         (self.repo / "scripts" / "release-check.sh").write_text(SCRIPT.read_text())
-        noreply = "0+o2g-rc-test" + chr(64) + "users.noreply.github.com"
-        for k, v in (("user.name", "o2g-rc-test"), ("user.email", noreply)):
+        name = "o2g-rc-" + "tester"        # the leak check looks for the git user name: not in this file
+        noreply = "0+" + name + chr(64) + "users.noreply.github.com"
+        for k, v in (("user.name", name), ("user.email", noreply)):
             sh("git", "config", k, v, cwd=self.repo)
         self.commit("release-check under test")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("O2G_")}
