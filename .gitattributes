@@ -1,0 +1,10 @@
+# What a release tarball (git archive; scripts/release-check.sh) leaves out. SPDX-License-Identifier: MIT
+# Repository plumbing: CI workflows and git's own files.
+/.github export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
+# Never shipped, should they ever be tracked: test-run results and private notes. The tarball step also
+# fails if a file from such a folder is in the archive.
+/testing export-ignore
+results export-ignore
+private export-ignore

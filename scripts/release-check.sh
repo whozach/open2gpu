@@ -11,7 +11,12 @@
 #   bench    the bench runner's tests
 #   docs     tools/afrtest/test_docs.py against the fresh afrtest
 #   scan     scripts/prepush-scan.sh --history in the clone (with this repo's private blocklist, if any)
-#   tarball  git archive of REF: <out>/open2gpu-<describe>.tar.gz
+#   licence  every code file has an SPDX tag (scripts/spdx-headers.py); patches/ passes
+#            scripts/check-patches.py
+#   tarball  git archive of REF: <out>/open2gpu-<describe>.tar.gz, with a COMMIT file (REF's full hash,
+#            which the layer build reads when there is no .git) and without the export-ignore paths
+#            (.gitattributes); fails if LICENSE, NOTICE, THIRD-PARTY.md, README.md or COMMIT is missing,
+#            or a CI, test-result or private-notes path is in it; writes <out>/SHA256SUMS
 #   leaks    the tarball's files searched for home paths, e-mail addresses, the local user and host
 #            names, the private blocklist, and patent or legal wording (only the approved EMA sentence
 #            and the checkers' own rule lines may name it)
@@ -28,20 +33,20 @@ set -u
 REPO=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "release-check: run inside the repo (or use --repo)"; exit 2; }
 REF=HEAD
 OUT=""
-STEPS="clone,build,ctest,app,bench,docs,scan,tarball,leaks"
+STEPS="clone,build,ctest,app,bench,docs,scan,licence,tarball,leaks"
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF=$2; shift 2 ;;
     --repo) REPO=$(cd "$2" && git rev-parse --show-toplevel) || exit 2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
     --steps) STEPS=$2; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "release-check: unknown option $1"; exit 2 ;;
   esac
 done
 
 # step name -> needs a GPU (1) or not (0)
-declare -A GPU=([clone]=0 [build]=0 [ctest]=0 [app]=0 [bench]=0 [docs]=0 [scan]=0 [tarball]=0 [leaks]=0)
+declare -A GPU=([clone]=0 [build]=0 [ctest]=0 [app]=0 [bench]=0 [docs]=0 [scan]=0 [licence]=0 [tarball]=0 [leaks]=0)
 IFS=, read -r -a SEL <<< "$STEPS"
 for s in "${SEL[@]}"; do
   [ -n "${GPU[$s]+x}" ] || { echo "release-check: unknown step '$s'"; exit 2; }
@@ -111,9 +116,27 @@ step_scan() {
   [ -r "$BLOCKLIST" ] && mkdir -p "$SRC/.git/info" && cp "$BLOCKLIST" "$SRC/.git/info/scan-blocklist"
   cd "$SRC" && nice -n 19 bash scripts/prepush-scan.sh --history
 }
+step_licence() {
+  cd "$SRC" && python3 scripts/spdx-headers.py --repo "$SRC" && python3 scripts/check-patches.py --repo "$SRC"
+}
+# files a release tarball must hold, and paths it must not (export-ignore in .gitattributes)
+MUST_SHIP="LICENSE NOTICE THIRD-PARTY.md README.md COMMIT"
+NOT_SHIPPED='^[^/]+/(\.github/|testing/)|/\.git(ignore|attributes)$|/(results|private)/'
 step_tarball() {
-  git -C "$SRC" archive --format=tar.gz --prefix="open2gpu-$DESC/" -o "$TAR" "$SHA" \
-    && echo "$TAR: $(tar -tzf "$TAR" | grep -vc '/$') files, $(du -h "$TAR" | cut -f1)"
+  local p="open2gpu-$DESC/" list f bad
+  rm -f "$TAR" "$OUT/SHA256SUMS"
+  git -C "$SRC" archive --format=tar.gz --prefix="$p" --add-virtual-file="${p}COMMIT:$SHA"$'\n' -o "$TAR" "$SHA" \
+    || return 1
+  list=$(tar -tzf "$TAR") || return 1
+  for f in $MUST_SHIP; do
+    grep -qxF "$p$f" <<< "$list" || { echo "missing from the tarball: $f"; return 1; }
+  done
+  [ "$(tar -xzOf "$TAR" "${p}COMMIT")" = "$SHA" ] || { echo "COMMIT in the tarball is not $SHA"; return 1; }
+  bad=$(grep -E "$NOT_SHIPPED" <<< "$list" | grep -v "/$" | head -10)
+  [ -z "$bad" ] || { echo "in the tarball but must not ship:"; echo "$bad"; return 1; }
+  (cd "$OUT" && sha256sum "$(basename "$TAR")" > SHA256SUMS) || return 1
+  echo "$TAR: $(grep -vc '/$' <<< "$list") files, $(du -h "$TAR" | cut -f1), commit $SHA"
+  cat "$OUT/SHA256SUMS"
 }
 
 # leaks: every text file of the tarball; prints each hit as file:line: label
@@ -168,10 +191,11 @@ run app clone -- step_app
 run bench clone -- step_bench
 run docs build -- step_docs
 run scan clone -- step_scan
+run licence clone -- step_licence
 run tarball clone -- step_tarball
 run leaks tarball -- step_leaks
 
 echo
-if [ $fail -eq 0 ]; then echo "release-check: PASS ($DESC) — tarball: $TAR"
+if [ $fail -eq 0 ]; then echo "release-check: PASS ($DESC) — tarball: $TAR (SHA256SUMS next to it)"
 else echo "release-check: FAIL ($DESC) — logs in $OUT/logs"; fi
 exit $fail

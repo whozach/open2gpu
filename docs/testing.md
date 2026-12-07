@@ -53,8 +53,14 @@ the pacer's wait on this machine, section 9).
 `scripts/release-check.sh` clones a commit (default `HEAD`) into a fresh
 temporary folder and, from that clean checkout, builds afrtest, runs ctest,
 the app tests, the bench tests, the docs test and `prepush-scan.sh --history`,
-writes a source tarball with `git archive`, and searches the unpacked tarball
-for private strings (home paths, e-mail addresses, patent or legal wording,
+checks the licence tags (`scripts/spdx-headers.py`: every code file says
+`SPDX-License-Identifier`) and `patches/` (`scripts/check-patches.py`),
+writes a source tarball with `git archive` (with a `COMMIT` file holding the
+full hash, which the layer build reads when there is no `.git`, and without
+the `export-ignore` paths of `.gitattributes`: CI workflows, git files, test
+results, private notes), fails if `LICENSE`, `NOTICE`, `THIRD-PARTY.md`,
+`README.md` or `COMMIT` is missing from it, writes `SHA256SUMS` next to it,
+and searches the unpacked tarball for private strings (home paths, e-mail addresses, patent or legal wording,
 the local user and host name, and every entry of the private scan blocklist
 if there is one). It prints PASS, FAIL or SKIP for each step, keeps each
 step's log under `<out>/logs/`, and exits 1 if any step failed. Every step is
