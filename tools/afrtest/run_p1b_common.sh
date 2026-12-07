@@ -4,35 +4,43 @@
 #      O2G_PRERUN,
 #      RAMP_S (1.5), IDLE_GAP (10), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
+#      O2G_AFRTEST (afrtest binary; default build/afrtest/afrtest),
 #      PACER (tick | ema | off; unset = afrtest's default: tick with 2 GPUs, off with 1). Passed to
 #        afrtest as O2G_PACER, so a script's own --pacer for one run still wins. Every run's
 #        pacer is printed and stored (app/summary.json config.pacer).
 #      GPU_SAMPLING (none | 5 | 2 | 1, default none): NVML sampling of the second GPU by the bench runner,
-#        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000.
-#        Set it to the rate the after-reboot sequence's step 3 passed. Needs a bench runner with those
-#        flags (tools/bench from the app branch, b5c87d0 or later).
-#      GUARD_NVML (passed to the guard): default 0 (no NVML query by the guard) with GPU_SAMPLING=none,
-#        else 1. The guard spaces its own queries (GUARD_NVML_GAP, default 5 s, raised here to
+#        none = --no-nvml (sysfs link/AER only; util/VRAM/power not measured), N = --gpu1-interval-ms N000
+#        --nvml-min-ms N000. Gated (sampling_gate.sh): 2 and 1 only when GPU_SAMPLING_CLEARED next to
+#        the stop file (or $O2G_SAMPLING_CLEARED) says step 3 of the after-reboot sequence cleared that
+#        rate (missing = 5), and nothing but none while the stop file exists; else exit 2 before any
+#        NVML call. Needs a bench runner with those flags (tools/bench, b5c87d0 or later).
+#      GUARD_NVML (passed to the guard): always 0 (no NVML query by the guard) with GPU_SAMPLING=none,
+#        else default 1. The guard spaces its own queries (GUARD_NVML_GAP, default 5 s, raised here to
 #        GPU_SAMPLING if that is slower). With GUARD_NVML=1 the runner also waits GPU_SAMPLING s between
 #        the guard's query and the bench (both ways), so the guard's queries and the sampler's together
 #        stay at or below the set rate.
 # SPDX-License-Identifier: MIT
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-B=$ROOT/build/afrtest/afrtest
+B=${O2G_AFRTEST:-$ROOT/build/afrtest/afrtest}
 BENCH=${O2G_BENCH:-$ROOT/tools/bench/o2g-bench}
 export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
-# GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited).
+# GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited; docs/nvml-policy.md).
 GPU_SAMPLING=${GPU_SAMPLING:-none}
 case $GPU_SAMPLING in
   none) SAMPLING_ARGS=(--no-nvml) ;;
   5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))" --nvml-min-ms "$((GPU_SAMPLING * 1000))") ;;
   *) echo "GPU_SAMPLING must be none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
 esac
+source "$ROOT/tools/afrtest/sampling_gate.sh"
+sampling_gate "$GPU_SAMPLING" "${O2G_STOP_FILE:-}"   # exits 2: rate not cleared, or NVML while stopped
 # Guard NVML queries follow the sampling rate (see GUARD_NVML above).
-if [ -z "${GUARD_NVML:-}" ]; then
-  case $GPU_SAMPLING in none) GUARD_NVML=0 ;; *) GUARD_NVML=1 ;; esac
+if [ "$GPU_SAMPLING" = none ]; then
+  [ "${GUARD_NVML:-0}" = 0 ] || echo "note: GUARD_NVML=$GUARD_NVML ignored: GPU_SAMPLING=none makes no NVML query"
+  GUARD_NVML=0
+else
+  GUARD_NVML=${GUARD_NVML:-1}
 fi
 export GUARD_NVML
 # The guard's own spacing between its queries: never faster than the sampling rate.
@@ -40,7 +48,7 @@ if [ "$GPU_SAMPLING" != none ] && [ "${GUARD_NVML_GAP:-5}" -lt "$GPU_SAMPLING" ]
 export GUARD_NVML_GAP=${GUARD_NVML_GAP:-5}
 NVML_GAP=0
 [ "$GUARD_NVML" = 0 ] || [ "$GPU_SAMPLING" = none ] || NVML_GAP=$GPU_SAMPLING
-echo "gpu sampling: ${GPU_SAMPLING}; guard NVML queries: $([ "$GUARD_NVML" = 0 ] && echo off || echo "on, ${NVML_GAP} s apart from the sampler")"
+echo "gpu sampling: ${GPU_SAMPLING} (cleared down to ${SAMPLING_CLEARED} s); guard NVML queries: $([ "$GUARD_NVML" = 0 ] && echo off || echo "on, ${NVML_GAP} s apart from the sampler")"
 BENCH_HELP=$("$BENCH" run --help 2>&1 || true)
 case $BENCH_HELP in
   *--no-nvml*--gpu1-interval-ms*|*--gpu1-interval-ms*--no-nvml*) ;;

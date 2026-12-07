@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 19 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health
+ctest --test-dir build/afrtest          # 20 tests: core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report, docs, frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -19,6 +19,7 @@ ctest --test-dir build/afrtest          # 19 tests: core, edge, soak, firewall, 
 | `o2g_soak` | `core/tests/soak.cpp` | ~0.2 s | 10 simulated minutes, 4 runs (section 3) |
 | `o2g_pacer_firewall` | `core/tests/pacer_firewall.sh` | <0.1 s | source check: pacing code reads no per-GPU time; the platform wait decides no time |
 | `afrtest_pacer_cli` | `tools/afrtest/test_pacer_cli.sh` | <0.5 s | 33 pacer settings cases (flags and environment) |
+| `afrtest_runners` | `tools/afrtest/test_runners.py` | ~20 s | the runners' GPU sampling policy ([nvml-policy.md](nvml-policy.md)): `run_f5.sh`, `run_p1b_common.sh` and `run-afr-compare.sh` run with the real bench code on the fake NVML library and a fake sysfs, a fake `nvidia-smi`, guard and afrtest, every call logged; the default run makes 0 NVML calls (0 to GPU1); rates `GPU_SAMPLING_CLEARED` has not cleared, and any NVML while the stop file exists, are refused with exit 2 and 0 calls; `GUARD_NVML` is 0 under `none`; the guard's query stays `GPU_SAMPLING` s from the sampler (34 cases) |
 | `afrtest_args_fuzz` | `tools/afrtest/test_args_fuzz.py` | ~5 s | 3,652 command lines exit 0 or 2 cleanly |
 | `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
 | `afrtest_docs` | `tools/afrtest/test_docs.py` | <1 s | the user docs are real: every `O2G_*` name is read by the code, every option and command line parses (`--print-config`, no Vulkan driver), documented values and defaults, the app's `env` dry run, links and anchors, quoted figures are in their cited result file |

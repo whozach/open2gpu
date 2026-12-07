@@ -18,7 +18,7 @@ on a GPU yet. Commands are relative to the repository root.
 - The test lead has started this slot; the GPU lock is held for the whole series;
   the idle-pair flag exists; the stop file does not exist.
 - Build and CPU tests: `cmake --build build/afrtest`, then
-  `ctest --test-dir build/afrtest` passes (19 tests; list in `docs/testing.md`).
+  `ctest --test-dir build/afrtest` passes (20 tests; list in `docs/testing.md`).
   All CPU only; the command-line tests run with no Vulkan driver.
 - Environment for every runner below:
 
@@ -27,8 +27,8 @@ on a GPU yet. Commands are relative to the repository root.
 | `O2G_GUARD` | the team's guard script (pre/post around every run; post looks again 2 s and 10 s after the end) |
 | `O2G_STOP_FILE` | the team's stop file (no run starts while it exists) |
 | `O2G_BENCH` | a bench runner with `--no-nvml` / `--gpu1-interval-ms` |
-| `GPU_SAMPLING` | from step 3 above (the runners' default is `none`) |
-| `GUARD_NVML` | leave unset: the runners set it to 0 with `GPU_SAMPLING=none` (the guard makes no NVML query; it still checks the bus, the journal and AER), else 1. The guard spaces its own queries by `GUARD_NVML_GAP` (5 s; the runners raise it to `GPU_SAMPLING` if slower): pre 1 + post 2 queries per run (+0 and +10 s; the +2 s look is journal and sysfs). With `GUARD_NVML=1` the runners keep `GPU_SAMPLING` s between the guard's query and the bench's, both ways |
+| `GPU_SAMPLING` | from step 3 above (the runners' default is `none`). `2` and `1` run only when `GPU_SAMPLING_CLEARED` next to the stop file says step 3 cleared that rate (one word, `5`, `2` or `1`; missing = `5`); anything but `none` is refused while the stop file exists. Refusals exit 2 before any NVML call |
+| `GUARD_NVML` | leave unset: the runners always set it to 0 with `GPU_SAMPLING=none` (the guard makes no NVML query; it still checks the bus, the journal and AER), else 1 by default. The guard spaces its own queries by `GUARD_NVML_GAP` (5 s; the runners raise it to `GPU_SAMPLING` if slower): pre 1 + post 2 queries per run (+0 and +10 s; the +2 s look is journal and sysfs). With `GUARD_NVML=1` the runners keep `GPU_SAMPLING` s between the guard's query and the bench's, both ways |
 | `RAMP_S` | `1.5` (load ramps up and down over 1.5 s; no device creation or big allocation at the edges) |
 | `IDLE_GAP` | `10` (s of idle between runs, at least) |
 

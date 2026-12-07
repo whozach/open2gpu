@@ -23,11 +23,25 @@
 #   Stop file: while $O2G_GPU_STOP_FILE (default: GPU_STOP in the folder above the guard's folder)
 #   exists, nothing starts, and the series ends before its next GPU run.
 #   --gap-seconds N    idle time between GPU runs (default 10)
+# Env:   GPU_SAMPLING (docs/nvml-policy.md: no NVML call to GPU1 unless asked)
+#          none   no NVML at all: `--no-nvml` (sysfs link/AER only; util/VRAM/power not measured) (default)
+#          gpu0   NVML for GPU0 only; GPU1 from sysfs (link from the port above, AER)
+#          5|2|1  seconds between NVML samples of GPU1: `--gpu1-interval-ms N000 --nvml-min-ms N000`.
+#                 2 and 1 only when GPU_SAMPLING_CLEARED next to the stop file ($O2G_SAMPLING_CLEARED
+#                 overrides the path) says the after-reboot sequence cleared that rate (missing = 5);
+#                 anything but none refused while the stop file exists. Refusals exit 2, before any NVML call.
+#        GUARD_NVML (passed to the guard): always 0 with none and gpu0 (the guard's nvidia-smi query asks
+#          both GPUs); default 1 with 5|2|1, with GUARD_NVML_GAP raised to GPU_SAMPLING and GPU_SAMPLING s
+#          kept between the guard's query and the bench's sampler, both ways.
+#        O2G_BENCH (bench runner; default o2g-bench next to this script)
+# The guard runs from this script around each bench run (the bench gets --no-guard).
+# Exit: 0 done, 2 usage or sampling refused, 3 another GPU test running, 4 calibration failed,
+#       5 a run failed, 6 stop file or guard said stop/refused.
 # Output: DIR/<run>/ (o2g-bench run folders), DIR/results.md (table + settings), stdout.
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-BENCH="$HERE/o2g-bench"
+BENCH=${O2G_BENCH:-$HERE/o2g-bench}
 
 AFRTEST="$ROOT/build/afrtest/afrtest"; SIZE=2560x1440; FRAMES=600; WARMUP=60; TARGET=12; STEPS=""
 RUNS="gpu1 gpu0 afr"; AFR_ARGS="--gpus gpu0,gpu1"; OUT=""; FORCE=0; GUARD=${O2G_GPU_GUARD:-}; GAP=10
@@ -46,7 +60,7 @@ while [[ $# -gt 0 ]]; do
         --guard) GUARD=$2; shift 2 ;;
         --no-guard) GUARD=none; shift ;;
         --gap-seconds) GAP=$2; shift 2 ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -54,21 +68,29 @@ done
 OUT=${OUT:-bench-runs/afr-compare-$(date +%Y%m%d-%H%M%S)}
 [[ -n $GUARD ]] || { echo "no GPU guard: pass --guard PATH or set O2G_GPU_GUARD (or --no-guard)" >&2; exit 2; }
 [[ $GUARD == none || -x $GUARD ]] || { echo "GPU guard not executable: $GUARD" >&2; exit 2; }
-if [[ $GUARD == none ]]; then BENCH_GUARD=(--no-guard); else BENCH_GUARD=(--guard "$GUARD"); fi
-# GPU sampling policy (docs/nvml-policy.md: no NVML call to GPU1 unless asked):
-#   GPU_SAMPLING=gpu0   NVML for GPU0 only; GPU1 from sysfs (link from the port above, AER) (default)
-#   GPU_SAMPLING=none   no NVML at all: `--no-nvml` (sysfs link/AER only; util/VRAM/power not measured)
-#   GPU_SAMPLING=5|2|1  seconds between NVML samples of GPU1: `--gpu1-interval-ms N000`; 2 and 1 also
-#                       lower the minimum (`--nvml-min-ms`): only once the bring-up has cleared that rate
-GPU_SAMPLING=${GPU_SAMPLING:-gpu0}
+# GPU sampling policy (Env above; docs/nvml-policy.md).
+GPU_SAMPLING=${GPU_SAMPLING:-none}
 case $GPU_SAMPLING in
-    gpu0) SAMPLING_ARGS=() ;;
     none) SAMPLING_ARGS=(--no-nvml) ;;
+    gpu0) SAMPLING_ARGS=() ;;
     5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))" --nvml-min-ms "$((GPU_SAMPLING * 1000))") ;;
-    *) echo "GPU_SAMPLING must be gpu0|none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
+    *) echo "GPU_SAMPLING must be none|gpu0|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
 esac
 STOPF=${O2G_GPU_STOP_FILE:-}
 [[ -z $STOPF && $GUARD != none ]] && STOPF="$(cd "$(dirname "$GUARD")/.." && pwd)/GPU_STOP"
+source "$ROOT/tools/afrtest/sampling_gate.sh"
+sampling_gate "$GPU_SAMPLING" "$STOPF"   # exits 2: rate not cleared, or NVML while stopped
+case $GPU_SAMPLING in
+    none|gpu0)
+        [[ ${GUARD_NVML:-0} == 0 ]] || echo "note: GUARD_NVML=$GUARD_NVML ignored: the guard's query would ask GPU1 (GPU_SAMPLING=$GPU_SAMPLING)"
+        GUARD_NVML=0 ;;
+    *) GUARD_NVML=${GUARD_NVML:-1}
+       (( ${GUARD_NVML_GAP:-5} >= GPU_SAMPLING )) || GUARD_NVML_GAP=$GPU_SAMPLING ;;
+esac
+export GUARD_NVML GUARD_NVML_GAP=${GUARD_NVML_GAP:-5}
+NVML_GAP=0
+[[ $GUARD_NVML == 0 || $GUARD == none || $GPU_SAMPLING == none || $GPU_SAMPLING == gpu0 ]] || NVML_GAP=$GPU_SAMPLING
+echo "== gpu sampling: $GPU_SAMPLING (cleared down to ${SAMPLING_CLEARED} s); guard NVML queries: $([[ $GUARD_NVML == 0 ]] && echo off || echo "on, ${NVML_GAP} s apart from the sampler")"
 stop_set() { [[ -n $STOPF && -e $STOPF ]] && { echo "GPU_STOP is set ($STOPF): no GPU run starts" >&2; return 0; }; return 1; }
 stop_set && exit 6
 mkdir -p "$OUT"
@@ -104,7 +126,7 @@ if [[ -z $STEPS ]]; then
     "$AFRTEST" --gpu gpu1 --size "$SIZE" --target-ms "$TARGET" --frames 30 --warmup 10 --out "$cal" > "$cal/log" 2>&1 || calrc=$?
     if [[ $GUARD != none ]]; then
         grc=0; "$GUARD" post "$cal" || grc=$?; echo "guard rc=$grc" > "$cal/guard.rc"
-        (( grc >= 3 )) && { echo "GPU guard says STOP after calibration (rc=$grc): series ended, report it" >&2; exit 6; }
+        if (( grc >= 3 )); then echo "GPU guard says STOP after calibration (rc=$grc): series ended, report it" >&2; exit 6; fi
     fi
     (( calrc == 0 )) || { cat "$cal/log" >&2; exit 4; }
     STEPS=$(sed -n 's/^calibrate: using steps \([0-9]*\).*/\1/p' "$cal/log" | tail -1)
@@ -129,14 +151,23 @@ for r in $RUNS; do
     if (( did_gpu_run )); then echo "== idle ${GAP} s before the next GPU run"; sleep "$GAP"; fi
     stop_set && exit 6
     echo "== run $r: afrtest ${args[*]} ${common[*]}"
+    if [[ $GUARD != none ]]; then
+        mkdir -p "$OUT/$r"
+        "$GUARD" pre "$OUT/$r" > "$OUT/$r/guard.pre.txt" 2>&1 || { cat "$OUT/$r/guard.pre.txt" >&2; echo "GPU guard refused run $r" >&2; exit 6; }
+    fi
+    (( NVML_GAP == 0 )) || sleep "$NVML_GAP"   # keep the guard's query and the sampler's apart
     set +e
-    "$BENCH" run "${BENCH_GUARD[@]}" "${SAMPLING_ARGS[@]}" --label "$r" --out "$OUT/$r" --mode "$mode" --scene "afrtest-steps$STEPS" --resolution "$SIZE" \
+    "$BENCH" run --no-guard "${SAMPLING_ARGS[@]}" --label "$r" --out "$OUT/$r" --mode "$mode" --scene "afrtest-steps$STEPS" --resolution "$SIZE" \
         --idle-seconds 1 -- "$AFRTEST" "${args[@]}" "${common[@]}" > "$OUT/$r.out" 2>&1
     brc=$?
     set -e
-    sed -n '/^frames /,/^$/p; /^guard rc=/p' "$OUT/$r.out"
+    (( NVML_GAP == 0 )) || sleep "$NVML_GAP"
     did_gpu_run=1
-    if (( brc == 3 )); then echo "GPU guard says STOP after run $r: series ended, report it" >&2; exit 6; fi
+    sed -n '/^frames /,/^$/p' "$OUT/$r.out"
+    if [[ $GUARD != none ]]; then
+        grc=0; "$GUARD" post "$OUT/$r" > "$OUT/$r/guard.post.txt" 2>&1 || grc=$?; echo "guard rc=$grc" | tee "$OUT/$r/guard.rc"
+        if (( grc >= 3 )); then cat "$OUT/$r/guard.post.txt" >&2; echo "GPU guard says STOP after run $r (rc=$grc): series ended, report it" >&2; exit 6; fi
+    fi
     if [[ ! -f $OUT/$r/summary.json ]]; then tail -5 "$OUT/$r.out" >&2; echo "run $r did not start (guard or setup), see $OUT/$r.out" >&2; exit 5; fi
     if ! python3 -c "import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s.get('avg_fps') and s['run']['exit_code']==0 else 1)" "$OUT/$r/summary.json"; then
         echo "run $r failed; see $OUT/$r/stdout.log" >&2; exit 5

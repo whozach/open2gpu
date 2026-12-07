@@ -134,9 +134,15 @@ forever while a process is stuck in the driver): check it before publishing a re
 tools/bench/run-afr-compare.sh                      # from the repo root, after building afrtest
 tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
 ```
-0. `GPU_SAMPLING=gpu0|none|5|2|1` (default `gpu0`: NVML for GPU0 only, GPU1 from sysfs) becomes nothing,
-   `--no-nvml` or `--gpu1-interval-ms N000` (2 and 1 with `--nvml-min-ms N000`) for every run (same names
-   as the testers' sampling policy); `tools/afrtest/run_p1b_common.sh` does the same (default `none`).
+0. `GPU_SAMPLING=none|gpu0|5|2|1` (default `none`: no NVML at all) becomes `--no-nvml`, nothing (NVML for
+   GPU0 only, GPU1 from sysfs) or `--gpu1-interval-ms N000 --nvml-min-ms N000` for every run (same names
+   as the testers' sampling policy); `tools/afrtest/run_p1b_common.sh` does the same (no `gpu0`). `2` and `1`
+   only when `GPU_SAMPLING_CLEARED` next to the stop file (`$O2G_SAMPLING_CLEARED` overrides the path) says
+   the after-reboot sequence cleared that rate (missing = `5`); anything but `none` is refused while the
+   stop file exists; both refusals exit 2 before any NVML call (`tools/afrtest/sampling_gate.sh`).
+   `GUARD_NVML` is 0 with `none` and `gpu0` (the guard's query asks both GPUs), else 1 by default, with
+   `GPU_SAMPLING` s kept between the guard's query and the bench's sampler; the script runs the guard
+   itself around each bench run for that.
    Needs a guard: `--guard PATH` or `$O2G_GPU_GUARD`; `--no-guard` only on purpose. The calibration
    run and every measured run are wrapped in `pre`/`post`; post rc >= 3 stops the series (exit 6).
    `--gap-seconds N` (default 10) of idle time separates GPU runs.
