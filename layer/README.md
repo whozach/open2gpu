@@ -412,12 +412,19 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   (`docs/link-aer-risks.md` item 7). Presents of the old swapchain's images
   are no longer crossed. A different size makes new stand-ins and a new link.
   Counted in `linkReuses`.
-- **Layouts on GPU1.** The stand-ins start in `PRESENT_SRC_KHR`, the layout a
-  game frame leaves a swapchain image in [guess: for a stand-in the game
-  never sees, the layout its frame's commands leave; commands are not copied
-  into the twin yet]. Per crossing, on the twin's queue in order after the
-  frame: a barrier to `TRANSFER_SRC_OPTIMAL`, FrameLink's copy-out into the
-  ring, a barrier back. These barrier command buffers are recorded once
+- **Layouts on GPU1.** The stand-ins start in `PRESENT_SRC_KHR` (one barrier
+  from `UNDEFINED` when the link is made), the layout a game frame leaves a
+  swapchain image in: a game must move the image to `PRESENT_SRC_KHR` before
+  it presents, and the content slice replays the game's barriers on the
+  stand-in, so a replayed frame ends there too. Per crossing, on the twin's
+  queue in order after the frame: a barrier to `TRANSFER_SRC_OPTIMAL`,
+  FrameLink's copy-out into the ring, a barrier back. The fake driver checks
+  this chain as the commands run (`O2G_FAKE_ICD_EXEC=1`: every barrier's old
+  layout, every clear's and copy's layout, and `PRESENT_SRC_KHR` at each
+  present; a wrong one counts as misuse), so the probe's content cases
+  (misuse 0) cover the stand-ins, the copy-in into the swapchain image and the
+  layout it is presented in. Not covered: a game presenting from
+  `SHARED_PRESENT_KHR` (shared presentable images). These barrier command buffers are recorded once
   (simultaneous use) and signal the adapter's own timeline, which the
   adapter's drain waits too.
 - **A GPU1 frame's present** (routing on and the frame's last batch ran on
@@ -627,8 +634,11 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   test above. With
   `O2G_FAKE_ICD_EXEC=1` the fake driver checks that every command's objects
   belong to the command buffer's device (misuse is counted and the command
-  dropped), and `O2G_FAKE_ICD_PRESENT_LOG` writes each presented image's
-  colour: the probe's content cases use both.
+  dropped) and tracks image layouts as the commands run (a barrier from the
+  wrong old layout, a clear or copy in the wrong layout, or a present of an
+  image not in `PRESENT_SRC_KHR` is misuse too), and
+  `O2G_FAKE_ICD_PRESENT_LOG` writes each presented image's colour: the
+  probe's content cases use both.
 
 ```sh
 cmake -S layer -B build/layer -G Ninja

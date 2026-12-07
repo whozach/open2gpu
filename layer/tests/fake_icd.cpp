@@ -15,7 +15,13 @@
 //                                  cannot be mapped), as has imported host memory;
 //                                  swapchains allow transfer source. A command that
 //                                  names an object of another device is not recorded and is
-//                                  counted as misuse (o2gFakeIcdMisuse).
+//                                  counted as misuse (o2gFakeIcdMisuse). Image layouts are
+//                                  tracked per image as the commands run (an image starts in
+//                                  its initial layout, a swapchain's in UNDEFINED): a barrier
+//                                  whose old layout is neither UNDEFINED nor the image's, a
+//                                  clear or copy naming another layout than the image's, and a
+//                                  present of an image not in PRESENT_SRC_KHR count as misuse
+//                                  too (and in o2gFakeIcdLayoutErrors).
 //   O2G_FAKE_ICD_PRESENT_LOG=<file> (with EXEC) one line per presented image: its colour
 //                                  as rrggbb and the misuse count so far
 //   O2G_FAKE_ICD_CORRUPT=1         (with EXEC) copies write a wrong first byte (buffer to
@@ -362,7 +368,7 @@ bool waitOk(VkSemaphore s, uint64_t v) {
 // Only swapchain images hold a colour (set by a clear); only memory the fake
 // allocated itself (not imported host memory) has bytes behind it.
 struct Op {
-    enum Kind { Clear, ToBuffer, FromBuffer, ImageToImage, BufferToBuffer, Timestamp, QueryReset, Fill, Update } kind = Clear;
+    enum Kind { Clear, ToBuffer, FromBuffer, ImageToImage, BufferToBuffer, Timestamp, QueryReset, Fill, Update, Layout } kind = Clear;
     uint64_t image = 0;   // the cleared image, the copy's image, or the destination of ImageToImage
     uint64_t source = 0;  // ImageToImage: the source image
     float colour[4] = {};
@@ -375,6 +381,9 @@ struct Op {
     VkDeviceSize offset = 0, size = 0;  // Fill, Update: the range of `buffer` (size VK_WHOLE_SIZE: to its end)
     uint32_t value = 0;                 // Fill: the 4-byte word
     std::vector<uint8_t> bytes;         // Update: the bytes (copied when recorded, as the API does)
+    // the layout the command names for image (Layout: the barrier's new layout) and for source
+    // (Layout: the barrier's old layout)
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED, sourceLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 std::map<const void*, std::vector<Op>> gOps;             // per command buffer (under gObjLock)
 std::map<uint64_t, std::array<uint8_t, 4>> gImageBytes;            // swapchain image -> its texel bytes
@@ -390,6 +399,24 @@ std::map<uint64_t, bool> gBufferHostOk;                  // buffer -> created fo
 std::atomic<int> gBadBinds{0};                           // binds the API forbids (counted as misuse too)
 std::atomic<int> gMisuse{0};                             // commands that named another device's object
 uint64_t hkey(const void* p) { return reinterpret_cast<uint64_t>(p); }
+std::map<uint64_t, VkImageLayout> gLayout;               // image -> its layout as the commands ran
+std::atomic<int> gLayoutErrors{0};                       // commands and presents in the wrong layout
+// EXEC: a command or present uses img in layout `want` (caller holds gObjLock).
+void layoutUse(uint64_t img, VkImageLayout want) {
+    auto it = gLayout.find(img);
+    if (it == gLayout.end() || it->second == want) return;
+    gLayoutErrors++;
+    gMisuse++;
+}
+// EXEC: one image barrier, recorded to run at submit (caller holds gObjLock).
+void recordLayout(const void* cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    Op op;
+    op.kind = Op::Layout;
+    op.image = hkey(img);
+    op.sourceLayout = from;
+    op.layout = to;
+    gOps[cb].push_back(op);
+}
 // The bytes behind a memory object (allocated by the fake, or imported host memory); null if none.
 uint8_t* memBytes(uint64_t m, VkDeviceSize& size) {
     auto b = gBacking.find(m);
@@ -416,6 +443,15 @@ void runOps(VkCommandBuffer cb) {
     auto it = gOps.find(cb);
     if (it == gOps.end()) return;
     for (const Op& op : it->second) {
+        if (op.kind == Op::Layout) {  // UNDEFINED as the old layout discards: any layout is fine
+            auto l = gLayout.find(op.image);
+            if (l == gLayout.end()) continue;
+            if (op.sourceLayout != VK_IMAGE_LAYOUT_UNDEFINED && op.sourceLayout != l->second) gLayoutErrors++, gMisuse++;
+            l->second = op.layout;
+            continue;
+        }
+        if (op.kind == Op::Clear || op.kind == Op::ToBuffer || op.kind == Op::FromBuffer) layoutUse(op.image, op.layout);
+        if (op.kind == Op::ImageToImage) layoutUse(op.source, op.sourceLayout), layoutUse(op.image, op.layout);
         if (op.kind == Op::Clear) {
             auto f = gImageBgra.find(op.image);
             if (f == gImageBgra.end()) continue;
@@ -669,6 +705,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice dev, const VkImageCreateInfo
         gImageBytes[hkey(i)] = {0, 0, 0, 0};
         gImageBgra[hkey(i)] = ci && ci->format == VK_FORMAT_B8G8R8A8_UNORM;
         gOwner[hkey(i)] = ownerId(dev);
+        gLayout[hkey(i)] = ci ? ci->initialLayout : VK_IMAGE_LAYOUT_UNDEFINED;
     }
     gImages++;
     *out = reinterpret_cast<VkImage>(i);
@@ -683,6 +720,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice, VkImage i, const VkAllocationC
         gImageBytes.erase(hkey(i));
         gImageBgra.erase(hkey(i));
         gOwner.erase(hkey(i));
+        gLayout.erase(hkey(i));
     }
     delete reinterpret_cast<uint64_t*>(i);
 }
@@ -872,9 +910,10 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
     if (!execMode()) return;
     std::lock_guard<std::mutex> lk(gObjLock);
     for (uint32_t i = 0; i < nb; ++i) sameDevice(cb, {hkey(bb[i].buffer)});
-    for (uint32_t i = 0; i < ni; ++i) sameDevice(cb, {hkey(ib[i].image)});
+    for (uint32_t i = 0; i < ni; ++i)
+        if (sameDevice(cb, {hkey(ib[i].image)})) recordLayout(cb, ib[i].image, ib[i].oldLayout, ib[i].newLayout);
 }
-VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage img, VkImageLayout, const VkClearColorValue* c,
+VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearColorValue* c,
                                               uint32_t, const VkImageSubresourceRange*) {
     logCall("CmdClearColorImage");
     if (!execMode()) return;
@@ -883,6 +922,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage img, V
     Op op;
     op.kind = Op::Clear;
     op.image = hkey(img);
+    op.layout = layout;
     std::memcpy(op.colour, c->float32, sizeof op.colour);
     gOps[cb].push_back(op);
 }
@@ -961,9 +1001,12 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDepen
     if (!execMode() || !di) return;
     std::lock_guard<std::mutex> lk(gObjLock);
     for (uint32_t i = 0; i < di->bufferMemoryBarrierCount; ++i) sameDevice(cb, {hkey(di->pBufferMemoryBarriers[i].buffer)});
-    for (uint32_t i = 0; i < di->imageMemoryBarrierCount; ++i) sameDevice(cb, {hkey(di->pImageMemoryBarriers[i].image)});
+    for (uint32_t i = 0; i < di->imageMemoryBarrierCount; ++i) {
+        const VkImageMemoryBarrier2& b = di->pImageMemoryBarriers[i];
+        if (sameDevice(cb, {hkey(b.image)})) recordLayout(cb, b.image, b.oldLayout, b.newLayout);
+    }
 }
-VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage img, VkImageLayout, VkBuffer buf, uint32_t n,
+VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage img, VkImageLayout layout, VkBuffer buf, uint32_t n,
                                                 const VkBufferImageCopy* regions) {
     logCall("CmdCopyImageToBuffer");
     gCopiesOut++;
@@ -974,12 +1017,13 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage img,
         Op op;
         op.kind = Op::ToBuffer;
         op.image = hkey(img);
+        op.layout = layout;
         op.buffer = hkey(buf);
         op.region = regions[i];
         gOps[cb].push_back(op);
     }
 }
-VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage img, VkImageLayout,
+VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage img, VkImageLayout layout,
                                                 uint32_t n, const VkBufferImageCopy* regions) {
     logCall("CmdCopyBufferToImage");
     gCopiesIn++;
@@ -990,12 +1034,14 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf
         Op op;
         op.kind = Op::FromBuffer;
         op.image = hkey(img);
+        op.layout = layout;
         op.buffer = hkey(buf);
         op.region = regions[i];
         gOps[cb].push_back(op);
     }
 }
-VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout, VkImage dst, VkImageLayout,
+VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout srcLayout, VkImage dst,
+                                        VkImageLayout dstLayout,
                                         uint32_t n, const VkImageCopy*) {
     logCall("CmdCopyImage");
     if (!execMode() || n == 0) return;
@@ -1005,6 +1051,8 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImage
     op.kind = Op::ImageToImage;
     op.source = hkey(src);
     op.image = hkey(dst);
+    op.sourceLayout = srcLayout;
+    op.layout = dstLayout;
     gOps[cb].push_back(op);
 }
 VKAPI_ATTR void VKAPI_CALL CmdO2gTestFutureCommand(VkCommandBuffer) { logCall("CmdO2gTestFutureCommand"); }
@@ -1065,6 +1113,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice dev, const VkSwapchai
             gImageBgra[i] = ci->imageFormat == VK_FORMAT_B8G8R8A8_UNORM;
             gImageBytes[i] = {0, 0, 0, 0};
             gOwner[i] = ownerId(dev);
+            gLayout[i] = VK_IMAGE_LAYOUT_UNDEFINED;  // a new swapchain's images
         }
     }
     gSwapchains++;
@@ -1116,6 +1165,12 @@ VKAPI_ATTR void VKAPI_CALL DestroySurfaceKHR(VkInstance, VkSurfaceKHR s, const V
 VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue, const VkPresentInfoKHR* pi) {
     logCall("QueuePresentKHR");
     gPresents++;
+    if (execMode() && pi && pi->pSwapchains && pi->pImageIndices) {  // a presented image is in PRESENT_SRC_KHR
+        std::lock_guard<std::mutex> lk(gObjLock);
+        for (uint32_t i = 0; i < pi->swapchainCount; ++i)
+            layoutUse(reinterpret_cast<Swapchain*>(pi->pSwapchains[i])->images[pi->pImageIndices[i] % 3],
+                      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    }
     const char* path = std::getenv("O2G_FAKE_ICD_PRESENT_LOG");
     if (execMode() && path && pi && pi->pSwapchains && pi->pImageIndices) {
         std::lock_guard<std::mutex> lk(gObjLock);
@@ -1282,6 +1337,7 @@ O2G_EXPORT int o2gFakeIcdBarriers2() { return gBarriers2.load(); }
 O2G_EXPORT int o2gFakeIcdHostImports() { return gHostImportsSeen.load(); }
 O2G_EXPORT int o2gFakeIcdLostSubmits() { return gLostSubmits.load(); }
 O2G_EXPORT int o2gFakeIcdMisuse() { return gMisuse.load(); }  // EXEC: commands that named another device's object
+O2G_EXPORT int o2gFakeIcdLayoutErrors() { return gLayoutErrors.load(); }  // EXEC: wrong layouts (also in misuse)
 O2G_EXPORT int o2gFakeIcdQueueSubmits(int dev, int index) { return gQueueSubmits[dev & 3][index & 1].load(); }
 O2G_EXPORT const char* o2gFakeIcdCallLog() {
     std::lock_guard<std::mutex> lk(gLogLock);
