@@ -26,6 +26,7 @@ struct State {
     std::map<std::string, Dev> devs;  // NVML bus id ("00000000:0a:00.0") -> device
     bool failInit = false;
     int inits = 0;
+    unsigned initCalls = 0;  // nvmlInit_v2 calls since the last reset
 };
 State& st() {
     static State s;
@@ -68,6 +69,7 @@ FAKE_API void o2gFakeNvmlReset() {
     std::lock_guard<std::mutex> lk(s.mu);
     s.devs.clear();
     s.failInit = false;
+    s.initCalls = 0;
 }
 FAKE_API void o2gFakeNvmlFailInit(int fail) {
     State& s = st();
@@ -103,10 +105,18 @@ FAKE_API unsigned o2gFakeNvmlCalls(const char* busId) {
     return it == s.devs.end() ? 0 : it->second.calls;
 }
 
+// nvmlInit_v2 calls since the last reset (a sampler that must not load NVML).
+FAKE_API unsigned o2gFakeNvmlInitCalls() {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.initCalls;
+}
+
 // ---- NVML ------------------------------------------------------------------
 FAKE_API int nvmlInit_v2() {
     State& s = st();
     std::lock_guard<std::mutex> lk(s.mu);
+    ++s.initCalls;
     if (s.failInit) return 9;  // NVML_ERROR_DRIVER_NOT_LOADED
     ++s.inits;
     return kOk;

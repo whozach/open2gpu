@@ -140,6 +140,7 @@ int streamOn(RawInstance& ri, RawDevice& g0, RawDevice& g1, const KV& kv, Stream
 
     std::vector<uint64_t> ticketOf;
     std::vector<int> genAt;
+    LinkReader links;  // GPU1's link at submit, from the port above, at most one read a second
     std::vector<int64_t> tSub;
     std::vector<link::Timing> tim;
     size_t nextTimed = 0;
@@ -165,7 +166,7 @@ int streamOn(RawInstance& ri, RawDevice& g0, RawDevice& g1, const KV& kv, Stream
             if (core::monotonicNs() >= tEnd) break;
             const uint32_t s = uint32_t(n % slots);
             LinkState ls;
-            readLink(g1.pci, ls);
+            links.read(g1.pci, ls);
             genAt.push_back(ls.curGen);
             tSub.push_back(core::monotonicNs());
             VkCommandBuffer cb = rcb[s];

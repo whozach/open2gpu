@@ -32,7 +32,7 @@ ctest --test-dir build/afrtest          # 19 tests: core, edge, soak, firewall, 
 | `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
 | `o2g_platform_tests` | `core/tests/platform_tests.cpp` | ~0.1 s | the platform layer (section 9): the pacer's wait on a fake clock (late, early and exact timers, spin window, passed deadlines, 1,000 random deadlines: never early), counter-to-ns conversion, Windows timer due times, the real clock and timer, shared file mappings, host memory for GPU imports (page rounding, alignment, zeroed, the lock held or explained) |
 | `o2g_link_unit` | `core/link/tests/teardown_unit.cpp` | <1 s | the link's teardown order on a fake Vulkan driver (not linked to libvulkan) |
-| `o2g_link_health_unit` | `core/link/tests/health_unit.cpp` | <0.1 s | link health and the stop rule on a fake `/sys` tree and a fake NVML library (`tests/fake_nvml.cpp`; never the system's NVML): AER and replay counters, the NVML read interval, call counts, the NVML loader, `GpuMonitor` ([windows-link.md](windows-link.md)) |
+| `o2g_link_health_unit` | `core/link/tests/health_unit.cpp` | <0.1 s | link health and the stop rule on a fake `/sys` tree and a fake NVML library (`tests/fake_nvml.cpp`; never the system's NVML): AER and replay counters, the NVML read interval, call counts, the NVML loader; the link state from the port above the GPU (`readLinkAt`, `LinkReader`: the maximum once, at most one read a second, never the GPU's own `current_link_*`); `GpuMonitor`: no NVML (not even loaded) by default, refused intervals, NVML calls per GPU and per interval ([windows-link.md](windows-link.md)) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.
@@ -248,7 +248,6 @@ floor up, which gives the same result as before with 2 GPUs.
 |---|---|---|
 | afrtest frame loop on GPUs (submit, copy, wait, hash), `--latest-ready` and `--unshown` at run time | needs GPUs | GPU plan sections 2 and 2b; core logic is in sections 1-2 above |
 | `afr/cpu_transport.h`, `core/link` (`FrameLink`, paired allocation, keep-alive) | needs two Vulkan devices | `o2g_link_test` (two GPUs, not in ctest) |
-| `link/gpu_monitor.h` (`readLink` reads `/sys/bus/pci/devices` directly, NVML by `dlopen`) | path is fixed; no fake sysfs hook | none yet |
 | `vk/device.h`, `vk/resources.h` (including the GPU clock calibration to `monotonicNs()`) | need a Vulkan device | afrtest and link test runs |
 | the platform layer on Windows itself | no Windows machine in the tests | Wine runs (section 9); not the same as Windows |
 | the bench runner (`tools/bench`) | another builder's tool | its own tests |

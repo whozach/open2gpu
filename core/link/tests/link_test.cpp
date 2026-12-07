@@ -303,8 +303,11 @@ static int cmdStream(const Args& a) {
     }
 
     o2g::GpuMonitor mon;
-    mon.start({g0.gpu().pci.str(), g1.gpu().pci.str()}, 100, true);
+    // link state from the port above each GPU, no NVML (docs/link-aer-risks.md items 1 and 3)
+    // (the defaults cannot be refused: no NVML to load, intervals within the limits)
+    (void)mon.start({g0.gpu().pci.str(), g1.gpu().pci.str()}, o2g::MonitorOptions{});
     const std::string pci1 = g1.gpu().pci.str();
+    o2g::LinkReader links;  // GPU1's link at submit: at most one read a second
 
     VkSemaphore renderTl = core::createTimelineSemaphore(g1);
     std::vector<VkCommandBuffer> rcb(slots);
@@ -346,7 +349,7 @@ static int cmdStream(const Args& a) {
             if (core::monotonicNs() >= tStop) break;
             uint32_t s = uint32_t(n % slots);
             o2g::LinkState ls;
-            o2g::readLink(pci1, ls);
+            links.read(pci1, ls);
             genAt.push_back(ls.curGen);
             tSub.push_back(core::monotonicNs());
             // render frame n into src[s]; must not overwrite what the link still copies

@@ -19,7 +19,7 @@ host memory) and `gpu_monitor` (NVML and link state), plus `link_health`
 | Hand-off between the GPUs (`frame_link`) | sync_fd: the copy-out's semaphore exported, imported on GPU0, GPU0 waits on the GPU | no GPU-side hand-off between two different GPUs is allowed by the spec (below); the CPU-wait worker instead | **already there**: `SyncMode::CpuWait`, chosen by itself where sync_fd is missing |
 | Hand-offs in the layer (`layer/`) | sync_fd for every cross-GPU wait of the game's submits, and for the link | the same limit: a CPU wait per cross-GPU dependency | **design only** (below) |
 | NVML (`gpu_monitor`) | `dlopen("libnvidia-ml.so.1")` | `nvml.dll`: the system folder (current drivers), then the NVSMI folder of older ones; never the current or program folder | **done**: `core/platform/dynlib.h`, `defaultNvmlLibraries()`. Tested against a fake NVML DLL under Wine |
-| Link generation and width | sysfs `current_link_*`, `max_link_*` (capped by the port above) | NVML: `nvmlDeviceGetCurrPcieLinkGeneration/Width`, `...MaxPcieLink...` | **done**: `Nvml::link()`; `GpuMonitor` uses it where sysfs has no answer |
+| Link generation and width | sysfs: `current_link_*` of the port above the GPU, `max_link_*` of the GPU capped by the port's | NVML: `nvmlDeviceGetCurrPcieLinkGeneration/Width`, `...MaxPcieLink...` | **done**: `Nvml::link()`; `GpuMonitor` uses it where sysfs has no answer |
 | PCIe error counters (AER), the stop rule | sysfs `aer_dev_*` of the GPU and of the port above it | no user-mode AER source; replacements below | **partly done**: `link_health` (sysfs on Linux, NVML replay counter on Windows); event log reading is design only |
 | Run guard (pre/post checks, journal) | bash, sysfs, `journalctl`, `nvidia-smi` | its own tool (the C++ part is `link_health`; the event log through `EvtQuery`) | design only |
 | Two-GPU test program (`o2g_link_test`) | `mlock`, `/proc` | `VirtualLock`, `GetProcessMemoryInfo` | not ported (GPU tests) |
@@ -100,8 +100,9 @@ games there; the DXVK path runs under Wine on Linux and keeps sync_fd.
   lookups included. NVML queries go to the GPU's firmware, and a stalled
   firmware call is a suspect of the GPU1 hang, so this count is what a run
   should report (see [link-aer-risks.md](link-aer-risks.md)).
-- `GpuMonitor::start()` takes the library list too; on Windows the link
-  generation comes from NVML (sysfs has no answer there).
+- `GpuMonitor::start()` takes the library list too (`MonitorOptions`); on
+  Windows the link generation comes from NVML (sysfs has no answer there),
+  so only for a GPU given an NVML interval: by default no NVML call is made.
 
 To check on a Windows driver: where `nvml.dll` is on the installed driver;
 which queries GeForce cards answer there (NVML answers some queries with

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 namespace o2g {
 
@@ -33,26 +34,92 @@ int speedToGen(const std::string& s) {
 
 bool readLink(const std::string& pci, LinkState& o) { return readLinkAt("/sys/bus/pci/devices", pci, o); }
 
+#ifndef _WIN32
+namespace {
+// The port above a device: the parent of its real sysfs folder, if that
+// folder has a link (a device on the root bus has the host bridge above it,
+// which has none). "" = none.
+std::string portAbove(const std::string& root, const std::string& pci, uint64_t& files) {
+    char real[4096];
+    if (!realpath((root + "/" + pci).c_str(), real)) return {};
+    std::string up(real);
+    up = up.substr(0, up.find_last_of('/'));
+    std::string s;
+    ++files;
+    return readFile(up + "/current_link_speed", s) ? up + "/" : std::string();
+}
+// The link's maximum: the smaller of the device's and the port's.
+bool readMax(const std::string& dev, const std::string& port, int& gen, int& width, uint64_t& files) {
+    std::string s;
+    files += 2;
+    if (!readFile(dev + "max_link_speed", s)) return false;
+    gen = speedToGen(s);
+    if (!readFile(dev + "max_link_width", s)) return false;
+    width = atoi(s.c_str());
+    files += 2;
+    if (readFile(port + "max_link_speed", s)) { int g = speedToGen(s); if (g && g < gen) gen = g; }
+    if (readFile(port + "max_link_width", s)) { int w = atoi(s.c_str()); if (w && w < width) width = w; }
+    return true;
+}
+bool readCurrent(const std::string& port, LinkState& o, uint64_t& files) {
+    std::string s;
+    files += 2;
+    if (!readFile(port + "current_link_speed", s)) return false;
+    o.curGen = speedToGen(s);
+    if (!readFile(port + "current_link_width", s)) return false;
+    o.curWidth = atoi(s.c_str());
+    return true;
+}
+}  // namespace
+#endif
+
 bool readLinkAt(const std::string& root, const std::string& pci, LinkState& o) {
 #ifdef _WIN32
     (void)root; (void)pci; (void)o;
     return false;  // no sysfs: the link state comes from NVML (Nvml::link)
 #else
-    std::string base = root + "/" + pci + "/", s;
-    bool ok = true;
-    if (readFile(base + "current_link_speed", s)) o.curGen = speedToGen(s); else ok = false;
-    if (readFile(base + "max_link_speed", s)) o.maxGen = speedToGen(s); else ok = false;
-    if (readFile(base + "current_link_width", s)) o.curWidth = atoi(s.c_str()); else ok = false;
-    if (readFile(base + "max_link_width", s)) o.maxWidth = atoi(s.c_str()); else ok = false;
-    // The card's own max can exceed the slot: cap by the upstream port.
-    char real[4096];
-    if (realpath(base.c_str(), real)) {
-        std::string up = std::string(real);
-        up = up.substr(0, up.find_last_of('/')) + "/";
-        if (readFile(up + "max_link_speed", s)) { int g = speedToGen(s); if (g && g < o.maxGen) o.maxGen = g; }
-        if (readFile(up + "max_link_width", s)) { int w = atoi(s.c_str()); if (w && w < o.maxWidth) o.maxWidth = w; }
+    uint64_t files = 0;
+    const std::string port = portAbove(root, pci, files);
+    if (port.empty()) return false;
+    LinkState l;
+    if (!readMax(root + "/" + pci + "/", port, l.maxGen, l.maxWidth, files) || !readCurrent(port, l, files)) return false;
+    o = l;
+    return true;
+#endif
+}
+
+LinkReader::LinkReader(int minIntervalMs, std::string root, std::function<int64_t()> nowNs)
+    : minIntervalNs_(int64_t(minIntervalMs < 0 ? 0 : minIntervalMs) * 1'000'000), root_(std::move(root)),
+      now_(std::move(nowNs)) {}
+
+bool LinkReader::read(const std::string& pci, LinkState& o) {
+#ifdef _WIN32
+    (void)pci; (void)o;
+    return false;
+#else
+    const int64_t t = now_ ? now_() : o2g::core::monotonicNs();
+    auto found = gpus_.find(pci);
+    if (found != gpus_.end() && t - found->second.readAtNs < minIntervalNs_) {
+        o = found->second.last;  // too soon: the last reading
+        return found->second.ok;
     }
-    return ok;
+    Entry& e = gpus_[pci];
+    if (!e.haveMax) {  // once per GPU: where the port is and the link's maximum
+        e.port = portAbove(root_, pci, files_);
+        if (e.port.empty() || !readMax(root_ + "/" + pci + "/", e.port, e.last.maxGen, e.last.maxWidth, files_)) {
+            e.port.clear();
+            e.readAtNs = t;
+            e.ok = false;
+            return false;  // tried again next time
+        }
+        e.haveMax = true;
+    }
+    LinkState l = e.last;
+    e.ok = readCurrent(e.port, l, files_);
+    e.readAtNs = t;
+    if (e.ok) e.last = l;
+    o = e.last;
+    return e.ok;
 #endif
 }
 
@@ -186,16 +253,34 @@ bool Nvml::replayCounter(void* d, int64_t& r) {
     return true;
 }
 
-void GpuMonitor::start(const std::vector<std::string>& pcis, int periodMs, bool withPcie,
-                       const std::vector<std::string>& nvmlLibraries) {
+bool GpuMonitor::start(const std::vector<std::string>& pcis, const MonitorOptions& options, std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+    stop();
+    if (options.periodMs < 1) return fail("sampling period below 1 ms");
+    if (options.linkEveryMs != 0 && options.linkEveryMs < 1000)
+        return fail("link state more often than once a second (" + std::to_string(options.linkEveryMs) + " ms)");
+    bool anyNvml = false;
+    for (size_t i = 0; i < options.nvmlIntervalMs.size(); ++i) {
+        const int ms = options.nvmlIntervalMs[i];
+        if (ms < 0 || (ms > 0 && ms < options.minNvmlIntervalMs))
+            return fail("NVML interval " + std::to_string(ms) + " ms for GPU" + std::to_string(i) + " is below the minimum of " +
+                        std::to_string(options.minNvmlIntervalMs) + " ms");
+        anyNvml = anyNvml || (ms > 0 && i < pcis.size());
+    }
+    opt_ = options;
     pcis_ = pcis;
-    period_ = periodMs;
-    pcie_ = withPcie;
-    nvml_.load(nvmlLibraries);
-    devs_.clear();
-    for (auto& p : pcis_) devs_.push_back(nvml_.handle(p));
+    devs_.assign(pcis_.size(), nullptr);
+    if (anyNvml) {  // only then: NVML is not loaded or initialised otherwise
+        if (!nvml_.load(opt_.nvmlLibraries)) return fail("NVML asked for and not loaded: " + nvml_.error());
+        for (size_t i = 0; i < pcis_.size(); ++i)
+            if (i < opt_.nvmlIntervalMs.size() && opt_.nvmlIntervalMs[i] > 0) devs_[i] = nvml_.handle(pcis_[i]);
+    }
     stop_ = false;
     th_ = std::thread([this] { run(); });
+    return true;
 }
 
 void GpuMonitor::stop() {
@@ -204,23 +289,41 @@ void GpuMonitor::stop() {
 }
 
 void GpuMonitor::run() {
+    LinkReader links(opt_.linkEveryMs, opt_.sysfsRoot);
+    std::vector<int64_t> nextNvml(pcis_.size(), 0);  // per GPU: the next time NVML may be asked
+    std::vector<GpuSample> lastNvml(pcis_.size());
     while (!stop_) {
-        auto next = std::chrono::steady_clock::now() + std::chrono::milliseconds(period_);
-        for (size_t i = 0; i < pcis_.size(); i++) {
+        auto next = std::chrono::steady_clock::now() + std::chrono::milliseconds(opt_.periodMs);
+        for (size_t i = 0; i < pcis_.size() && !stop_; i++) {
             GpuSample s;
             s.t_ns = o2g::core::monotonicNs();
             s.gpu = int(i);
             LinkState l;
+            bool linkKnown = opt_.linkEveryMs > 0 && links.read(pcis_[i], l);
             void* d = devs_[i];
-            if (readLink(pcis_[i], l) || nvml_.link(d, l)) { s.gen = l.curGen; s.width = l.curWidth; }
-            uint64_t t, f, u;
-            if (nvml_.memInfo(d, t, f, u)) s.memUsedMiB = int64_t(u >> 20);
-            nvml_.util(d, s.util);
-            if (pcie_) nvml_.pcieTxRx(d, s.txKBs, s.rxKBs);
-            nvml_.power(d, s.powerW);
+            if (d && s.t_ns >= nextNvml[i]) {  // this GPU's NVML turn
+                nextNvml[i] = s.t_ns + int64_t(opt_.nvmlIntervalMs[i]) * 1'000'000;
+                GpuSample& n = lastNvml[i];
+                uint64_t t, f, u;
+                if (nvml_.memInfo(d, t, f, u)) n.memUsedMiB = int64_t(u >> 20);
+                nvml_.util(d, n.util);
+                if (opt_.pcieCounters) nvml_.pcieTxRx(d, n.txKBs, n.rxKBs);
+                nvml_.power(d, n.powerW);
+                LinkState nl;
+                if (!linkKnown && opt_.linkEveryMs > 0 && nvml_.link(d, nl)) { n.gen = nl.curGen; n.width = nl.curWidth; }
+            }
+            const GpuSample& n = lastNvml[i];  // the last NVML values (-1 = none yet)
+            s.memUsedMiB = n.memUsedMiB;
+            s.util = n.util;
+            s.txKBs = n.txKBs;
+            s.rxKBs = n.rxKBs;
+            s.powerW = n.powerW;
+            if (linkKnown) { s.gen = l.curGen; s.width = l.curWidth; }
+            else { s.gen = n.gen; s.width = n.width; }
             std::lock_guard<std::mutex> lk(mu_);
             samples_.push_back(s);
         }
+        linkFiles_ = links.files();
         std::this_thread::sleep_until(next);
     }
 }

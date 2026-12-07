@@ -8,12 +8,19 @@
 // is counted (Nvml::calls()): NVML queries go to the GPU's firmware, and a
 // stalled firmware call is one suspect of a GPU hang, so callers keep the rate
 // low (docs/link-aer-risks.md). PCI addresses are "0000:07:00.0" (domain first).
+//
+// Defaults (docs/link-aer-risks.md items 1 and 3): the sampler makes no NVML
+// call at all unless a GPU is given an NVML interval, and NVML intervals
+// shorter than the cleared minimum (5 s) are refused; the link state comes
+// from the PCIe port above the GPU (sysfs), at most once a second.
 #pragma once
 
 #include "platform/dynlib.h"
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,12 +31,42 @@ namespace o2g {
 struct LinkState {
     int curGen = 0, curWidth = 0, maxGen = 0, maxWidth = 0;
 };
-// Reads /sys/bus/pci/devices/<pci>/{current,max}_link_{speed,width}, the
-// maximum capped by the port above the device. false where there is no sysfs
-// (Windows) or no such device.
+// The link state of a GPU from sysfs, read on the port above it: the current
+// speed and width come from the port's current_link_{speed,width} (the same
+// link seen from the upstream side, so the kernel's config read goes to the
+// port and never crosses the link); the maximum is the smaller of the
+// device's and the port's max_link_{speed,width}. false where there is no
+// sysfs (Windows), no such device, or no port with a link above it (a device
+// on the root bus): the device's own current_link_* are never read.
+// One-off use (a program's start or end); repeated reads go through LinkReader.
 bool readLink(const std::string& pciSysfs, LinkState& out);
 // The same under another root (a test's fake tree): <root>/<pci>/...
 bool readLinkAt(const std::string& root, const std::string& pci, LinkState& out);
+
+// Repeated link reads: the maximum read once per GPU and kept; the current
+// state read from the port above at most once per `minIntervalMs` per GPU
+// (in between: the last reading). minIntervalMs 0 = every call (a study that
+// asked for per-frame reads). files() counts the sysfs files opened.
+class LinkReader {
+public:
+    explicit LinkReader(int minIntervalMs = 1000, std::string root = "/sys/bus/pci/devices",
+                        std::function<int64_t()> nowNs = {});
+    bool read(const std::string& pci, LinkState& out);
+    uint64_t files() const { return files_; }
+private:
+    struct Entry {
+        bool haveMax = false, ok = false;
+        int maxGen = 0, maxWidth = 0;
+        std::string port;          // the port's sysfs folder ("" = none)
+        int64_t readAtNs = 0;
+        LinkState last;
+    };
+    int64_t minIntervalNs_;
+    std::string root_;
+    std::function<int64_t()> now_;
+    std::map<std::string, Entry> gpus_;
+    uint64_t files_ = 0;
+};
 // "8.0 GT/s PCIe" -> 3 (PCIe generation of a link speed; 0 = unknown).
 int speedToGen(const std::string& sysfsSpeed);
 
@@ -72,24 +109,42 @@ private:
     void* fReplay = nullptr;
 };
 
+struct MonitorOptions {
+    int periodMs = 1000;                // one sample row per GPU per period
+    // NVML per GPU (index = position in the PCI list): 0 or missing = no NVML
+    // call to that GPU. If every GPU has 0, NVML is not even loaded
+    // (nvmlInit may touch every GPU; not verified).
+    std::vector<int> nvmlIntervalMs;
+    int minNvmlIntervalMs = 5000;       // shorter NVML intervals are refused
+    bool pcieCounters = false;          // NVML PCIe TX/RX counters (2 calls, ~20 ms window each)
+    int linkEveryMs = 1000;             // link state from the port above, at most this often (>= 1000 unless 0 = never)
+    std::string sysfsRoot = "/sys/bus/pci/devices";
+    std::vector<std::string> nvmlLibraries = defaultNvmlLibraries();
+};
+
 class GpuMonitor {
 public:
-    // pcis[i] = sysfs PCI address of logical GPU i. Every period each GPU
-    // gets up to 6 NVML calls (fewer without the PCIe counters).
-    void start(const std::vector<std::string>& pcis, int periodMs, bool withPcieCounters = true,
-               const std::vector<std::string>& nvmlLibraries = defaultNvmlLibraries());
+    // pcis[i] = sysfs PCI address of logical GPU i. A GPU with an NVML
+    // interval gets 3 NVML calls per interval (memory, utilisation, power),
+    // 5 with the PCIe counters, plus its handle lookup once; the link from
+    // NVML only where sysfs has none (Windows). false (nothing started,
+    // `error` says why): an NVML interval below the minimum, a link interval
+    // below 1 s, a period below 1 ms, or NVML asked for and not loadable.
+    bool start(const std::vector<std::string>& pcis, const MonitorOptions& options, std::string* error = nullptr);
     void stop();
     std::vector<GpuSample> samples();
     bool nvmlOk() const { return nvml_.ok(); }
+    uint64_t nvmlCalls() const { return nvml_.calls(); }
+    uint64_t linkFiles() const { return linkFiles_.load(); }
     void writeCsv(const std::string& path);
     ~GpuMonitor() { stop(); }
 private:
     void run();
     Nvml nvml_;
+    MonitorOptions opt_;
     std::vector<std::string> pcis_;
     std::vector<void*> devs_;
-    int period_ = 100;
-    bool pcie_ = true;
+    std::atomic<uint64_t> linkFiles_{0};
     std::atomic<bool> stop_{false};
     std::thread th_;
     std::mutex mu_;
