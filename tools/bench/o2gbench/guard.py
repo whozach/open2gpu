@@ -12,6 +12,10 @@ explicit --no-guard, so a forgotten setting cannot silently skip it.
 Stop file: while a file named GPU_STOP exists, no GPU run starts, with or without a guard. Its place
 is $O2G_GPU_STOP_FILE, else `GPU_STOP` in the folder above the guard's own folder
 (<testing>/tools/<guard> -> <testing>/GPU_STOP). Only the person who made it removes it.
+
+GPU1_IN_VM: while it exists, GPU1 is handed to a virtual machine. No run starts (as with GPU_STOP), and
+`o2g-bench gpus` lists GPU0 alone: no NVML call names GPU1 and no sysfs file of it is read. Its place is
+$O2G_GPU1_IN_VM_FILE, else next to GPU_STOP. Only the person in charge of the machine makes and removes it.
 """
 import os
 import subprocess
@@ -39,6 +43,7 @@ def resolve(path=None, disabled=False):
 
 
 STOP_NAME = "GPU_STOP"
+VM_NAME = "GPU1_IN_VM"
 
 
 def stop_file(guard=None):
@@ -51,11 +56,28 @@ def stop_file(guard=None):
     return ""
 
 
+def vm_file(guard=None):
+    """Where GPU1_IN_VM would be ('' when there is no way to know)."""
+    env = os.environ.get("O2G_GPU1_IN_VM_FILE", "")
+    if env:
+        return env
+    f = stop_file(guard)
+    return os.path.join(os.path.dirname(f), VM_NAME) if f else ""
+
+
+def gpu1_in_vm(guard=None):
+    f = vm_file(guard)
+    return bool(f) and os.path.exists(f)
+
+
 def check_stop(guard=None):
-    """Raise GuardError while the stop file exists."""
+    """Raise GuardError while the stop file or GPU1_IN_VM exists."""
     f = stop_file(guard)
     if f and os.path.exists(f):
         raise GuardError(f"{STOP_NAME} is set ({f}): no GPU run starts until it is removed")
+    if gpu1_in_vm(guard):
+        raise GuardError(f"{VM_NAME} is set ({vm_file(guard)}): GPU1 is handed to a virtual machine; "
+                         "no GPU run starts and nothing touches GPU1 until it is removed")
 
 
 def call(guard, phase, rundir, timeout=120):

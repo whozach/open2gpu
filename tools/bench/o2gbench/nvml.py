@@ -87,12 +87,13 @@ class Nvml:
     gpu1_nvml: NVML also for every GPU except GPU0 (only when asked; the caller keeps those GPUs at an
     interval of at least MIN_NVML_INTERVAL_MS). pcie_gpu1: also NVML's PCIe traffic counters for them.
     No GPU allowed (no NVIDIA GPU in sysfs): NVML is not loaded. libname: default $O2G_NVML_LIBRARY (a
-    test's fake) or libnvidia-ml.so.1."""
+    test's fake) or libnvidia-ml.so.1. gpu0_only: GPU0 alone (GPU1_IN_VM is set): the other GPUs are not
+    listed, their sysfs files are not read and NVML is asked about GPU0 only, whatever gpu1_nvml says."""
 
-    def __init__(self, libname=None, gpu1_nvml=False, sys_pci=None, pcie_gpu1=False):
-        self.sys = sysfs.SysfsGpus(sys_pci)
+    def __init__(self, libname=None, gpu1_nvml=False, sys_pci=None, pcie_gpu1=False, gpu0_only=False):
+        self.sys = sysfs.SysfsGpus(sys_pci, first_only=gpu0_only)
         n = self.sys.count()
-        self.allowed = [i == 0 or gpu1_nvml for i in range(n)]
+        self.allowed = [i == 0 or (gpu1_nvml and not gpu0_only) for i in range(n)]
         self.pcie_allowed = [i == 0 or pcie_gpu1 for i in range(n)]
         self.calls = [0] * n          # NVML functions called for each GPU (handle lookups included)
         self.system_calls = 0         # NVML functions that name no GPU (init, driver version)

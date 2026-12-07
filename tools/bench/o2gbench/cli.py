@@ -444,8 +444,12 @@ def cmd_table(a):
 
 
 def cmd_gpus(a):
-    nvml = nv.Nvml(gpu1_nvml=a.gpu1_nvml)   # GPU1 from sysfs only, unless --gpu1-nvml
+    vm = gd.gpu1_in_vm(os.environ.get("O2G_GPU_GUARD") or None)
+    # GPU1 from sysfs only, unless --gpu1-nvml; not at all while it is handed to a virtual machine
+    nvml = nv.Nvml(gpu1_nvml=a.gpu1_nvml, gpu0_only=vm)
     print(f"driver {nvml.driver_version()}")
+    if vm:
+        print(f"GPU1 is handed to a virtual machine ({gd.VM_NAME} is set): not listed, not read")
     for i in range(nvml.count()):
         m = nvml.mem(i) or {}
         r = nvml.sample(i)

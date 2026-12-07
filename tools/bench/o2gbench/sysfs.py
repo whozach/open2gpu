@@ -62,11 +62,21 @@ def port_above(dev):
     return port if _rd(port + "/current_link_speed") else None
 
 
+def is_nvidia_display(d):
+    return _rd(d + "/vendor") == "0x10de" and _rd(d + "/class").startswith("0x03")
+
+
 class SysfsGpus:
-    def __init__(self, root=None, clock=time.monotonic):
+    """first_only: only GPU0, the first NVIDIA display device in PCI address order. The scan stops there, so
+    no file of a later device is read (GPU1_IN_VM: GPU1 belongs to a virtual machine and nothing touches it)."""
+
+    def __init__(self, root=None, clock=time.monotonic, first_only=False):
         root = root or default_root()
-        self.devs = sorted(d for d in glob.glob(os.path.join(root, "*"))
-                           if _rd(d + "/vendor") == "0x10de" and _rd(d + "/class").startswith("0x03"))
+        if first_only:
+            first = next((d for d in sorted(glob.glob(os.path.join(root, "*"))) if is_nvidia_display(d)), None)
+            self.devs = [first] if first else []
+        else:
+            self.devs = sorted(d for d in glob.glob(os.path.join(root, "*")) if is_nvidia_display(d))
         self.pcie_source = ["none"] * len(self.devs)
         self.clock = clock
         self._ports = {}      # i -> port folder or None, found once

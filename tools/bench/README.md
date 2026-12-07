@@ -77,6 +77,10 @@ that takes longer than 120 s counts as rc 3. The guard writes its own files into
 `$O2G_GPU_STOP_FILE` (or `$O2G_GPU_STOP`), else `GPU_STOP` in the folder above the guard's folder
 (`<dir>/tools/guard.sh` -> `<dir>/GPU_STOP`). The runners never create or remove it.
 
+**GPU1 in a virtual machine:** while `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to
+`GPU_STOP`), `run` and `selftest` start nothing, and `o2g-bench gpus` lists GPU0 alone: no NVML call
+names GPU1 (even with `--gpu1-nvml`) and no sysfs file of GPU1 is read. The tools never create or remove it.
+
 The busy check of `run-afr-compare.sh` reads process names from `/proc/<pid>/stat` only, not
 `pgrep -f`/`ps`: reading another process's command line can block forever behind a process stuck
 in the GPU driver.

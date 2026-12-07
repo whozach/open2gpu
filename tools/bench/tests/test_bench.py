@@ -334,6 +334,27 @@ class GuardHook(unittest.TestCase):
         self.assertEqual(FakeNvml.made, 0)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "run", "guard.calls")))
 
+    def test_gpu1_in_vm_refuses_before_anything(self):
+        from o2gbench import guard
+        vm = os.path.join(self.dir, "GPU1_IN_VM")
+        os.environ["O2G_GPU1_IN_VM_FILE"] = vm
+        self.addCleanup(os.environ.pop, "O2G_GPU1_IN_VM_FILE", None)
+        self.run_cli(["--no-guard"])                                 # without the file: runs
+        made = FakeNvml.made
+        open(vm, "w").close()
+        for extra in (["--guard", self.guard(0, 0)], ["--no-guard"]):
+            with self.assertRaisesRegex(guard.GuardError, "GPU1_IN_VM is set"):
+                self.run_cli(extra)
+        self.assertEqual(FakeNvml.made, made)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "run", "guard.calls")))
+
+    def test_gpu1_in_vm_file_next_to_stop_file(self):
+        from o2gbench import guard
+        os.environ.pop("O2G_GPU_STOP_FILE")
+        os.environ.pop("O2G_GPU1_IN_VM_FILE", None)
+        self.assertEqual(guard.vm_file("/x/testing/tools/g.sh"), "/x/testing/GPU1_IN_VM")
+        self.assertFalse(guard.gpu1_in_vm("/x/testing/tools/g.sh"))
+
     def test_stop_file_next_to_guard_folder(self):
         from o2gbench import guard
         os.environ.pop("O2G_GPU_STOP_FILE")
@@ -559,6 +580,73 @@ class SysfsLink(unittest.TestCase):
             self.assertEqual(g2.count(), 0)
 
 
+    def test_first_only_reads_no_file_of_gpu1(self):
+        import builtins
+        import tempfile
+        from o2gbench import sysfs
+        with tempfile.TemporaryDirectory() as d:
+            root = fake_sysfs(d)
+            seen = []
+            real_open = builtins.open
+
+            def spy(path, *a, **k):
+                seen.append(os.fsdecode(path))
+                return real_open(path, *a, **k)
+            builtins.open = spy
+            try:
+                for first_only in (False, True):
+                    del seen[:]
+                    g = sysfs.SysfsGpus(root, first_only=first_only)
+                    for i in range(g.count()):
+                        g.pci(i), g.link_max(i), g.sample(i)
+                    gpu1 = [p for p in seen if GPU1_PCI in p or "0000:00:1d.0" in p]
+                    if first_only:
+                        self.assertEqual([g.pci(i) for i in range(g.count())], [GPU0_PCI])
+                        self.assertEqual(gpu1, [])
+                    else:
+                        self.assertEqual(g.count(), 2)
+                        self.assertTrue(gpu1)                        # the control: the same code reads them
+            finally:
+                builtins.open = real_open
+
+
+class SeriesRunnerGpu1InVm(unittest.TestCase):
+    """run-afr-compare.sh starts nothing while GPU1_IN_VM exists (exit 6), with a fake afrtest that records
+    each start; a control run without the file does start it. No GPU: the fake only writes a file."""
+
+    def run_series(self, d, env_extra):
+        import subprocess
+        fake = os.path.join(d, "afrtest")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\necho "$@" >> "%s/started"\nexit 1\n' % d)
+        os.chmod(fake, 0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("O2G_")}
+        sys_pci = os.path.join(d, "fake", "sys")
+        if not os.path.isdir(sys_pci):
+            fake_sysfs(os.path.join(d, "fake"))
+        env.update(GPU_SAMPLING="none", O2G_SYS_PCI=sys_pci, **env_extra)          # no real sysfs
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run-afr-compare.sh")
+        return subprocess.run(["bash", script, "--afrtest", fake, "--no-guard", "--force", "--gap-seconds", "0",
+                               "--frames", "2", "--warmup", "1", "--steps", "1", "--runs", "gpu1",
+                               "--out", os.path.join(d, "out")],
+                              env=env, capture_output=True, text=True, timeout=120)
+
+    def test_refused_while_the_file_exists(self):
+        import tempfile
+        for with_stop_file in (True, False):
+            with self.subTest(next_to_gpu_stop=with_stop_file), tempfile.TemporaryDirectory() as d:
+                vm = os.path.join(d, "GPU1_IN_VM")
+                extra = {"O2G_GPU_STOP_FILE": os.path.join(d, "GPU_STOP")} if with_stop_file \
+                    else {"O2G_GPU1_IN_VM_FILE": vm}
+                open(vm, "w").close()
+                r = self.run_series(d, extra)
+                self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+                self.assertIn("GPU1_IN_VM is set", r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(d, "started")))
+                os.remove(vm)                                         # the control: the same call starts it
+                self.run_series(d, extra)
+                self.assertTrue(os.path.exists(os.path.join(d, "started")))
+
 class NvmlPolicy(unittest.TestCase):
     """docs/nvml-policy.md with the fake NVML library (core/link/tests/fake_nvml.cpp, compiled here): a
     default run, `o2g-bench gpus` and the Nvml wrapper make no NVML call to GPU1; asked for, GPU1 gets NVML
@@ -587,11 +675,13 @@ class NvmlPolicy(unittest.TestCase):
         self.addCleanup(self.d.cleanup)
         self.root = fake_sysfs(self.d.name)
         self.saved = {k: os.environ.get(k) for k in ("O2G_SYS_PCI", "O2G_NVML_LIBRARY", "O2G_GPU_STOP_FILE",
-                                                       "O2G_GPU_GUARD", "O2G_PROC_LIST")}
+                                                       "O2G_GPU_GUARD", "O2G_PROC_LIST",
+                                                       "O2G_GPU1_IN_VM_FILE")}
         os.environ.update({"O2G_SYS_PCI": self.root, "O2G_NVML_LIBRARY": self.fake_path,
                            "O2G_GPU_STOP_FILE": os.path.join(self.d.name, "GPU_STOP")})
         os.environ.pop("O2G_GPU_GUARD", None)
         os.environ.pop("O2G_PROC_LIST", None)
+        os.environ["O2G_GPU1_IN_VM_FILE"] = os.path.join(self.d.name, "GPU1_IN_VM")
         self.fake.reset()
         self.fake.add(GPU0_PCI, 5, 16)
         self.fake.add(GPU1_PCI, 4, 4)
@@ -651,6 +741,40 @@ class NvmlPolicy(unittest.TestCase):
         self.assertFalse(n.has_nvml(1))
         self.assertIsNone(n.mem(1))
         self.assertEqual(n.sample(1)["pcie_gen"], 4)
+
+    def test_gpu0_only_wins_over_gpu1_nvml(self):
+        n = nvml.Nvml(gpu1_nvml=True, gpu0_only=True)
+        self.assertEqual(n.count(), 1)
+        for i in range(n.count()):
+            n.name(i), n.pci(i), n.mem(i), n.link_max(i), n.sample(i)
+        self.assertEqual(self.fake.calls(GPU1_PCI), 0)
+        self.assertGreater(self.fake.calls(GPU0_PCI), 0)
+        # second layer: even if the sysfs reader listed GPU1, NVML is not asked about it
+        from o2gbench import sysfs
+        real = sysfs.SysfsGpus
+        sysfs.SysfsGpus = lambda root=None, first_only=False, **kw: real(root, **kw)
+        try:
+            n1 = nvml.Nvml(gpu1_nvml=True, gpu0_only=True)
+            self.assertEqual(n1.count(), 2)
+            n1.name(1), n1.mem(1), n1.sample(1)
+        finally:
+            sysfs.SysfsGpus = real
+        self.assertEqual(self.fake.calls(GPU1_PCI), 0)
+        n2 = nvml.Nvml(gpu1_nvml=True)                               # the control: asked for, GPU1 gets NVML
+        n2.mem(1)
+        self.assertGreater(self.fake.calls(GPU1_PCI), 0)
+
+    def test_gpus_command_with_gpu1_in_a_vm(self):
+        import contextlib
+        import io
+        open(os.environ["O2G_GPU1_IN_VM_FILE"], "w").close()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["gpus", "--gpu1-nvml"])
+        self.assertEqual(self.fake.calls(GPU1_PCI), 0)
+        self.assertGreater(self.fake.calls(GPU0_PCI), 0)
+        self.assertIn("GPU1 is handed to a virtual machine", buf.getvalue())
+        self.assertNotIn(GPU1_PCI, buf.getvalue())
 
     def test_refused_interval_loads_nothing(self):
         with self.assertRaises(SystemExit):
