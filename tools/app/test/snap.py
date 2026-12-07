@@ -7,8 +7,8 @@ tab:<n> (press Tab n times, for focus screenshots) and shot:<name> (a screenshot
     QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=... python3 test/snap.py <out-dir> [WxH]
 
 Use a throwaway XDG_CONFIG_HOME / XDG_STATE_HOME / XDG_DATA_HOME so real profiles stay untouched.
-GPU data is fake unless SNAP_REAL_GPUS=1 (reading NVML is GPU work): SNAP_FAKE_GPUS=ok|one|down|stall
-(default ok), and the PCI devices come from a made-up sysfs tree (fakegpu.make_sysfs) unless SNAP_REAL_GPUS=1;
+GPU data is fake unless SNAP_REAL_GPUS=1 (reading NVML is GPU work): SNAP_FAKE_GPUS=ok|sysfs1|one|down|stall
+(default ok; sysfs1: GPU1 without NVML, the app's default since docs/nvml-policy.md), and the PCI devices come from a made-up sysfs tree (fakegpu.make_sysfs) unless SNAP_REAL_GPUS=1;
 SNAP_GPU_STOP=1 makes a throwaway GPU_STOP file so the "work stopped" state shows.
 """
 import os

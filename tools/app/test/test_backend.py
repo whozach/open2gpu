@@ -131,6 +131,29 @@ class TestBackend(Base):
         self.assertEqual(len(self.b.gpus), 2)
         self.assertEqual(self.b.gpuState["state"], "ok")
 
+    def test_gpu1_without_nvml_reaches_the_window_as_link_only(self):
+        from fakegpu import FakeNvml
+        self.b.shutdown()
+        FakeNvml.mode = "sysfs1"
+        try:
+            from o2gapp.backend import Backend
+            self.b = Backend(reduced_motion=True)
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                self.qapp.processEvents()
+                if len(self.b.gpus) == 2 and self.b.gpus[1].get("pcie_gen", -1) > 0:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(self.b.gpus), 2, self.b.gpus)
+            g0, g1 = self.b.gpus
+            self.assertTrue(g0["nvml"])
+            self.assertFalse(g1["nvml"])
+            self.assertEqual((g1["util_pct"], g1["mem_used_mib"], g1["vram_total_mib"]), (-1, -1, 0))
+            self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (1, 4))
+            self.assertEqual(self.b.gpuState["state"], "ok")
+        finally:
+            FakeNvml.mode = "ok"
+
     def test_export_report_slot(self):
         from o2gapp import launcher, paths
         d = paths.runs_dir() / "20260101-000000-x"
@@ -703,6 +726,81 @@ class TestOverlayRender(Base):
         from o2gapp import overlay
         img, box = self.render(overlay.OverlayModel().snapshot())
         self.assertEqual(self.colour_counts(img, box), {0: 0, 1: 0})
+
+
+@needs_qt
+class TestGpuCardRender(Base):
+    """The Live page's GPU cards drawn offscreen (software Qt): GPU0 read through NVML, GPU1 link only
+    (no NVML call to it, docs/nvml-policy.md). GPUCARD_SNAP_OUT=<file.png> saves the picture."""
+    G0 = {"index": 0, "name": "Example GPU", "pci": "0000:01:00.0", "nvml": True, "util_pct": 41,
+          "mem_used_mib": 900, "vram_total_mib": 16303, "pcie_gen": 4, "pcie_width": 16, "max_gen": 5,
+          "max_width": 16, "pcie_rx_kbs": 800, "pcie_tx_kbs": 1200, "temp_c": 45, "power_w": 60.0}
+    G1 = {"index": 1, "name": "NVIDIA GPU (sysfs only)", "pci": "0000:07:00.0", "nvml": False, "util_pct": -1,
+          "mem_used_mib": -1, "vram_total_mib": 0, "pcie_gen": 1, "pcie_width": 4, "max_gen": 4, "max_width": 4,
+          "pcie_rx_kbs": -1, "pcie_tx_kbs": -1, "temp_c": -1, "power_w": -1}
+
+    def render(self):
+        qapp = qt_app()
+        import shiboken6
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from PySide6.QtQuick import QQuickItem, QQuickWindow
+        from o2gapp import paths
+        host = self.root / "cards.qml"
+        host.write_text('import QtQuick\nimport QtQuick.Window\nimport "%s"\n'
+                        'Window { width: 820; height: 300; visible: true; color: Theme.bg\n'
+                        '  Row { x: 16; y: 16; spacing: 16\n'
+                        '    GpuCard { objectName: "card0"; width: 386; gpu: g0 }\n'
+                        '    GpuCard { objectName: "card1"; width: 386; gpu: g1 } } }\n'
+                        % (paths.app_root() / "qml").as_uri())
+        eng = QQmlApplicationEngine()
+        warns = []
+        eng.warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
+        eng.rootContext().setContextProperty("g0", self.G0)
+        eng.rootContext().setContextProperty("g1", self.G1)
+        eng.rootContext().setContextProperty("monoFamily", "monospace")
+        eng.load(QUrl.fromLocalFile(str(host)))
+        self.assertTrue(eng.rootObjects(), warns)
+        win = shiboken6.wrapInstance(shiboken6.getCppPointer(eng.rootObjects()[0])[0], QQuickWindow)
+        end = time.monotonic() + 0.6
+        while time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+        out = os.environ.get("GPUCARD_SNAP_OUT")
+        if out:
+            win.grabWindow().save(out)
+        found = {}
+        for n in (0, 1):
+            card = win.findChild(QObject_(), f"card{n}")
+            for name in ("loadValue", "loadLabel", "linkOnlyNote", "linkOnlyChip"):
+                o = card.findChild(QObject_(), name)
+                found[n, name] = (o.property("text"), o.property("visible"))
+            texts, todo = [], [shiboken6.wrapInstance(shiboken6.getCppPointer(card)[0], QQuickItem)]
+            while todo:                      # visual children too: the Repeater's rows are not QObject children
+                it = todo.pop()
+                if it.isVisible() and isinstance(it.property("text"), str):
+                    texts.append(it.property("text"))
+                todo.extend(it.childItems())
+            found[n, "texts"] = texts
+        from o2gapp import main
+        main.close_window(qapp, {"engine": eng})
+        self.assertEqual(warns, [])
+        return found
+
+    def test_gpu1_shows_link_only(self):
+        f = self.render()
+        self.assertEqual(f[0, "loadValue"][0], "41")
+        self.assertEqual(f[0, "loadLabel"][0], "% load")
+        self.assertFalse(f[0, "linkOnlyNote"][1])
+        self.assertFalse(f[0, "linkOnlyChip"][1])
+        self.assertIn("900 MB / 15.9 GB", f[0, "texts"])
+        self.assertEqual(f[1, "loadValue"][0], "—")
+        self.assertEqual(f[1, "loadLabel"][0], "load not measured")
+        self.assertTrue(f[1, "linkOnlyNote"][1])
+        self.assertTrue(f[1, "linkOnlyChip"][1])
+        self.assertIn("Gen1 x4 (max Gen4)", f[1, "texts"])
+        self.assertNotIn("— / 0 MB", f[1, "texts"])     # no made-up VRAM size
+        self.assertIn("—, —", f[1, "texts"])             # temperature and power not measured
 
 
 @needs_qt

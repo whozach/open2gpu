@@ -21,14 +21,20 @@ class FakeNvml:
     def count(self):
         return 1 if self.mode == "one" else 2
 
+    def has_nvml(self, i):
+        """mode "sysfs1": GPU1 is not asked through NVML, as o2gbench.nvml does by default."""
+        return not (i == 1 and self.mode == "sysfs1")
+
     def mem(self, i):
+        if not self.has_nvml(i):
+            return None
         return {"total_mib": 16303, "used_mib": 900 + 300 * i, "free_mib": 15000}
 
     def link_max(self, i):
         return (5, 16) if i == 0 else (4, 4)
 
     def name(self, i):
-        return "Example GPU"
+        return "Example GPU" if self.has_nvml(i) else "NVIDIA GPU (sysfs only)"
 
     def pci(self, i):
         return ["0000:01:00.0", "0000:07:00.0"][i]
@@ -38,6 +44,10 @@ class FakeNvml:
             raise RuntimeError("GPU is lost")
         if i == 1 and self.mode == "stall":
             FakeNvml._gate.wait(30)
+        if not self.has_nvml(i):           # the link from sysfs only, everything else not measured
+            return {"t_ns": 0, "gpu": i, "util_pct": None, "mem_used_mib": None, "pcie_tx_kbs": None,
+                    "pcie_rx_kbs": None, "pcie_gen": 1, "pcie_width": 4, "power_w": None, "clk_gr_mhz": None,
+                    "temp_c": None, "counter": False}
         return {"t_ns": 0, "gpu": i, "util_pct": 41 if i == 0 else 0, "mem_used_mib": 900 + 300 * i,
                 "pcie_tx_kbs": 1200, "pcie_rx_kbs": 800, "pcie_gen": 4, "pcie_width": 16 if i == 0 else 4,
                 "power_w": 60.0, "clk_gr_mhz": 1200, "temp_c": 45, "counter": True}

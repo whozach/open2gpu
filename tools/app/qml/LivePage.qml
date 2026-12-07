@@ -105,11 +105,18 @@ Item {
                     id: gpuRow
                     width: parent.width
                     spacing: Theme.s16
+                    // cards side by side share the tallest card's height (a link-only GPU1 has an extra note)
+                    readonly property real cardHeight: {
+                        let h = 0
+                        for (let i = 0; i < children.length; ++i) h = Math.max(h, children[i].implicitHeight || 0)
+                        return h
+                    }
                     Repeater {
                         model: app.gpus
                         delegate: GpuCard {
                             required property var modelData
                             width: (gpuRow.width - Theme.s16 * (app.gpus.length - 1)) / Math.max(1, app.gpus.length)
+                            height: gpuRow.cardHeight
                             gpu: modelData
                         }
                     }
@@ -232,7 +239,7 @@ Item {
                     id: note
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: "GPU data: GPU0 from NVML, every 0.5 s during a run; GPU1 from sysfs only (PCIe link; no NVML call, docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
+                    text: "GPU data: GPU0 from NVML, every 0.5 s during a run. GPU1: only its PCIe link, from sysfs; by default the app makes no NVML call to it (docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
                 }
             }
         }

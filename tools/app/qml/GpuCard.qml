@@ -1,10 +1,12 @@
 import QtQuick
 
-// One GPU: load, VRAM, PCIe link and traffic, temperature and power.
+// One GPU: load, VRAM, PCIe link and traffic, temperature and power. A GPU the app does not ask
+// through NVML (gpu.nvml false: GPU1 by default, docs/nvml-policy.md) shows its PCIe link only.
 Card {
     id: c
     property var gpu: ({})
     property real share: -1
+    readonly property bool linkOnly: c.gpu.nvml === false
     implicitHeight: col.height + 2 * Theme.s16
 
     function v(k) { return c.gpu && c.gpu[k] !== undefined ? c.gpu[k] : -1 }
@@ -17,15 +19,21 @@ Card {
         Item {
             width: parent.width; height: 20
             Row {
+                id: head
                 spacing: Theme.s8
                 anchors.verticalCenter: parent.verticalCenter
-                Rectangle { width: 8; height: 8; radius: 4; color: Theme.gpuColor(c.v("index")); anchors.verticalCenter: parent.verticalCenter }
-                Txt { text: "GPU" + c.v("index"); font.weight: Font.DemiBold }
-                Txt { text: c.gpu.name || ""; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter }
+                Rectangle { id: dot; width: 8; height: 8; radius: 4; color: Theme.gpuColor(c.v("index")); anchors.verticalCenter: parent.verticalCenter }
+                Txt { id: gpuLabel; text: "GPU" + c.v("index"); font.weight: Font.DemiBold }
+                Txt { text: c.gpu.name || ""; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
+                      width: Math.max(0, Math.min(implicitWidth, col.width - tail.width - dot.width - gpuLabel.width - 3 * Theme.s8))
+                      elide: Text.ElideRight }
             }
             Row {
+                id: tail
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.s8
+                Chip { objectName: "linkOnlyChip"; visible: c.linkOnly && !c.gpu.down && !c.gpu.paused; text: "Link only"
+                       tint: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
                 Chip { visible: !!c.gpu.down || !!c.gpu.paused; text: c.gpu.down ? "No answer" : "Paused"
                        tint: c.gpu.down ? Theme.red : Theme.amber; anchors.verticalCenter: parent.verticalCenter }
                 Txt { text: c.gpu.pci || ""; color: Theme.muted; font.pixelSize: Theme.fs12; font.family: Theme.mono; anchors.verticalCenter: parent.verticalCenter }
@@ -33,8 +41,8 @@ Card {
         }
         Row {
             spacing: Theme.s8
-            Txt { text: c.v("util_pct") >= 0 ? c.v("util_pct") : "—"; font.pixelSize: Theme.fs32; font.weight: Font.DemiBold; font.family: Theme.font }
-            Txt { text: "% load"; color: Theme.sub; anchors.baseline: parent.children[0].baseline }
+            Txt { objectName: "loadValue"; text: c.v("util_pct") >= 0 ? c.v("util_pct") : "—"; font.pixelSize: Theme.fs32; font.weight: Font.DemiBold; font.family: Theme.font }
+            Txt { objectName: "loadLabel"; text: c.linkOnly ? "load not measured" : "% load"; color: Theme.sub; anchors.baseline: parent.children[0].baseline }
         }
         Meter { width: parent.width; value: Math.max(0, c.v("util_pct")); tint: Theme.gpuColor(c.v("index")) }
         Grid {
@@ -44,7 +52,7 @@ Card {
             columnSpacing: Theme.s16
             Repeater {
                 model: [
-                    { k: "VRAM", v: Theme.fmtMib(c.v("mem_used_mib")) + " / " + Theme.fmtMib(c.v("vram_total_mib")) },
+                    { k: "VRAM", v: c.v("vram_total_mib") > 0 ? Theme.fmtMib(c.v("mem_used_mib")) + " / " + Theme.fmtMib(c.v("vram_total_mib")) : "—" },
                     { k: "PCIe link", v: c.v("pcie_gen") > 0 ? "Gen" + c.v("pcie_gen") + " x" + c.v("pcie_width") + (c.v("max_gen") > 0 ? " (max Gen" + c.v("max_gen") + (c.v("max_width") !== c.v("pcie_width") ? " x" + c.v("max_width") : "") + ")" : "") : "—" },
                     { k: "PCIe in / out", v: Theme.fmtRate(c.v("pcie_rx_kbs")) + " / " + Theme.fmtRate(c.v("pcie_tx_kbs")) },
                     { k: "Temp, power", v: (c.v("temp_c") >= 0 ? c.v("temp_c") + " °C" : "—") + ", " + (c.v("power_w") >= 0 ? Math.round(c.v("power_w")) + " W" : "—") }
@@ -57,6 +65,13 @@ Card {
                     Txt { text: modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12; width: parent.width; elide: Text.ElideRight }
                 }
             }
+        }
+        Txt {
+            objectName: "linkOnlyNote"
+            visible: c.linkOnly
+            width: parent.width; wrapMode: Text.Wrap
+            color: Theme.muted; font.pixelSize: Theme.fs12
+            text: "Only the PCIe link is read, from the system's device files. The app asks the driver nothing about this GPU, so its load, VRAM, temperature and power are not measured."
         }
     }
 }
