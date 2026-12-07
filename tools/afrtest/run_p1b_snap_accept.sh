@@ -22,7 +22,8 @@ OUT=$(realpath -m "${1:?usage: $0 OUTDIR}")
 PARTS=${PARTS:-"repeat burn lowcost rss"}
 [ -n "${O2G_GUARD:-}" ] && [ -n "${O2G_STOP_FILE:-}" ] || { echo "FAILED: set O2G_GUARD and O2G_STOP_FILE - not starting"; exit 3; }
 mkdir -p "$OUT"
-"$B" --help 2>&1 | grep -q -- --snap || { echo "FAILED: $B has no --snap (rebuild afrtest) - not starting"; exit 1; }
+B_HELP=$("$B" --help 2>&1 || true)  # read whole: a grep -q pipe can end the writer early (SIGPIPE under pipefail)
+grep -q -- --snap <<<"$B_HELP" || { echo "FAILED: $B has no --snap (rebuild afrtest) - not starting"; exit 1; }
 
 part() {  # name, command...: each part is its own runner; the stop file is checked before each
   local name=$1; shift

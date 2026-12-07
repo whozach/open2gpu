@@ -17,7 +17,8 @@ source "$HERE/run_p1b_common.sh"
 OUT=$(realpath -m "${1:?usage: $0 OUTDIR}")
 RUNS=${RUNS:-"A B C"}
 mkdir -p "$OUT"
-"$B" --help 2>&1 | grep -q -- --trace-submit || { echo "FAILED: $B has no --trace-submit (rebuild afrtest) - not starting"; exit 1; }
+B_HELP=$("$B" --help 2>&1 || true)  # read whole: a grep -q pipe can end the writer early (SIGPIPE under pipefail)
+grep -q -- --trace-submit <<<"$B_HELP" || { echo "FAILED: $B has no --trace-submit (rebuild afrtest) - not starting"; exit 1; }
 want() { case " $RUNS " in *" $1 "*) return 0 ;; esac; return 1; }
 labels=()
 if want A; then run "trace-a-gpu1-1.5ms" single --gpu gpu1 --steps 73 --frames 5200 --warmup 30 --trace-submit; labels+=(trace-a-gpu1-1.5ms); fi

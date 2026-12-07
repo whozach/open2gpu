@@ -114,7 +114,8 @@ fi
 
 # 2. AFR mode available in this afrtest build?
 has_afr=0
-"$AFRTEST" --help 2>&1 | grep -qiE -- '--afr|\bafr\b|two-gpu|both gpus' && has_afr=1
+AFRTEST_HELP=$("$AFRTEST" --help 2>&1 || true)  # read whole: grep -q can end the writer early (SIGPIPE)
+grep -qiE -- '--afr|\bafr\b|two-gpu|both gpus' <<<"$AFRTEST_HELP" && has_afr=1
 
 # 3. calibrate once on GPU1
 if [[ -z $STEPS ]]; then
