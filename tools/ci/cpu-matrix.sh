@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Open2GPU: CPU-only compiler and sanitizer matrix for core + afrtest.
-# Builds each variant into build/matrix/<name> and runs its ctest (all CPU
-# only; the afrtest command-line tests run with no Vulkan driver). gcc and clang
-# also run the include check (tools/ci/include-check.sh).
+# Open2GPU: CPU-only compiler and sanitizer matrix for core + afrtest and the
+# Vulkan layer. Builds each variant into build/matrix/<name> (the layer into
+# build/matrix/<name>/layer) and runs its ctest (all CPU only; the afrtest
+# command-line tests run with no Vulkan driver, the layer tests on a fake loader
+# and driver). gcc and clang also run the include check (tools/ci/include-check.sh).
+# The layer's loader test needs bubblewrap (a sandbox with no GPU device nodes):
+# without it ctest reports it skipped; the TSan variants leave it out (the
+# system loader is not instrumented).
 #
 # Usage: tools/ci/cpu-matrix.sh [variant ...]
 #   variants: gcc clang gcc-asan clang-asan gcc-tsan clang-tsan (default: all)
@@ -73,7 +77,30 @@ for v in "${VARIANTS[@]}"; do
     if "$ROOT/tools/ci/include-check.sh" "$cxx" "$d" >"$d/include-check.log" 2>&1; then extra=", include check pass"
     else extra=", include check FAIL (see $d/include-check.log)"; rc=1; fi ;;
   esac
-  summary+=("$v: build ok, $nw warnings, ctest $res ($tl)$extra")
+  # The layer (layer/): same compiler and flags. The layer is a shared library
+  # built with --no-undefined, so the sanitizer runtime goes on its link line too.
+  ld=$(echo "$flags" | grep -o -- '-fsanitize=[^ ]*')
+  ly="layer FAIL"
+  if ! CC=$cc CXX=$cxx cmake -S "$ROOT/layer" -B "$d/layer" -DCMAKE_BUILD_TYPE=$type \
+        -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="$ld" -DCMAKE_SHARED_LINKER_FLAGS="$ld" \
+        >"$d/layer-configure.log" 2>&1; then
+    ly="layer CONFIGURE FAILED ($d/layer-configure.log)"; rc=1
+  elif ! cmake --build "$d/layer" -j "$JOBS" >"$d/layer-build.log" 2>&1; then
+    ly="layer BUILD FAILED ($d/layer-build.log)"; rc=1
+  else
+    lw=$(grep -c 'warning:' "$d/layer-build.log")
+    grep 'warning:' "$d/layer-build.log" | sort -u >>"$d/warnings.txt"
+    lrun=(ctest --test-dir "$d/layer" --output-on-failure)
+    case $v in *tsan)
+      lrun+=(-E '^layer_loader_load$')
+      command -v setarch >/dev/null && lrun=(setarch "$(uname -m)" -R "${lrun[@]}") ;;
+    esac
+    if "${lrun[@]}" >"$d/layer-ctest.log" 2>&1; then lres=pass; else lres=FAIL; rc=1; fi
+    ltl=$(grep -E 'tests passed|tests failed' "$d/layer-ctest.log" | tail -1)
+    lsk=$(grep -c '\*\*\*Skipped' "$d/layer-ctest.log")
+    ly="layer build ok, $lw warnings, ctest $lres ($ltl; $lsk skipped)"
+  fi
+  summary+=("$v: build ok, $nw warnings, ctest $res ($tl)$extra; $ly")
 done
 echo; printf '%s\n' "${summary[@]}"
 exit $rc

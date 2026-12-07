@@ -440,6 +440,13 @@ cmake --build build/layer
 ctest --test-dir build/layer --output-on-failure   # the load test needs bwrap
 ```
 
+CI runs the same (`tools/ci/cpu-matrix.sh`, one variant per job): every
+variant (gcc, clang, gcc and clang with ASan + UBSan, gcc and clang with
+TSan) builds the layer into `build/matrix/<variant>/layer` and runs its
+ctest; without bubblewrap the load test reports skipped, and the TSan
+variants leave it out (the system loader is not instrumented).
+`tools/ci/include-check.sh` covers `layer/src` and `layer/tests` too.
+
 `layer_unit` includes a stress test (two submit threads, a frame loop, queue
 lookups and swapchain churn at once). Run it under the sanitizers with a
 separate build folder each:

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Open2GPU: include hygiene of core/ and tools/afrtest/src (CPU only).
+# Open2GPU: include hygiene of core/, tools/afrtest/src and layer/ (CPU only).
 #
 # 1. include_lint.py: every standard name used has its standard header included
 #    by the file (or a project header it includes); never through another
 #    standard header (that differs between standard libraries and versions).
 # 2. Every .cpp compiled alone (-fsyntax-only).
 # 3. Every .h compiled alone (-fsyntax-only): each header includes what it needs.
+# The layer (layer/src, layer/tests) is checked with its own include paths and
+# defines, as layer/CMakeLists.txt builds it; the core/link sources the layer
+# builds in are checked once more that way (O2G_LINK_NO_CORE).
 #
 # Usage: tools/ci/include-check.sh [CXX] [BUILD_DIR]
 #   CXX       = compiler (default c++)
@@ -30,11 +33,12 @@ if [ -n "$BUILD" ] && [ -d "$BUILD" ]; then
 fi
 FLAGS=(-std=c++17 -fsyntax-only -Wall -Wextra -Wno-missing-field-initializers)
 
+DEFS=()
 tus=0 hdrs=0 skipped=() bad=0
 check_one() {  # label, compiler args...
   local label=$1; shift
   local log
-  if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" "${INC[@]}" "$@" 2>&1); then
+  if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" "${INC[@]}" "${DEFS[@]}" "$@" 2>&1); then
     echo "FAIL $label"; echo "$log" | grep -E 'error' | head -5; bad=$((bad + 1)); fail=1
   elif echo "$log" | grep -q 'warning:'; then
     echo "FAIL $label (warnings)"; echo "$log" | grep 'warning:' | head -3; bad=$((bad + 1)); fail=1
@@ -63,6 +67,23 @@ while IFS= read -r h; do
   printf '#include "%s"\n#include "%s"\n' "$h" "$h" > "$tmp/one.cpp"
   check_one "$rel (alone)" "$tmp/one.cpp"
 done < <(find "$R/core" "$R/tools/afrtest/src" -name '*.h' | sort)
+
+# The layer: include paths and defines as in layer/CMakeLists.txt (the paths the
+# tests are given at build time only need to be string literals here).
+INC=(-I"$R/layer/src" -I"$R/layer/tests" -I"$R/core")
+DEFS=(-DO2G_LINK_NO_CORE -DO2G_LAYER_PATH='"x"' -DO2G_FAKE_ICD_JSON='"x"' -DO2G_LAYER_MANIFEST_DIR='"x"')
+while IFS= read -r f; do
+  rel=${f#"$R"/}
+  tus=$((tus + 1))
+  check_one "$rel" "$f"
+done < <({ find "$R/layer/src" "$R/layer/tests" -name '*.cpp'
+           printf '%s\n' "$R/core/link/frame_link.cpp" "$R/core/link/link_device.cpp"; } | sort)
+while IFS= read -r h; do
+  rel=${h#"$R"/}
+  hdrs=$((hdrs + 1))
+  printf '#include "%s"\n#include "%s"\n' "$h" "$h" > "$tmp/one.cpp"
+  check_one "$rel (alone)" "$tmp/one.cpp"
+done < <(find "$R/layer/src" "$R/layer/tests" -name '*.h' | sort)
 rm -rf "$tmp"
 
 for s in "${skipped[@]}"; do echo "skip $s (generated shader include; give BUILD_DIR)"; done

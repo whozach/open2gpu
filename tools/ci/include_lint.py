@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open2GPU: include lint for core/ and tools/afrtest/src (CPU only, no compiler).
+"""Open2GPU: include lint for core/, tools/afrtest/src and layer/ (CPU only, no compiler).
 
 Every file must get the standard header of each standard name it uses from an #include
 of its own or of a project header it includes (project headers are checked the same way).
@@ -135,7 +135,7 @@ def includes(text):
 
 
 QUOTED = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
-SEARCH = ("core", "core/link", "core/tests", "tools/afrtest/src")
+SEARCH = ("core", "core/link", "core/tests", "tools/afrtest/src", "layer/src", "layer/tests")
 
 
 def resolve(root, f, name):
@@ -163,7 +163,7 @@ def available(root, f, seen=None):
 
 def check(root):
     files = []
-    for top in ("core", "tools/afrtest/src"):
+    for top in ("core", "tools/afrtest/src", "layer/src", "layer/tests"):
         for d, _, names in os.walk(os.path.join(root, top)):
             files += [os.path.join(d, x) for x in names if x.endswith((".cpp", ".h"))]
     findings = []

@@ -71,15 +71,18 @@ every Qt test and still pass. Any skip other than the render build's source
 ## Compilers and sanitizers
 
 `tools/ci/cpu-matrix.sh [variant ...]` builds core + afrtest into
-`build/matrix/<variant>` and runs ctest for each of: `gcc`, `clang` (Release,
+`build/matrix/<variant>` and the Vulkan layer into
+`build/matrix/<variant>/layer`, and runs both ctests for each of: `gcc`, `clang` (Release,
 `-Wall -Wextra`), `gcc-asan`, `clang-asan` (AddressSanitizer +
 UndefinedBehaviorSanitizer, leaks checked, any report fails the test),
 `gcc-tsan`, `clang-tsan` (ThreadSanitizer, run with address randomization off
-for the process). The sanitizer variants also run `o2g_tick_study` and a
-120-minute `o2g_soak`. `gcc` and `clang` build with `_FORTIFY_SOURCE=2`, as
+for the process). The layer's loader test runs only where bubblewrap is
+installed (otherwise ctest reports it skipped) and not under TSan (the
+system loader is not instrumented). The sanitizer variants also run
+`o2g_tick_study` and a 120-minute `o2g_soak`. `gcc` and `clang` build with `_FORTIFY_SOURCE=2`, as
 distribution compilers do by default, and also run the include check
 (`tools/ci/include-check.sh [CXX] [BUILD_DIR]`): every source and every header
-compiled alone, and `tools/ci/include_lint.py`, which fails when a file uses a
+of core, afrtest and the layer compiled alone, and `tools/ci/include_lint.py`, which fails when a file uses a
 standard name (`std::invalid_argument`, `uint64_t`, `std::move`, ...) without
 including its standard header itself or through a project header. Relying on
 one standard header to bring in another builds with one standard library and

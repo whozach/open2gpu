@@ -9,9 +9,12 @@
 #   GPU driver that got loaded by mistake could not open a GPU;
 # - the system driver and implicit layer manifest folders are empty;
 # - HOME and /tmp are private and empty.
-# Nothing outside the sandbox changes. Exit 77 = skipped (no bubblewrap).
+# Nothing outside the sandbox changes. Exit 77 = skipped (no bubblewrap, or
+# it cannot make a sandbox here, e.g. user namespaces not allowed).
 set -u
 command -v bwrap >/dev/null 2>&1 || { echo "bwrap not found: skipped"; exit 77; }
+bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent -- true >/dev/null 2>&1 ||
+    { echo "bwrap cannot make a sandbox here: skipped"; exit 77; }
 test_bin=$(realpath "$1") || { echo "test binary not found: $1"; exit 1; }
 build_dir=$(dirname "$test_bin")
 

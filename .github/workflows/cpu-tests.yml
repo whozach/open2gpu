@@ -1,8 +1,10 @@
 # Open2GPU: CPU-only build and tests (no GPU, no Vulkan driver needed).
-# Builds core + afrtest with gcc and clang, runs ctest (unit, edge, soak,
-# pacer firewall, command-line, fuzz, report and docs tests), and the same
-# under AddressSanitizer + UndefinedBehaviorSanitizer and ThreadSanitizer;
-# gcc and clang also check include hygiene (tools/ci/include-check.sh).
+# Builds core + afrtest and the Vulkan layer (layer/) with gcc and clang, runs
+# their ctests (unit, edge, soak, pacer firewall, command-line, fuzz, report and
+# docs tests; the layer's tests on a fake loader and driver, its loader test
+# skipped: no bubblewrap here), and the same under AddressSanitizer +
+# UndefinedBehaviorSanitizer and ThreadSanitizer; gcc and clang also check
+# include hygiene of core, afrtest and the layer (tools/ci/include-check.sh).
 # Same steps as tools/ci/cpu-matrix.sh, one variant per job.
 # SPDX-License-Identifier: MIT
 name: cpu-tests
@@ -47,4 +49,5 @@ jobs:
             build/matrix/${{ matrix.variant }}/*.log
             build/matrix/${{ matrix.variant }}/warnings.txt
             build/matrix/${{ matrix.variant }}/Testing/Temporary/LastTest.log
+            build/matrix/${{ matrix.variant }}/layer/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
