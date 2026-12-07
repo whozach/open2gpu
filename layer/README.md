@@ -105,10 +105,11 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
   `VK_LAYER_OPEN2GPU_afr`, `enable_environment` `OPEN2GPU_AFR=1`,
   `disable_environment` `DISABLE_OPEN2GPU_AFR=1` (required for implicit layers).
 - `src/afr_layer.cpp`: the layer, loader interface version 2.
-  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and five read-only
+  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and six read-only
     diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo`,
-    `o2gAfrLayerDeviceInfo`, `o2gAfrLayerRouteHistory` and
-    `o2gAfrLayerDumpJson` (all four as one JSON object for analysis tools,
+    `o2gAfrLayerDeviceInfo`, `o2gAfrLayerRouteHistory`,
+    `o2gAfrLayerContentInfo` and `o2gAfrLayerDumpJson` (all five as one JSON
+    object for analysis tools,
     snprintf-style; format in `src/json_dump.h`) (`src/afr_layer.h`);
     `src/exports.map` keeps everything else, C++ template instances included,
     local. No symbol lookup in the game can bind to the layer by name.
@@ -254,9 +255,36 @@ lanes; `afr_layer.cpp` makes them.
   on the layer's own semaphores) for everything the layer submitted, then
   destroy its semaphores and twin pools. If that wait fails nothing the GPUs
   may still use is destroyed (core/link/teardown rule 2).
-- **Not yet:** the commands recorded into a game command buffer are not
-  copied into its twin, so a GPU1 frame runs empty command buffers. This is
-  why the twin, and with it routing, is locked to the test driver.
+- **Not yet** (outside the content slice below): the commands recorded into
+  a game command buffer are not copied into its twin, so a GPU1 frame runs
+  empty command buffers. This is why the twin, and with it routing, is
+  locked to the test driver.
+
+### Content slice (`OPEN2GPU_AFR_CONTENT=1`, test driver only)
+
+The first step of `docs/p5-gpu1-frame-content.md`: GPU1's frames carry the
+game's real work for the smallest case. On only with routing on and both GPUs
+on the test driver; off by default, with the reason in the dump.
+- `src/twin_content.h`: the twin's memory type for a game allocation
+  (`twinMemoryType`: same flags, same heap flags, same index first) and the
+  table of game handles to twin handles (`ContentBook`: images, memory,
+  swapchain stand-ins), with the reason a handle has no twin.
+- Plain images and memory that is not host-visible get twins when the game
+  creates them; `vkBindImageMemory` binds the twin at the same offset after
+  checking the twin's requirements; mapped memory is marked and its images
+  are not translated.
+- `vkCmdPipelineBarrier(2)`, `vkCmdClearColorImage` and `vkCmdCopyImage` are
+  recorded again on the twin command buffer with translated images
+  (swapchain images become their stand-ins). Every other `vkCmd*` goes
+  through a generated wrapper (`src/vk_cmd_list.h`; CMake writes the list of
+  every `PFN_vkCmd*` in the Vulkan headers, 311 today) that blocks the twin
+  command buffer, so its frame stays on GPU0 (the routing's fallback). A
+  `vkCmd*` the headers do not know stops the content path for the device:
+  every twin blocked, every frame on GPU0.
+- Dump: `o2gAfrLayerContentInfo` / JSON `device.content` (`enabled`,
+  `cmdsReplayed`, `cmdsBlocked` = twin command buffers blocked, images and
+  memory mirrored or not, live twins, `note`: why it is off, or `on: ...`
+  and the first command that blocked a twin).
 
 ### Present path (steps 5 and 6)
 
@@ -501,8 +529,12 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   and `layer_probe`, which runs the probe on the system loader with the fake
   driver above and this layer, in the same sandbox); see its README. The fake
   driver's probe switches (`O2G_FAKE_ICD_PCI`, `O2G_FAKE_ICD_EXEC`,
-  `O2G_FAKE_ICD_CORRUPT`, `O2G_FAKE_ICD_LOSE_AT_SUBMIT`) are off in every
-  test above.
+  `O2G_FAKE_ICD_PRESENT_LOG`, `O2G_FAKE_ICD_CORRUPT`,
+  `O2G_FAKE_ICD_LOSE_AT_SUBMIT`) are off in every test above. With
+  `O2G_FAKE_ICD_EXEC=1` the fake driver checks that every command's objects
+  belong to the command buffer's device (misuse is counted and the command
+  dropped), and `O2G_FAKE_ICD_PRESENT_LOG` writes each presented image's
+  colour: the probe's content cases use both.
 
 ```sh
 cmake -S layer -B build/layer -G Ninja
@@ -533,7 +565,8 @@ done
 ## Not done yet
 
 - The twin device, and so submit routing and the present path, exist only
-  on the fake driver; commands are not copied into the twin command buffers;
+  on the fake driver; commands are not copied into the twin command buffers
+  beyond the content slice (barriers, clears, image copies);
   the link's copies are recorded and submitted only to the fake drivers (no
   pixels have moved).
 - Nothing has run with a real driver or a real game.

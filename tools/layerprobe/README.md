@@ -9,9 +9,10 @@ What it does per frame: acquire, clear the swapchain image to a colour that
 encodes the frame number, submit (signalling a timeline semaphore, which the
 layer needs for routing), present. Every n-th even frame the same command
 buffer also copies a 32x32 square from the image's centre to a host buffer,
-checked after the frame's fence. Odd frames are never checked: under the
-layer's 1:1 rule they run on GPU1, where the layer does not copy the app's
-commands yet. Before and after the main frames it runs a ramp (2 s at
+checked after the frame's fence. Odd frames are checked only with
+`--check-all`: under the layer's 1:1 rule they run on GPU1, where only the
+layer's content slice (`--content`, test driver only) replays the app's
+commands, and a read-back keeps its frame on GPU0. Before and after the main frames it runs a ramp (2 s at
 10 fps by default). One queue, one swapchain (FIFO, 3 images, B8G8R8A8 or
 R8G8B8A8 unorm), no shaders, no NVML, no sysfs, no threads.
 
@@ -19,7 +20,8 @@ R8G8B8A8 unorm), no shaders, no NVML, no sysfs, no threads.
 o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timeline]
                 [--frames=600] [--ramp-s=2] [--ramp-fps=10] [--surface=xcb|headless]
                 [--width=1280] [--height=720] [--pci=0000:01:00.0] [--check-every=30]
-                [--out=<folder>] [--preflight]
+                [--out=<folder>] [--preflight] [--content] [--scene=clear|copy] [--check-all]
+                [--lookup=<vkCommand>]
 ```
 
 | Option | Meaning |
@@ -31,6 +33,10 @@ o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timel
 | `--pci` | the GPU the probe must see (`VK_EXT_pci_bus_info`); empty = the first one |
 | `--check-every` | read back every n-th even frame; 0 = never |
 | `--preflight` | the safety decision only: no Vulkan, exit 0 or 5 |
+| `--content` | with `--afr=hooks`: also `OPEN2GPU_AFR_CONTENT=1`, the layer's content slice (GPU1 replays barriers, clears and image copies; test driver only, `docs/p5-gpu1-frame-content.md`) |
+| `--scene=copy` | clear an offscreen image (one per slot, device-local memory) and copy it into the swapchain image, instead of clearing the swapchain image (`clear`, the default) |
+| `--check-all` | read back every n-th frame of either parity, not only even ones |
+| `--lookup` | ask the device for one command by name after `vkCreateDevice` (JSON `lookupFound`); a test aid |
 
 ## Safety rules (decided before the Vulkan loader is loaded)
 
@@ -199,3 +205,12 @@ with the stage; a timeout with a probe that ends on the TERM (`rc=124`,
   folder. Seen there: the loader sorts GPUs by PCI address below the layer
   (loader 1.4.363), so a driver that lists the second GPU first still leaves
   the layer showing 0000:01:00.0.
+  Content cases (the fake driver's present log, `O2G_FAKE_ICD_PRESENT_LOG`,
+  gives every presented image's colour and the count of commands that used
+  another device's object): `--content --scene=copy` shows every frame's own
+  colour, GPU1's included, with no misuse; the same without `--content`
+  shows the 11 odd frames wrong (the check sees empty GPU1 frames);
+  `--content` clearing the swapchain image; every frame read back (the
+  read-back keeps each frame on GPU0); an unknown command looked up
+  (`vkCmdO2gTestFutureCommand`, which only the fake driver has) stops the
+  content path; routing off leaves it off.

@@ -213,9 +213,14 @@ Details and test lists are in `layer/README.md`.
   - present as the frame boundary.
 
   Without the switch the layer is pure pass-through.
+- Content slice (test driver only, `OPEN2GPU_AFR_CONTENT=1`): images and
+  their memory get twins, and barriers, clears and image copies are recorded
+  again on the twin command buffers with translated handles; every other
+  command keeps its frame on GPU0. What GPU1 needs for a real game's frame,
+  the verdict per app class and the build order: `docs/p5-gpu1-frame-content.md`.
 - Not built: a twin on a real GPU (needs GPU1 back and the fork's step F
-  gate), handle twins and command recording into the twin command buffers,
-  a run of the link's copies on real GPUs.
+  gate), handle twins and command recording beyond the content slice, a run
+  of the link's copies on real GPUs.
 - Differs from the plan above: the batch before the present runs on the
   layer's own order queue, not the game's present queue, so the layer adds no
   submit to a queue the game synchronizes.
