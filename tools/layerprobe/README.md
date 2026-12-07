@@ -147,7 +147,9 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   would meet.
 - The probe itself refuses `--afr=hooks` (exit 5, before any device) when
   the layer lists fewer than two GPUs below it.
-- `timeout --signal=TERM`: one TERM, no `-k`. A probe still there 30 s later
+- `timeout --signal=TERM`: it fires once, no `-k` (GNU timeout sends that
+  TERM to the probe and to its own process group, so the probe may see it
+  twice at the same moment). A probe still there 30 s later
   is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
   When the timeout fires, `rc=124` stays (timeout's status) and the probe's
   own exit is recorded beside it from its `layer_probe.json` (one written in
@@ -202,7 +204,7 @@ a test hook) and journalctl: every stage's dry run, xcb and headless (nothing
 started or written, no layer variable before gamescope's `--` or on the probe's
 command, TERM only), a headless run that starts no gamescope, the refusals,
 the environment gamescope and the probe really get, a probe that ignores
-TERM (one TERM, then `STOP`, no other signal), and the record: the commits
+TERM (the timeout's TERM, then `STOP`, no other signal), and the record: the commits
 and hashes read from the stand-ins' files, `stage.json` parsed (quotes and a
 backslash in the gamescope version), the times in order and matching their
 milliseconds, the probe's run time and the gap to the next stage measured

@@ -9,7 +9,7 @@
 # a run gives linktest its arguments and none of the layer's variables, and
 # records run.log; the guard's pre check can stop the start, its post check
 # writes STOP in the run folder (never the testing folder's GPU_STOP); a
-# failed copy check fails the run; timeout sends one TERM and a linktest
+# failed copy check fails the run; the timeout fires one TERM and a linktest
 # that ignores it is reported, not signalled again; GPU1_IN_VM, GPU1_VM_ONLY
 # or fewer than two GPUs on the nvidia driver refuse the run (exit 2, nothing
 # started, no run folder), and GPU1_IN_VM appearing during the guard's pre

@@ -394,7 +394,13 @@ check "hang stage.json grace" test "$(jget "$J" args.graceS)" = 2
 check "hang stage.json timed out" test "$(jget "$J" result.timedOut) $(jget "$J" result.signal) $(jget "$J" result.probeRc)" = "true TERM null"
 check "hang run.log timed_out" has "$W/hang/run.log" "^timed_out=TERM sent after 10 s$"
 for _ in $(seq 1 20); do grep -q "ended by itself" "$STUB_OUT/signals" 2>/dev/null && break; sleep 1; done
-check "hang: exactly one TERM, then the probe ended by itself" test "$(cat "$STUB_OUT/signals")" = "TERM
+# the timeout fired once: GNU timeout sends its TERM to the probe and to its process group, so a
+# probe that handles the first before the second arrives logs it twice (seen under load)
+sigs=$(cat "$STUB_OUT/signals")
+check "hang: the timeout's TERM only, then the probe ended by itself" \
+    test "$sigs" = "TERM
+ended by itself" -o "$sigs" = "TERM
+TERM
 ended by itself"
 
 # the guard stops the stage before the probe: recorded, nothing started

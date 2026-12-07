@@ -58,8 +58,10 @@
 #   command line after gamescope's "--", through env(1).
 # - The layer is not installed where the loader finds implicit layers by
 #   itself (that would load it into gamescope); refused if it is.
-# - timeout sends TERM once (no -k, no KILL, no second signal). If the probe
-#   is still there 30 s after that, the script writes STOP with the PIDs and
+# - timeout fires once, with TERM (no -k, no KILL, no later signal). GNU
+#   timeout sends that TERM to the probe and to its own process group, so the
+#   probe may see it twice at the same moment. If the probe is still there
+#   30 s after that, the script writes STOP with the PIDs and
 #   their /proc/<pid>/stat and sends nothing more.
 # - The guard's game watch (gpu-guard.sh watch <run folder> <pid>) runs beside
 #   the run: if a game starts, it writes guard.invalid in the run folder and

@@ -43,7 +43,9 @@
 #   exit 1; "ended" when linktest hung).
 # - The layer's and the loader's layer variables never reach linktest: refused
 #   if the caller has any, and removed anyway.
-# - timeout sends TERM once (no -k, no KILL, no second signal). If linktest
+# - timeout fires once, with TERM (no -k, no KILL, no later signal; GNU
+#   timeout sends it to linktest and to its own process group, so linktest
+#   may see it twice at the same moment). If linktest
 #   is still there the grace time after that, STOP gets the PIDs and their
 #   /proc/<pid>/stat, and nothing more is sent.
 # - No NVML call from linktest (copyin makes none); the guard decides its own.
