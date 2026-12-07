@@ -35,6 +35,7 @@ Goal: the same two pieces as the D3D11 work, i.e. a **tee** that mirrors the gam
 3. **P4-C: AFR routing and merged fences.** The frame owner's list goes to its queue, and the merged fence follows section 2. This needs test cases for CPU waits, queue-to-queue waits and fence values that go down.
 4. **P4-D: present through the link.** Hook `Present` before the blit, reusing DXVK's step E code (slot images, timelines). In Wine it runs in CPU-wait mode, as in W13/W14a.
 5. **P4-E: step F detection.** Reuse the tracker, with D3D12 barriers as the read/write/discard events.
+6. **P4-F: twin-device plan.** Classify every D3D12 object for the second device (mirrored, recomputed, copied each frame, or blocking AFR) and estimate the per-frame cost, as a model before any GPU work (section 5).
 
 ## 4. Build status (local fork, CPU only)
 
@@ -46,9 +47,11 @@ The local VKD3D-Proton fork (branch `o2g/afr-d3d12` on `0959f0e4`, not published
 | P4-A routing | `ExecuteCommandLists` and `Present` count frames and lists per GPU; summary at device destroy | GPU1 device, twin lists, broadcast submission, `d3d12smoke` |
 | P4-B addresses | address table GPU0 range → GPU1 range with overlap rules for placed buffers, shadow resource map, ExecuteIndirect check (`vkd3d_o2g_va.h`). In the skeleton: every GPU0 allocation range is listed, and every address an API call passes (root CBV/SRV/UAV, index/vertex buffer views, stream output, `WriteBufferImmediate`) is looked up and counted as translatable, null, unknown or straddling. ExecuteIndirect signatures whose argument buffer holds addresses (VBV, IBV, CBV, SRV, UAV, DispatchRays, unknown types) are logged as not mirrorable | GPU1 copies (twin addresses), actually rewriting addresses, the capture/replay test (needs two GPUs) |
 | P4-C merged fence | model (`vkd3d_o2g_fence.h`): signals apply in app order once every GPU they ran on reached them; values that go down apply as set; CPU `Signal` sets at once; waits fire the moment the value reaches them; queue waits classified as satisfied / local / cross-GPU / before signal; per-GPU tickets wrap-safe; pending signals capped (65536, then the model is dropped and counted). In the skeleton each real fence carries the model, fed with the frame's routing mask; its value is compared with the real fence value after every update | per-GPU fences, CPU resolution of cross-GPU waits, link copy in the merged value |
-| P4-D, P4-E | — | not started |
+| P4-D present through the link | — | not started (needs GPUs) |
+| P4-E step F detection | model (`vkd3d_o2g_detect.h`, the same model as the DXVK fork's tracker): per command list, barrier events recorded while the app records it (write full / write partial / read / read state on / off / discard), applied at `ExecuteCommandLists` with the frame's routing mask. A resource left in a read state gets a pending read at the next frame start, decided by that frame's first event on it (catches "written in frame N, read in N+1 without a barrier"). Hooks: `ResourceBarrier` (before its trivial-copy early return), `Barrier` (before its no-op check), whole-resource `DiscardResource`, list `Reset` / `Release`, submit, resource destroy. Counts only; summary at device destroy | acting on it (per-title AFR off or copies), per-draw bindings (render-target blending reads, reads through implicit promotion from `COMMON`, raw-address writes are not seen) |
+| P4-F twin-device plan | model (`vkd3d_o2g_twin.h`, section 5): class and per-frame cost of every D3D12 object on a second device | nothing calls it yet; the flags it needs come from P4-B, P4-E and creation calls |
 
-Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 364 checks, address table 2463 (including a 1000-range scan), fence model 79 (in-order completion, both-GPU signals, values going down and `UINT64_MAX` → 0, CPU signal, queue waits, ticket wrap, a 20000-frame run with random completion order, the pending limit), hook test 28 (the real `o2g.c` built against the fork's headers, called in VKD3D-Proton's order). The win64 cross build (the DLLs Proton loads) also builds without warnings in these files.
+Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 372 checks, address table 2463 (including a 1000-range scan), fence model 12130 (in-order completion, both-GPU signals, values going down and `UINT64_MAX` → 0, CPU signal, queue waits, ticket wrap, a 20000-frame run with random completion order, the pending limit, strict vs own traces), detection 523, twin plan 99 (a 44-row classification table, routing periods, the example frame below), hook test 245 (the real `o2g.c` built against the fork's headers, called in VKD3D-Proton's order, including a 200-frame AFR trace through the barrier hooks: G-buffer, TAA ping-pong, UAV accumulator, static upload, enhanced barriers from `UNDEFINED`, barrier kinds that must record nothing). The win64 cross build (the DLLs Proton loads) also builds without warnings in these files.
 
 **Finding from the model, to decide before P4-C runs on two GPUs:** with strict app-order completion, a queue wait for the frame two back becomes cross-GPU as soon as three frames are in flight, because that frame's signal sits behind the other GPU's older one. In AFR the frames are independent, so a looser rule (a wait on GPU g needs only the signals routed to GPU g) would keep such waits local. That rule is only safe when step F finds no cross-frame dependency. The skeleton counts waits under the strict rule only; its log shows how many are cross-GPU once a D3D12 game runs with `O2G_AFR=afr`.
 
@@ -74,7 +77,58 @@ Tests (`o2g/check.sh`: native build, then all CPU tests): settings/router/state 
   - When the frames finish in app order, `own` turns cross-GPU waits into GPU-side waits and never runs ahead.
   - When the GPUs finish out of order, most relaxed waits release before the app-visible value got there. A frame that reads the other GPU's older frame would then read stale data. Hence step F per title first, and measurement before any recommendation.
 
-## 5. Risks
+## 5. P4-F: twin-device plan (model, no GPU)
+
+What a second D3D12 device must hold for AFR, object by object, and what it costs per frame. Model: `libs/vkd3d/vkd3d_o2g_twin.h`, test `tests/o2g/o2g_twin_test.c`. Nothing creates a second device yet.
+
+**Classes.** Every object the app creates gets exactly one:
+
+| Class | What the twin does | Per-frame cost | Objects |
+|---|---|---|---|
+| immutable | created on both devices from the same description | none (creation twice) | root signatures, PSOs, state objects, command signatures, device-memory heaps |
+| mirror-writes | every CPU write is repeated on the twin | CPU only, no link traffic | descriptor heaps (the twin's descriptor points at the twin's resource, same offset), upload memory (none with shared host memory), command lists (recorded on both: the GPU is known only at submit) |
+| upload-once | contents set at load, uploaded to both | load time only | textures and meshes never written by the GPU, reserved resources mapped once |
+| recompute | each GPU writes its own every frame | none | targets and buffers that step F shows are rewritten before any read (G-buffer, depth, shadow maps, post chains, draw-only indirect args), acceleration structures rebuilt from mirrored inputs |
+| copy-across | the writer's copy goes to the other GPU whenever the next frame runs there | resource size per GPU switch | GPU-written contents read by the next frame (TAA history, UAV accumulators, exposure), **and every GPU-written resource step F has not cleared** (strict default) |
+| present-copy | GPU1's frames go to the display GPU | back buffer size per GPU1 frame | swap chain images |
+| per-gpu | each device keeps its own; the frame's GPU is used | none | fences (merged model, P4-C), query heaps (two clocks for timestamps), readback memory |
+| gpu0-only | cannot be mirrored in v1 | AFR off for the title | see below |
+
+AFR cannot keep one object on GPU0 only: GPU1's frames would need it too. So one gpu0-only object turns AFR off for the whole title.
+
+**What forces gpu0-only (v1):**
+- shared resources, heaps and fences (another process, device or adapter);
+- video decode, encode and motion estimation;
+- contents holding GPU addresses (indirect arguments with views, address tables), unless both devices give each resource the same address (the capture/replay idea of section 2, untested);
+- shader tables, unless both devices give the same shader identifiers (not verified);
+- reserved (tiled) resources whose tile mappings change during the run;
+- acceleration structures updated in place from the previous frame's structure (opaque, so they cannot be copied to the other device);
+- aliased placed memory whose contents are kept across frames;
+- with a copy budget set: a cross-frame resource larger than the budget.
+
+UAV-written resources read by the next frame are **copy-across** in the model, not gpu0-only: a copy is correct for any resource, so only its size decides. The copy budget turns large ones gpu0-only (the test has both cases); the budget value is open.
+
+**Example frame (example data, not measured):** a deferred renderer at 2560x1440 with TAA (two RGBA16F history buffers), an auto-exposure UAV, a 4096² shadow atlas, 3.5 GiB of static assets, an 8 MiB/frame upload ring and 20000 descriptor writes per frame (32 bytes each, assumed).
+
+| | AFR 1:1 | AFR 2:3 |
+|---|---|---|
+| link bytes per frame (average) | 35.2 MiB (28.2 copies, 7.0 presents) | 31.0 MiB |
+| out of GPU1 per period | 44.3 MB (period of 2 frames) | 103.4 MB (period of 5) |
+| into GPU1 per period | 29.6 MB | 59.1 MB |
+| CPU writes done twice per frame | 8.6 MiB (0.6 MiB with shared host memory) | same |
+| extra VRAM on GPU1 | 3.86 GiB (mostly the static assets) | same |
+| uploaded to GPU1 at load | 3.5 GiB | same |
+
+Reading, with P0's measured 7.15 GB/s out of GPU1 over its Gen4 x4 link (`docs/P0-RESULTS.md`): at 1:1 the 44.3 MB out of GPU1 per period take about 6.2 ms per GPU1 frame, against 12.1 ms per GPU per frame at 165 Hz. That fits, with little room left for the Gen2 dips P0 saw. The 29.6 MB into GPU1 take about 4.1 ms if that direction is limited the same way (not measured in P0). One FP16 history buffer is affordable; anything G-buffer-sized that crosses frames is not. This agrees with P0's budget note.
+
+**Where the flags come from:** heap type, resource kind, shared and video flags from creation calls; "rewritten each frame" from step F (P4-E); addresses in indirect arguments from P4-B's ExecuteIndirect check; aliasing from placed-resource overlap and aliasing barriers; tile updates from `UpdateTileMappings`; in-place updates from acceleration structure build flags.
+
+**Model limits:**
+- A next-frame read is assumed to happen in the frame right after the write. Reads two frames later are not modelled.
+- Addresses the CPU writes into mapped memory cannot be seen from API calls, so no hook can set that flag. Equal addresses on both devices is the only general fix.
+- The CPU cost of recording every command list twice is not modelled (W11 measured the D3D11 tee's cost as invisible; D3D12 records far more).
+
+## 6. Risks
 
 - Fences, and addresses stored in GPU memory, decide whether real games can run with AFR at all. Both need a working prototype before a game is tried.
 - Double recording on many threads may cost more CPU than D3D11's tee (W11 measured that cost as invisible for D3D11 at ~12 calls per frame).
