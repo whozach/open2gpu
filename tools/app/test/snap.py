@@ -21,6 +21,15 @@ if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
     sys.exit("refusing: set QT_QPA_PLATFORM=offscreen")
 os.environ["QT_QUICK_BACKEND"] = "software"
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+# never the real app folders: any XDG folder not given points into a throwaway folder (HOME too)
+_missing = [v for v in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME") if not os.environ.get(v)]
+if _missing:
+    import tempfile
+    _tmp = tempfile.mkdtemp(prefix="o2g-snap-")
+    for v in _missing:
+        os.environ[v] = os.path.join(_tmp, v.split("_")[1].lower())
+    os.environ["HOME"] = os.path.join(_tmp, "home")
+    print(f"snap: {', '.join(_missing)} not set; using {_tmp}", file=sys.stderr)
 
 from PySide6.QtCore import QTimer, QUrl                      # noqa: E402
 from PySide6.QtGui import QGuiApplication, QFontDatabase     # noqa: E402

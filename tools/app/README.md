@@ -94,12 +94,19 @@ frame log is read incrementally four times a second.
 
 ```sh
 cd tools/app
+python3 -m test.run                          # everything below, with the home guard (exit 1 on any change)
 python3 -m unittest test.test_app            # profiles, env mapping, safety rules, runner, dry run, frame stats
 python3 -m unittest test.test_backend        # backend slots, QML load, CLI, paths, packaging (offscreen Qt, fake GPU)
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME=/tmp/x/c XDG_STATE_HOME=/tmp/x/s XDG_DATA_HOME=/tmp/x/d \
   python3 test/snap.py /tmp/shots           # offscreen screenshots of every page (fake GPU data)
 test/hidden-run.sh /tmp/shots [motion|reduced]   # the real window on a private headless compositor
 ```
+
+Home guard (`test/homeguard.py`): the tests never touch the real `~/.config/open2gpu`,
+`~/.local/state/open2gpu` or `~/.local/share/open2gpu`. Each test gets a temporary `HOME` and XDG
+folders. Any run of the test package records those real folders first and fails (exit 1, with the
+changed files listed) if they differ at the end. `snap.py` uses a throwaway folder for any XDG
+variable that is not set.
 
 `snap.py` never reads NVML unless `SNAP_REAL_GPUS=1`: `SNAP_FAKE_GPUS=ok|one|down|stall` picks the
 fake GPU state and `SNAP_GPU_STOP=1` shows the "GPU work stopped" banner. `js:<item>:<expression>` and

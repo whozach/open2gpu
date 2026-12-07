@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # fakegpu, homeguard
 sys.dont_write_bytecode = True
 
 
@@ -33,7 +34,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+        self._env = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
                                                      "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE",
                                                      "O2G_SYS_PCI", "O2G_SYS_MODULE")}
         # a made-up sysfs: no test reads the machine's PCI devices
@@ -42,6 +43,8 @@ class Base(unittest.TestCase):
         os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = make_sysfs(Path(self.tmp.name) / "sysfs")
         os.environ.pop("O2G_GPU_GUARD", None)
         os.environ.pop("O2G_GPU_STOP_FILE", None)
+        os.environ["HOME"] = str(self.root / "home")           # nothing may fall back to the real home
+        (self.root / "home").mkdir()
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")
         os.environ["XDG_STATE_HOME"] = str(self.root / "s")
         os.environ["XDG_DATA_HOME"] = str(self.root / "d")
@@ -1800,6 +1803,34 @@ class TestErrorLog(Base):
         e._remember_py(ValueError("slot failed"))         # a Python slot error comes back as a QML Error
         e.qml_warning("file:///x/qml/Main.qml:3: Error: slot failed")
         self.assertEqual(len(self.shown), 1)
+
+
+class TestHomeGuard(unittest.TestCase):
+    """The guard that fails the run when a test writes into the real app folders."""
+
+    def test_detects_added_changed_removed(self):
+        import homeguard
+        with tempfile.TemporaryDirectory() as t:
+            h = Path(t)
+            self.assertEqual(homeguard.snapshot(h), {})
+            a = homeguard.snapshot(h)
+            st = h / ".local/state/open2gpu"
+            st.mkdir(parents=True)
+            (st / "errors.log").write_text("x")
+            b = homeguard.snapshot(h)
+            self.assertIn(f"added {st / 'errors.log'}", homeguard.changes(a, b))
+            (st / "errors.log").write_text("xy")
+            c = homeguard.snapshot(h)
+            self.assertEqual(homeguard.changes(b, c), [f"changed {st / 'errors.log'}"])
+            (st / "errors.log").unlink()
+            self.assertEqual(homeguard.changes(c, homeguard.snapshot(h)), [f"removed {st / 'errors.log'}"])
+            self.assertIn("REAL APP FOLDERS", homeguard.report(a, b))
+            self.assertEqual(homeguard.report(b, b), "")
+
+    def test_real_home_is_not_the_test_home(self):
+        import homeguard
+        self.assertNotEqual(homeguard.real_home(), Path(tempfile.gettempdir()))
+        self.assertEqual([p.name for p in homeguard.watched()], ["open2gpu"] * 3)
 
 
 if __name__ == "__main__":

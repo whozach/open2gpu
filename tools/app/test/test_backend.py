@@ -1013,7 +1013,7 @@ class TestScaling(unittest.TestCase):
             with self.subTest(scale=scale), tempfile.TemporaryDirectory() as t:
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_", "SNAP_"))}
                 env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=scale, OPEN2GPU_REDUCED_MOTION="1",
-                           XDG_CONFIG_HOME=f"{t}/c", XDG_STATE_HOME=f"{t}/s", XDG_DATA_HOME=f"{t}/d",
+                           HOME=f"{t}/home", XDG_CONFIG_HOME=f"{t}/c", XDG_STATE_HOME=f"{t}/s", XDG_DATA_HOME=f"{t}/d",
                            SNAP_STEPS="games,live,runs,settings,health,guide", PYTHONDONTWRITEBYTECODE="1")
                 r = subprocess.run([sys.executable, str(HERE / "snap.py"), f"{t}/out", "1040x620"], env=env,
                                    capture_output=True, text=True, timeout=120)
