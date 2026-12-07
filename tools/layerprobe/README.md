@@ -129,6 +129,20 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
 - Refused when the layer's manifest is installed in an implicit-layer folder
   (it would load into gamescope), while `<testing dir>/GPU_STOP` exists,
   without `<testing dir>/IDLE_PAIR_READY`, or for S2/S3 without the OK file.
+- One GPU: while `<testing dir>/GPU1_IN_VM` (the second GPU handed to a
+  virtual machine) or `<testing dir>/GPU1_VM_ONLY` exists, or when fewer
+  than two GPUs are bound to the nvidia driver (the names in `$DRVDIR`,
+  default `/sys/bus/pci/drivers/nvidia`; listed, no GPU file opened), S2
+  and S3 (a twin on the second GPU), `--watch-port` and `--pci=<the second
+  GPU>` (`$G1ADDR`, default `0000:07:00.0`) are refused: exit 2, nothing
+  started, no run folder. S0 and S1 still run (the guard records whether a
+  virtual machine was running). When `<testing dir>/tools/single-gpu-refuse.sh`
+  exists it is asked first, as a correctness run (`RUN_KIND=correctness`,
+  the script's arguments, the probe's flags and `--pci`); its refusal
+  refuses the stage the same way. A dry run says which of these a real run
+  would meet.
+- The probe itself refuses `--afr=hooks` (exit 5, before any device) when
+  the layer lists fewer than two GPUs below it.
 - `timeout --signal=TERM`: one TERM, no `-k`. A probe still there 30 s later
   is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
   When the timeout fires, `rc=124` stays (timeout's status) and the probe's

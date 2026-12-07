@@ -52,14 +52,19 @@ copy-engine queue (`--queue=gfx`: its graphics queue). Options: `--sizes`
 `--rate=0` (max) or copies/s, `--verify-every=32` (a pattern copied in and
 back and checked), `--per-copy-link` (GPU1's link generation from the port
 above it at each submit and when the copy is seen done), `--stop-file`
-(refused before opening Vulkan while it exists; the copies end if it
-appears), `--csv` (default `copyin.csv` next to `--out`). Writes
+(one file or a comma list; refused before opening Vulkan while one exists;
+the copies end if one appears), `--csv` (default `copyin.csv` next to `--out`). Writes
 `copyin.json` (format `o2g-copyin` version 1, direction `host_to_gpu1`) and
 `copyin.csv` (`rep,size_bytes,copy_ms,cpu_ms,gen_at_submit,gen_after_copy,checked,bad_bytes`;
 `copy_ms` from GPU timestamps, the copy alone). No NVML call. Run it on the
 real GPU only through `run-copyin.sh` (guard before and after, refuses
 while `GPU_STOP` exists or without `IDLE_PAIR_READY`; `--dry-run` prints
-what it would do). Tests without a GPU, built with the layer
+what it would do). Fewer than two GPUs visible is a refusal (exit 2).
+`run-copyin.sh` also refuses (exit 2, nothing started, no run folder) while
+`GPU1_IN_VM` or `GPU1_VM_ONLY` exists in the testing folder or fewer than
+two GPUs are bound to the nvidia driver (the names in `$DRVDIR`, default
+`/sys/bus/pci/drivers/nvidia`), and gives linktest both `GPU_STOP` and
+`GPU1_IN_VM` as stop files. Tests without a GPU, built with the layer
 (`layer/CMakeLists.txt`): `copyin_test.cpp` on the layer's test driver,
 `run_copyin_test.sh` with stand-ins, and `copyin_analysis_check.sh` when
 CMake gets `-DO2G_COPYIN_ANALYZER=<analysis tool>`.
