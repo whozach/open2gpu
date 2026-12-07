@@ -713,6 +713,79 @@ class TestOverlayRender(Base):
 
 
 @needs_qt
+class TestQuitPath(Base):
+    """Quitting tears the window down in a fixed order (window, engine, backend), and the real app started and
+    quit in its own process ends cleanly: exit code 0, no crash in Python's shutdown, nothing on stderr."""
+
+    def setUp(self):
+        super().setUp()
+        self.qapp = qt_app()
+        from o2gapp import live
+        from fakegpu import FakeNvml
+        self._nvml, live.Nvml = live.Nvml, FakeNvml
+        FakeNvml.mode = "ok"
+        os.environ["OPEN2GPU_REDUCED_MOTION"] = "1"
+        self.addCleanup(os.environ.pop, "OPEN2GPU_REDUCED_MOTION", None)
+
+    def tearDown(self):
+        from o2gapp import live
+        live.Nvml = self._nvml
+        super().tearDown()
+
+    def pump(self, ms):
+        end = time.monotonic() + ms / 1000
+        while time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+
+    def test_close_window_order(self):
+        import shiboken6
+        from o2gapp import main
+        w = main.build_window("games")
+        self.assertEqual(w["kind"], "main")
+        self.pump(200)
+        win, eng, backend = w["win"], w["engine"], w["backend"]
+        sampler = backend.sampler
+        gone = []
+        win.destroyed.connect(lambda *_: gone.append("window"))
+        eng.destroyed.connect(lambda *_: gone.append("engine"))
+        backend.destroyed.connect(lambda *_: gone.append("backend"))
+        self.assertEqual(main.close_window(self.qapp, w), ["window", "engine", "backend"])
+        self.assertEqual(gone, ["window", "engine", "backend"])
+        self.assertFalse(any(shiboken6.isValid(o) for o in (win, eng, backend)))
+        self.assertTrue(sampler._stop.is_set())                      # the GPU sampler thread was told to stop
+        self.assertEqual(w, {})
+        self.assertEqual(main.close_window(self.qapp, w), [])         # twice is harmless
+
+    def test_close_fallback_window(self):
+        from o2gapp import main
+        bad = self.root / "Broken.qml"
+        bad.write_text("import QtQuick\nWindow { this is not QML }\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            w = main.build_window("games", qml_file=bad)
+        self.assertEqual(w["kind"], "error")
+        self.assertEqual(main.close_window(self.qapp, w), ["window", "engine", "backend"])
+
+    def test_real_app_start_and_quit(self):
+        """main.main() in a child process, offscreen, fake GPU data, temporary folders; closed or quit."""
+        app = Path(__file__).resolve().parent.parent
+        for mode, ms in (("close", 300), ("quit", 0), ("close", 800), ("quit", 300)):
+            t = self.root / f"q-{mode}-{ms}"
+            (t / "home").mkdir(parents=True)
+            (t / "run").mkdir(mode=0o700)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
+                   "HOME": str(t / "home"), "XDG_CONFIG_HOME": str(t / "c"), "XDG_STATE_HOME": str(t / "s"),
+                   "XDG_DATA_HOME": str(t / "d"), "XDG_RUNTIME_DIR": str(t / "run"), "TMPDIR": str(self.root),
+                   "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software", "PYTHONDONTWRITEBYTECODE": "1"}
+            for k in ("PYTHONPATH", "VIRTUAL_ENV"):
+                if os.environ.get(k):
+                    env[k] = os.environ[k]
+            r = subprocess.run([sys.executable, str(app / "test" / "quitrun.py"), mode, str(ms)], env=env,
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual((r.returncode, r.stdout + r.stderr), (0, ""), f"{mode} after {ms} ms")
+
+
+@needs_qt
 class TestCrashWindow(Base):
     """An uncaught error shows the error panel; a window that cannot load shows the fallback window."""
 
@@ -728,15 +801,9 @@ class TestCrashWindow(Base):
 
     def tearDown(self):
         self.errors.uninstall()
+        from o2gapp import main
         for w in self.keep:                       # window, then engine, then backend: no binding sees a dead app
-            w["engine"].warnings.disconnect()
-            for o in w["engine"].rootObjects():
-                o.deleteLater()
-            self.pump(20)
-            w["engine"].deleteLater()
-            self.pump(20)
-            if w.get("backend"):
-                w["backend"].shutdown()
+            main.close_window(self.qapp, w)
         self.keep.clear()
         self.pump(50)
         from o2gapp import live

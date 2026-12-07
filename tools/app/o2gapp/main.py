@@ -197,8 +197,10 @@ def run_window(page=None, select=None):
     w = build_window(page, select)
     if w["kind"] == "error":                                    # the fallback window: Save diagnostics, Quit
         if not w["engine"].rootObjects():
+            close_window(app, w)
             return 1
         app.exec()
+        close_window(app, w)
         return 1
     backend, win = w["backend"], w["win"]
 
@@ -235,7 +237,47 @@ def run_window(page=None, select=None):
         backend.shutdown()
         server.close()
     app.aboutToQuit.connect(on_quit)
-    return app.exec()
+    rc = app.exec()
+    close_window(app, w)
+    import shiboken6
+    server.close()
+    shiboken6.delete(server)
+    return rc
+
+
+def close_window(app, w):
+    """Tear the window down in a fixed order after the event loop ended: window, then engine, then backend.
+
+    Left to Python's last garbage collection, PySide can free a parent before its child and crash after the
+    window has closed (seen in the tests with leftover engines). Here every C++ object is deleted while the
+    application still exists, so nothing Qt is left for that collection. Safe to call twice."""
+    import warnings
+    import shiboken6
+    from PySide6.QtCore import QEvent
+    order = []
+    eng = w.get("engine")
+    if eng is not None and shiboken6.isValid(eng):
+        with warnings.catch_warnings():                         # already disconnected on quit: not an error
+            warnings.simplefilter("ignore", RuntimeWarning)
+            try:
+                eng.warnings.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        for o in list(eng.rootObjects()):
+            if shiboken6.isValid(o):
+                shiboken6.delete(o)                             # the window first: its bindings read the backend
+                order.append("window")
+        app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete.value))
+        shiboken6.delete(eng)                                   # then the engine and its QML objects
+        order.append("engine")
+    b = w.get("backend") or w.get("helper")
+    if b is not None and shiboken6.isValid(b):
+        if hasattr(b, "shutdown"):
+            b.shutdown()                                        # stops the sampler thread (done on quit too)
+        shiboken6.delete(b)                                     # the backend last
+        order.append("backend")
+    w.clear()
+    return order
 
 
 def build_window(page=None, select=None, qml_file=None, backend_factory=None):
