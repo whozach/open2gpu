@@ -352,6 +352,14 @@ for k, v in code.items():
         same = table[k] == v if isinstance(v, str) else abs(float(table[k]) - float(v)) < 1e-12
         check(same, f"acceptance-criteria.md: {k} = {table[k]} in the doc, {v} in p1b_report.py")
 check(p1b_report.PREREG in ac.split("\n", 1)[0], f"acceptance-criteria.md title names {p1b_report.PREREG}")
+# ... and its table "Definitions" = PREREG_RULES
+dsec = ac.split("\n## Definitions", 1)[1].split("\n## ", 1)[0] if "\n## Definitions" in ac else ""
+dtable = dict(re.findall(r"^\| `(\w+)` \| ([^|]+?) \|$", dsec, re.M))
+check(dtable and set(dtable) == set(p1b_report.PREREG_RULES),
+      f"acceptance-criteria.md Definitions: names {sorted(set(dtable) ^ set(p1b_report.PREREG_RULES))} differ from the code")
+for k, v in p1b_report.PREREG_RULES.items():
+    if k in dtable:
+        check(dtable[k] == v, f"acceptance-criteria.md: {k} = {dtable[k]} in the doc, {v} in p1b_report.py")
 
 print(f"docs check: {len(DOCS)} docs, {len(doc_names)} O2G names, {cmds} afrtest commands, "
       f"{len(FIGURES)} figures, {len(table)} pre-registered numbers, fork source {'checked' if fork_names is not None else 'not given'}; "

@@ -8,12 +8,16 @@ reports quote the version (`PREREG-1`) and the commit that holds this page.
 
 Rules for the rules:
 
-- The numbers below are the constants in `tools/afrtest/p1b_report.py`
-  (`PAIRS`, `MAX_REPLACE`, `MIN_FRAMES`, `COSTS`, `PREREG_NUMBERS`). The docs
-  test (`tools/afrtest/test_docs.py`) fails when this page and the code differ.
-- A change to any number or rule is a new version (`PREREG-2`), committed
-  before the first run of the series it applies to. A series is judged only
-  by the version committed before its first run.
+- The numbers and definitions below are the constants in
+  `tools/afrtest/p1b_report.py` (`PAIRS`, `MAX_REPLACE`, `MIN_FRAMES`, `COSTS`,
+  `PREREG_NUMBERS`, `PREREG_RULES`). The docs test
+  (`tools/afrtest/test_docs.py`) fails when this page and the code differ.
+- A change to any number or rule after the first GPU run of a series is a new
+  version (`PREREG-2`), committed before the first run of the series it
+  applies to. A series is judged only by the version committed before its
+  first run. Before any GPU run of either series, PREREG-1 was amended once
+  (see "Amendments"); the criteria fingerprint every verdict prints tells the
+  states apart.
 - Only the claims below can be made from these series. A finding outside
   them (another metric, a subset of runs, another cost) is reported as an
   observation, never as a result.
@@ -46,11 +50,16 @@ Rules for the rules:
    repeat order, are used. Pairs after them are never read, even if they
    exist.
 3. **Validity, decided before any metric is read.** A run is invalid if:
-   - its exit code is not 0;
+   - its exit code is not 0, or is not recorded (neither the bench's nor the
+     app's `summary.json` has `run.exit_code`);
    - the GPU guard after it returned 2 or more (`guard.rc`);
    - its folder is marked `DISTURBED` (someone used the desktop, a note in
      the session log);
-   - its configuration differs from the arm's (pacer, split);
+   - its configuration differs from the arm's (pacer, split) or from the
+     series' fixed settings (strict check): AFR (`mode` afr) on `gpu0,gpu1`,
+     2 frames in flight, the cost's scene steps and frames, a tick rate of
+     165 Hz (refresh / divisor) in a tick run; in the split series a pair
+     whose two arms use different pacers is dropped;
    - it has fewer than **95%** of its configured frames counted;
    - it is an AFR run with frames from one GPU only;
    - it is simulated.
@@ -83,7 +92,14 @@ compared on what a FIFO display at the tick rate would show: each frame
 appears on the first refresh at or after its present time, and at least one
 refresh after the previous frame. For a tick run this changes nothing. From
 those shown times, over the counted frames: the interval CV (`dcv`) and the
-1% low fps (`dlow1`, 1000 / the mean of the slowest 1% of intervals).
+1% low fps (`dlow1`, 1000 / the mean of the slowest ceil(1%) of the
+intervals, at least one: the bench's definition; 899 intervals give 9).
+
+**Latency p99** is recomputed for every run from `app/frames-detail.csv`:
+`present_ns - submit_ns` of each counted frame (the frames of
+`app/frames.csv`), linear-interpolated 99th percentile. It is never read from
+a `summary.json`; a counted frame without both times makes the series give no
+verdict.
 
 A **tick runt** is a frame shown for less than one tick period minus **0.5**
 ms. The bench's generic runt (an interval under half the median) is not used
@@ -132,6 +148,32 @@ Checked against the code by the docs test:
 | `S_cv_ratio` | 1.10 |
 | `lat99_ticks` | 1 |
 | `runt_margin_ms` | 0.5 |
+
+## Definitions
+
+Decided before any GPU data, checked against the code by the docs test:
+
+| name | value |
+|---|---|
+| `low1_count` | ceil |
+| `lat99_source` | app/frames-detail.csv |
+| `config_check` | strict |
+| `exit_code_missing` | invalid |
+| `fixed_mode` | afr |
+| `fixed_gpu_list` | gpu0,gpu1 |
+| `fixed_inflight` | 2 |
+| `fixed_tick_hz` | 165 |
+| `cost_steps_frames` | 6ms 291/900, 12ms 584/600, 24ms 1169/300 |
+
+## Amendments
+
+- 2026-12-07, before any GPU run of either series, decided by the lead
+  project manager after an independent re-implementation of this page (the
+  analyst's check) found four points the page left open: the display 1% low
+  takes ceil(1%) of the intervals; latency p99 comes from the raw
+  `frames-detail.csv`, never a summary; the configuration check is strict
+  (no lenient mode for a verdict); a missing exit code makes a run invalid.
+  The numbers did not change.
 
 ## What the report prints
 

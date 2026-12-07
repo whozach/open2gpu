@@ -110,17 +110,28 @@ for name, kw, want_rc, needles in cases:
 
 
 # ----------------------------------------------------------------- pre-registered claims
-def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=300, hz=165.0, guard=None):
+CLAIM_COSTS = {"6ms": (291, 900), "12ms": (584, 600), "24ms": (1169, 300)}  # steps, frames (the series' fixed settings)
+
+
+def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=None, hz=165.0, guard=None,
+        exit_code=0, inflight=2, steps=None, detail=True):
     """One run of a claim series: bench summary numbers as given, frames.csv on the tick grid
-    (ticks = the pattern of whole ticks between frames) or free-running at fps with +-jitter."""
+    (ticks = the pattern of whole ticks between frames) or free-running at fps with +-jitter, and
+    frames-detail.csv with every frame submitted lat99 ms before it is shown."""
     rng = random.Random(seed)
+    cost = os.path.basename(run).split("-")[0]
+    steps_d, frames_d = CLAIM_COSTS.get(cost, (100, 300))
+    frames = frames if frames is not None else frames_d
+    steps = steps if steps is not None else steps_d
     os.makedirs(os.path.join(run, "app"), exist_ok=True)
     with open(os.path.join(run, "summary.json"), "w") as f:
         json.dump({"avg_fps": fps, "fps_1pct_low": low, "interval_cv": cv, "runts": 0, "frames": frames,
-                   "frames_per_gpu": {"0": frames // 2, "1": frames - frames // 2}}, f)
+                   "frames_per_gpu": {"0": frames // 2, "1": frames - frames // 2},
+                   **({"run": {"exit_code": exit_code}} if exit_code is not None else {})}, f)
     tick = pacer == "tick"
     cfg = {"pacer": pacer, "tick_hz": str(hz) if tick else "null", "tick_div": "1" if tick else "null",
-           "warmup": "30", "frames": str(frames), "mode": "afr", "split": split}
+           "warmup": "30", "frames": str(frames), "mode": "afr", "split": split, "gpu_list": "gpu0,gpu1",
+           "inflight": inflight, "steps": steps}
     with open(os.path.join(run, "app", "summary.json"), "w") as f:
         json.dump({"config": cfg, "latency_ms_p50": lat99 - 2, "latency_ms_p99": lat99}, f)
     if guard is not None:
@@ -128,11 +139,16 @@ def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, 
             f.write(f"guard rc={guard}\n")
     per = 1e9 / hz
     t = per * 1000
-    with open(os.path.join(run, "app", "frames.csv"), "w") as c:
+    with open(os.path.join(run, "app", "frames.csv"), "w") as c, open(os.path.join(run, "app", "frames-detail.csv"), "w") as dc:
         c.write("frame,present_ns,gpu\n")
+        dc.write("frame,present_ns,gpu,submit_ns\n")
+        for i in range(30):  # warmup frames: in the detail log only
+            dc.write(f"{i},{i},0,0\n")
         for i in range(frames):
             t += per * ticks[i % len(ticks)] if ticks else 1e9 / fps * (1 + rng.uniform(-jitter, jitter))
             c.write(f"{30 + i},{int(round(t))},{i % 2}\n")
+            if detail and not (detail == "short" and i == frames - 1):
+                dc.write(f"{30 + i},{int(round(t))},{i % 2},{int(round(t - lat99 * 1e6))}\n")
 
 
 # per cost: tick pattern (whole ticks) and fps, and the ema arm's free-running fps
@@ -255,6 +271,39 @@ def no_summary(root):
     os.unlink(f"{root}/repeat/12ms-afr-2-3-ema-r4/summary.json")
 
 
+def patch_json(path, fn):
+    with open(path) as f:
+        d = json.load(f)
+    fn(d)
+    with open(path, "w") as f:
+        json.dump(d, f)
+
+
+def set_cfg(rel, **kv):
+    return lambda root: patch_json(f"{root}/{rel}/app/summary.json", lambda d: d["config"].update(kv))
+
+
+def no_exit_code(root):
+    patch_json(f"{root}/repeat/12ms-afr-2-3-ema-r2/summary.json", lambda d: d.pop("run"))
+
+
+def summary_latency_ignored(root):  # summaries claim a huge latency for tick; the raw frames say 20 ms
+    for r in range(1, 6):
+        patch_json(f"{root}/repeat/24ms-afr-2-3-tick-r{r}/app/summary.json", lambda d: d.update(latency_ms_p99=99.0))
+
+
+def detail_short(root):
+    p = f"{root}/repeat/6ms-afr-2-3-tick-r1/app/frames-detail.csv"
+    with open(p) as f:
+        lines = f.readlines()
+    with open(p, "w") as f:
+        f.writelines(lines[:-1])
+
+
+def split_pacers_differ(root):
+    set_cfg("split/12ms-afr-1-1-r3", pacer="ema", tick_hz="null", tick_div="null")(root)
+
+
 def both(root, **kw):
     build_pacer_claims(root)
     build_split_claims(root)
@@ -287,6 +336,25 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
     ("verdict: an empty folder", lambda root: None, {}, [], 2, ["Verdict: NO VERDICT (PREREG-1) - no claim series"], [VERDICT_OK]),
     ("verdict: a broken frame log in a used pair", with_extra(build_pacer_claims, broken_frames), {}, [], 2,
      ["broken input"], [VERDICT_OK]),
+    # the four definitions decided before any GPU data (docs/acceptance-criteria.md, Definitions)
+    ("verdict: a missing exit code makes the run invalid", with_extra(build_pacer_claims, no_exit_code), {}, [], 2,
+     ["- 12ms r2: pair dropped (exit code not recorded)", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: strict config, 3 frames in flight", with_extra(build_pacer_claims, set_cfg("repeat/6ms-afr-2-3-ema-r1", inflight=3)),
+     {}, [], 2, ["- 6ms r1: pair dropped (config inflight=3 (the series fixes 2))"], [VERDICT_OK]),
+    ("verdict: strict config, the cost's steps", with_extra(build_pacer_claims, set_cfg("repeat/24ms-afr-2-3-tick-r5", steps=1000)),
+     {}, [], 2, ["- 24ms r5: pair dropped (config steps=1000 (the series fixes 1169))"], [VERDICT_OK]),
+    ("verdict: strict config, the cost's frames", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-ema-r1", frames="300")),
+     {}, [], 2, ["- 12ms r1: pair dropped (config frames=300 (the series fixes 600))"], [VERDICT_OK]),
+    ("verdict: strict config, one GPU listed", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-ema-r1", gpu_list="gpu1")),
+     {}, [], 2, ["- 12ms r1: pair dropped (config gpu_list=gpu1 (the series fixes gpu0,gpu1))"], [VERDICT_OK]),
+    ("verdict: strict config, tick at 144 Hz", with_extra(build_pacer_claims, set_cfg("repeat/12ms-afr-2-3-tick-r4", tick_hz="144.0")),
+     {}, [], 2, ["- 12ms r4: pair dropped (tick rate 144.0 (the series fixes 165 Hz))"], [VERDICT_OK]),
+    ("verdict: strict config, split arms with different pacers", with_extra(build_split_claims, split_pacers_differ), {}, [], 2,
+     ["- 12ms r3: pair dropped (pacer differs between the arms (ema vs tick))"], [VERDICT_OK]),
+    ("verdict: latency p99 from the raw frames, not the summary", with_extra(build_pacer_claims, summary_latency_ignored), {}, [], 0,
+     ["| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00", VERDICT_OK], []),
+    ("verdict: a counted frame without a detail row", with_extra(build_pacer_claims, detail_short), {}, [], 2,
+     ["latency is never taken from a summary"], [VERDICT_OK]),
     ("verdict: simulated input is refused", with_extra(build_pacer_claims, simulated), {}, [], 7,
      ["Verdict: REFUSED - simulated input"], [VERDICT_OK]),
     ("verdict: simulated with --allow-simulated is never a verdict", with_extra(build_pacer_claims, simulated), {},
@@ -319,6 +387,26 @@ for name, args, want_rc in (("verdict: a folder that does not exist", ["--verdic
     fails += not ok
 sys.path.insert(0, HERE)
 import p1b_report  # noqa: E402
+# the display 1% low takes the slowest ceil(1%) of the intervals: 900 frames = 899 intervals -> 9, not 8
+fd = tempfile.mkdtemp(prefix="o2g-low1-")
+try:
+    os.makedirs(os.path.join(fd, "app"))
+    per = 1e9 / 165.0
+    gaps = [3] * 8 + [2] + [1] * 890  # 899 intervals in ticks
+    t, rows = per * 1000, []
+    for i in range(900):
+        rows.append(f"{i},{int(t) + 1000},{i % 2}\n")
+        if i < 899:
+            t += per * gaps[i]
+    with open(os.path.join(fd, "app", "frames.csv"), "w") as f:
+        f.write("frame,present_ns,gpu\n" + "".join(rows))
+    cv, low = p1b_report.display_stats(fd, 165.0)
+    want = 1000.0 / ((8 * 3 + 2) / 9 * per / 1e6)
+    ok = abs(low - want) < 1e-6
+    print(f"{'ok  ' if ok else 'FAIL'} display 1% low over ceil(1%) = 9 of 899 intervals: {low:.3f} fps (want {want:.3f})")
+    fails += not ok
+finally:
+    shutil.rmtree(fd)
 sp = [p1b_report.sign_p(k, 5) for k in range(6)]
 ok = abs(sp[5] - 1 / 32) < 1e-12 and abs(sp[4] - 6 / 32) < 1e-12 and sp[0] == 1.0
 print(f"{'ok  ' if ok else 'FAIL'} sign test: P(X>=k), n=5: {[round(x, 4) for x in sp]} (5/5 is the only result with p <= 0.05)")
@@ -336,6 +424,6 @@ try:
     fails += not ok
 finally:
     shutil.rmtree(fd)
-n = len(cases) + len(claim_cases) + len(verdict_cases) + 3 + 2
+n = len(cases) + len(claim_cases) + len(verdict_cases) + 3 + 3
 print(f"report test: {n - fails} passed, {fails} failed")
 sys.exit(1 if fails else 0)

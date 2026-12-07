@@ -34,6 +34,13 @@ MUTANTS = [  # name, original (must occur exactly once), replacement
     ("a failed guard rail does not stop the claim", "rows.append((cost, nm, ok and rail_ok,", "rows.append((cost, nm, ok,"),
     ("a missing run is not a missing pair", "if r not in ra or r not in rb:", "if False:"),
     ("display model without FIFO order", "if last is not None and k <= last:", "if False:"),
+    ("display 1% low over floor(1%)", '"low1_count": "ceil",', '"low1_count": "floor",'),
+    ("latency p99 read from the summary", '"lat99": latency_p99(run),', '"lat99": float(a["latency_ms_p99"]),'),
+    ("a missing exit code accepted", 'return "exit code not recorded"', "pass"),
+    ("lenient config check", '"config_check": "strict",', '"config_check": "lenient",'),
+    ("tick rate not checked", 'if thz is None or abs(thz - float(PREREG_RULES["fixed_tick_hz"])) > 1e-9:', "if False:"),
+    ("split arms may differ in pacer", "            if pa != pb:", "            if False:"),
+    ("counted frames without latency tolerated", "if missing or not counted:", "if not counted:"),
     ("tick runt margin", '(y - x) / 1e6 < per - PREREG_NUMBERS["runt_margin_ms"]', "(y - x) / 1e6 < per"),
 ]
 

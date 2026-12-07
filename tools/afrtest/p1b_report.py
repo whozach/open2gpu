@@ -532,6 +532,22 @@ PREREG_NUMBERS = {
     "lat99_ticks": 1,       # rail: latency p99 B - A <= this many tick periods
     "runt_margin_ms": 0.5,  # a tick runt: shown for less than one period minus this
 }
+# Definitions (docs/acceptance-criteria.md, table "Definitions"; decided before any GPU data). The code
+# below reads these values, so a change here changes the rule and the docs test sees the doc differ.
+PREREG_RULES = {
+    "low1_count": "ceil",                      # a 1% low uses the slowest ceil(1% of the intervals), at least 1
+    "lat99_source": "app/frames-detail.csv",   # latency p99 from present_ns - submit_ns of the counted frames
+    "config_check": "strict",                  # the arm's pacer and split plus the series' fixed settings below
+    "exit_code_missing": "invalid",            # a run whose exit code is not recorded is invalid
+    "fixed_mode": "afr",
+    "fixed_gpu_list": "gpu0,gpu1",
+    "fixed_inflight": "2",
+    "fixed_tick_hz": "165",                    # the tick arm's tick rate (refresh / divisor)
+    "cost_steps_frames": "6ms 291/900, 12ms 584/600, 24ms 1169/300",
+}
+COST_SETTINGS = {c: tuple(int(x) for x in sf.split("/"))
+                 for c, sf in (part.split() for part in PREREG_RULES["cost_steps_frames"].split(", "))}
+assert tuple(COST_SETTINGS) == COSTS, "cost_steps_frames must name the costs in COSTS"
 
 
 def sign_p(k, n):
@@ -539,8 +555,9 @@ def sign_p(k, n):
     return sum(math.comb(n, i) for i in range(k, n + 1)) / 2 ** n
 
 
-def run_invalid(run, want):
-    """Why a run cannot be used (decided before its metrics are read), or ''. want: expected config."""
+def run_invalid(run, want, cost=None):
+    """Why a run cannot be used (decided before its metrics are read), or ''. want: the arm's config;
+    cost: the series cost whose fixed settings the run must carry (PREREG_RULES, config_check strict)."""
     try:
         s = load(os.path.join(run, "summary.json"))
         a = load(os.path.join(run, "app", "summary.json"))
@@ -548,8 +565,13 @@ def run_invalid(run, want):
         return f"summary missing or unreadable ({type(e).__name__})"
     if not ALLOW_SIM[0] and simulated_reasons(run, os.path.dirname(run)):
         return "simulated"
-    rc = (s.get("run") or {}).get("exit_code", 0)
-    if rc not in (0, None):
+    rc = (s.get("run") or {}).get("exit_code")
+    if rc is None:
+        rc = (a.get("run") or {}).get("exit_code")
+    if rc is None:
+        if PREREG_RULES["exit_code_missing"] == "invalid":
+            return "exit code not recorded"
+    elif not isinstance(rc, (int, float)) or isinstance(rc, bool) or rc != 0:
         return f"exit code {rc}"
     try:
         with open(os.path.join(run, "guard.rc")) as f:
@@ -558,12 +580,36 @@ def run_invalid(run, want):
             return f"guard rc={g}"
     except (OSError, ValueError):
         pass
-    if os.path.exists(os.path.join(run, "DISTURBED")):
+    try:
+        meta_disturbed = bool(load(os.path.join(run, "run-meta.json")).get("disturbed"))
+    except (OSError, BadInput):
+        meta_disturbed = False
+    if os.path.exists(os.path.join(run, "DISTURBED")) or meta_disturbed:
         return "marked DISTURBED"
     cfg = a.get("config") or {}
     for k, v in want.items():
         if str(cfg.get(k)) != str(v):
             return f"config {k}={cfg.get(k)} (want {v})"
+    if cost is not None and PREREG_RULES["config_check"] == "strict":
+        steps, frames = COST_SETTINGS[cost]
+        fixed = (("mode", PREREG_RULES["fixed_mode"]), ("gpu_list", PREREG_RULES["fixed_gpu_list"]),
+                 ("inflight", PREREG_RULES["fixed_inflight"]), ("steps", steps), ("frames", frames))
+        for k, v in fixed:
+            have = cfg.get(k)
+            try:
+                same = float(have) == float(v) if isinstance(v, int) or k == "inflight" else str(have) == str(v)
+            except (TypeError, ValueError):
+                same = False
+            if not same:
+                return f"config {k}={have} (the series fixes {v})"
+        if cfg.get("pacer") == "tick":
+            try:
+                div = cfg.get("tick_div")
+                thz = float(cfg.get("tick_hz")) / (float(div) if div not in (None, "null") else 1.0)
+            except (TypeError, ValueError, ZeroDivisionError):
+                thz = None
+            if thz is None or abs(thz - float(PREREG_RULES["fixed_tick_hz"])) > 1e-9:
+                return f"tick rate {thz} (the series fixes {PREREG_RULES['fixed_tick_hz']} Hz)"
     try:
         need = int(cfg.get("frames"))
         if int(s.get("frames") or a.get("frames") or 0) < MIN_FRAMES * need:
@@ -614,8 +660,32 @@ def display_stats(run, hz):
         raise BadInput(f"{p}: fewer than 10 frames")
     mean = sum(iv) / len(iv)
     cv = math.sqrt(sum((v - mean) ** 2 for v in iv) / len(iv)) / mean
-    slow = sorted(iv)[-max(1, int(len(iv) * 0.01)):]
+    k = max(1, math.ceil(len(iv) * 0.01) if PREREG_RULES["low1_count"] == "ceil" else int(len(iv) * 0.01))
+    slow = sorted(iv)[-k:]
     return cv, 1000.0 / (sum(slow) / len(slow))
+
+
+def latency_p99(run):
+    """Latency p99 (ms) recomputed from app/frames-detail.csv: present_ns - submit_ns of every counted frame
+    (the frames of app/frames.csv), linear-interpolated percentile. Never read from a summary."""
+    p = os.path.join(run, "app", "frames.csv")
+    _reading[0] = p
+    with open(p, newline="", encoding="utf-8", errors="replace") as f:
+        counted = [int(r["frame"]) for r in csv.DictReader(f)]
+    by = {}
+    for r in detail(run):
+        try:
+            by[int(r["frame"])] = (int(r["present_ns"]) - int(r["submit_ns"])) / 1e6
+        except (KeyError, TypeError, ValueError):
+            continue
+    missing = [fr for fr in counted if fr not in by]
+    if missing or not counted:
+        raise BadInput(f"{run}: frames-detail.csv has no submit/present time for {len(missing) or 'any'} counted "
+                       f"frame(s) (first {missing[0] if missing else '-'}); latency is never taken from a summary")
+    v = sorted(by[fr] for fr in counted)
+    k = (len(v) - 1) * 0.99
+    lo, hi = math.floor(k), math.ceil(k)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
 
 
 def metrics(run, hz):
@@ -624,11 +694,11 @@ def metrics(run, hz):
     tr = tick_runts(run, a.get("config") or {})
     dcv, dlow = display_stats(run, hz)
     return {"avg_fps": float(s["avg_fps"]), "low1": float(s["fps_1pct_low"]), "cv": float(s["interval_cv"]),
-            "runts": int(s["runts"]) if tr is None else tr, "lat99": float(a["latency_ms_p99"]),
+            "runts": int(s["runts"]) if tr is None else tr, "lat99": latency_p99(run),
             "dcv": dcv, "dlow1": dlow}
 
 
-def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz):
+def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=False):
     """The first PAIRS valid (a, b) pairs of one cost in repeat order; invalid pairs are listed, not used."""
     ra, rb = groups.get((cost, arm_a), {}), groups.get((cost, arm_b), {})
     got, dropped = [], 0
@@ -642,7 +712,12 @@ def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz):
             notes.append(f"{cost} r{r}: no pair ({arm_a if r not in ra else arm_b} missing)")
             dropped += 1
             continue
-        why = run_invalid(ra[r], want_a) or run_invalid(rb[r], want_b)
+        why = run_invalid(ra[r], want_a, cost) or run_invalid(rb[r], want_b, cost)
+        if not why and same_pacer and PREREG_RULES["config_check"] == "strict":
+            pa = (load(os.path.join(ra[r], "app", "summary.json")).get("config") or {}).get("pacer")
+            pb = (load(os.path.join(rb[r], "app", "summary.json")).get("config") or {}).get("pacer")
+            if pa != pb:
+                why = f"pacer differs between the arms ({pa} vs {pb})"
         if why:
             notes.append(f"{cost} r{r}: pair dropped ({why})")
             dropped += 1
@@ -708,7 +783,7 @@ def report_claims(kind, outdir):
                 div = cfg.get("tick_div")
                 hz = float(cfg["tick_hz"]) / (float(div) if div not in (None, "null") else 1.0)
         tick_ms = PREREG_NUMBERS["lat99_ticks"] * 1000.0 / hz
-        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz)
+        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz, same_pacer=kind == "split")
         if len(pairs) < PAIRS:
             incomplete.append(f"{cost}: {len(pairs)} valid pairs (need {PAIRS})")
             continue
@@ -781,7 +856,7 @@ def criteria_fingerprint():
     verdict names the exact criteria it used (docs/acceptance-criteria.md)."""
     import hashlib
     blob = json.dumps({"prereg": PREREG, "pairs": PAIRS, "max_replace": MAX_REPLACE, "min_frames": MIN_FRAMES,
-                       "costs": list(COSTS), "numbers": PREREG_NUMBERS}, sort_keys=True)
+                       "costs": list(COSTS), "numbers": PREREG_NUMBERS, "rules": PREREG_RULES}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
