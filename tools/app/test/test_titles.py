@@ -398,8 +398,8 @@ class TestTitles(Base):
         self.assertIn("your account may be banned", r[0]["warning"])
         self.assertIn("does not hide from, spoof or bypass anti-cheat", r[0]["warning"])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("treat modified graphics DLLs or extra layers as tampering, and your account may be banned",
-                      readme)                                     # the warning is the README's, word for word
+        for sentence in r[0]["warning"].split(". "):               # the warning is the README's, word for word
+            self.assertIn(sentence.rstrip("."), readme)
         steam = safety.refusals(profiles.Profile(name="S", kind="wine",
                                                  exe=str(self.root / "SteamLibrary/steamapps/common/G/g.exe")))
         self.assertEqual([x["kind"] for x in steam], ["steam"])

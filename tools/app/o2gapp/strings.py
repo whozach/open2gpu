@@ -38,7 +38,7 @@ MESSAGES = {
     # why a game is refused, per game (Games list and editor); the warning is the README's
     "refusal.anticheat": "anti-cheat",
     "refusal.steam": "Steam library",
-    "refusal.anticheat_warning": "Some anti-cheat systems treat modified graphics DLLs or extra layers as tampering, and your account may be banned. Open2GPU does not hide from, spoof or bypass anti-cheat.",
+    "refusal.anticheat_warning": "Anti-cheat systems may treat modified graphics DLLs or extra Vulkan layers as tampering. The game may refuse to start, remove you from a match, or your account may be banned. Open2GPU does not hide from, spoof or bypass anti-cheat.",
     "launch.cannot_build": "Cannot build the launch: {reason}",
     "launch.busy": "Another run ({name}) is still going; tests run one at a time.",
     "launch.gap": "Wait {seconds} s: GPU runs keep {gap} s idle between them.",

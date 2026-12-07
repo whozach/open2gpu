@@ -37,14 +37,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Frame pacing: Open2GPU uses a fixed-tick pacer by default. A second pacer (`ema`, smoother) is available as an explicit opt-in setting and is off by default; it may be covered by a third-party patent. A lawyer has not reviewed this. Use it at your own risk.
 
-**Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Some anti-cheat systems treat modified graphics DLLs or extra layers as tampering, and your account may be banned. Use it at your own risk. Open2GPU does not hide from, spoof or bypass anti-cheat, and it still loads in games that have it: the decision is yours. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there.
-
-Also:
-
-- A game with anti-cheat may refuse to start or kick you, not only ban you.
-- This applies to single-player games with an online part too.
-- Open2GPU is not tested with any game that has anti-cheat, and no anti-cheat vendor has approved it.
-- Vanguard, Ricochet and EA Javelin have no Linux support; on Linux, use Open2GPU only with games without anti-cheat.
+**Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Anti-cheat systems may treat modified graphics DLLs or extra Vulkan layers as tampering. The game may refuse to start, remove you from a match, or your account may be banned. This also applies to single-player games that have an online or multiplayer part. Open2GPU does not hide from, spoof or bypass anti-cheat, and it still loads in games that have it: the decision is yours. We have not tested Open2GPU on any game with anti-cheat, and no anti-cheat vendor or game publisher has approved it. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there; check the game's terms first. On Linux, use Open2GPU only with games that have no anti-cheat: some anti-cheat systems (for example Vanguard, Ricochet and EA Javelin) do not support Linux or Proton at all, and others (Easy Anti-Cheat, BattlEye) work in Proton only when the game's developer has turned that on. Use it at your own risk.
 
 ## Contributing
 
@@ -53,6 +46,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (build, tests, rules for changes) and
 
 ## License
 
-[MIT](LICENSE). Parts based on DXVK keep DXVK's zlib license.
+[MIT](LICENSE) for the Open2GPU code in this repository. The forks keep their upstream licenses: DXVK zlib,
+vkd3d-proton LGPL-2.1-or-later; see each fork's `LICENSE`. Patches of fork files (`patches/`) are under the
+license of the files they change. Third-party software and its licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
 
-Not affiliated with NVIDIA, AMD or Khronos. SLI and NVLink are trademarks of NVIDIA Corporation.
+Not affiliated with NVIDIA, AMD, Khronos, Valve or Microsoft; product names belong to their owners. SLI and
+NVLink are trademarks of NVIDIA Corporation.

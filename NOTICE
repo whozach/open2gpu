@@ -1,0 +1,8 @@
+Open2GPU
+Copyright (c) 2026 Open2GPU contributors
+
+The Open2GPU code in this repository is under the MIT licence (LICENSE).
+
+This repository holds no third-party code. Open2GPU's changes to DXVK (zlib licence) and to vkd3d-proton
+(LGPL-2.1-or-later) live in fork branches or in a patch series (patches/) and stay under those projects'
+licences. Software used at build or run time and its licences: THIRD-PARTY.md.
