@@ -232,7 +232,7 @@ Item {
                     id: note
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: "GPU data: NVML, every 0.5 s during a run. Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
+                    text: "GPU data: GPU0 from NVML, every 0.5 s during a run; GPU1 from sysfs only (PCIe link; no NVML call, docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md."
                 }
             }
         }

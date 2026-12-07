@@ -10,9 +10,9 @@ from .strings import t
 
 sys.path.insert(0, str(paths.repo_tools() / "bench"))
 try:
-    from o2gbench.nvml import Nvml, NvmlError   # tools/bench: same sampler the testers use
+    from o2gbench.nvml import Nvml, NvmlError, check_gpu1_interval   # tools/bench: same sampler the testers use
 except ImportError:                             # app copied without the bench folder
-    Nvml, NvmlError = None, RuntimeError
+    Nvml, NvmlError, check_gpu1_interval = None, RuntimeError, None
 
 
 STALL_S = 5.0          # an NVML call busy longer than this: the GPU is treated as down
@@ -43,13 +43,27 @@ class GpuSampler:
 
     Every NVML call (opening it included) happens on this thread, so a GPU stuck in the driver can
     never freeze the window; `busy_for()` tells how long the current call has been waiting. While the
-    stop file exists (stop_file() returns its path), no NVML call is made at all."""
+    stop file exists (stop_file() returns its path), no NVML call is made at all.
 
-    def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None):
+    NVML policy (docs/nvml-policy.md): GPU0 through NVML; GPU1 gets no NVML call unless gpu1_nvml_ms is
+    given (at least the bench's MIN_NVML_INTERVAL_MS, 5 s), and then at most once per that interval. Without
+    it GPU1's card shows the link state from sysfs (the port above GPU1) and "not measured" (-1) for the
+    rest; its rows say nvml=False."""
+
+    def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None, gpu1_nvml_ms=0):
         self.on_sample = on_sample
         self.interval = interval
         self.stop_file = stop_file
-        self.factory = nvml_factory if nvml_factory is not None else Nvml
+        why = check_gpu1_interval(gpu1_nvml_ms) if check_gpu1_interval else None
+        if why:
+            raise ValueError(why)
+        self.gpu1_nvml_ms = gpu1_nvml_ms or 0
+        if nvml_factory is not None:
+            self.factory = nvml_factory
+        elif Nvml is not None and self.gpu1_nvml_ms:
+            self.factory = lambda: Nvml(gpu1_nvml=True)
+        else:
+            self.factory = Nvml
         self.error = "" if self.factory is not None else t("gpu.no_bench")
         self.static = []
         self.failed = set()
@@ -59,6 +73,8 @@ class GpuSampler:
         self._stop = threading.Event()
         self._t = None
         self.nv = None
+        self._next = {}    # GPU index -> monotonic time of its next NVML sample (GPUs other than GPU0)
+        self._last = {}    # GPU index -> its last row, shown between its NVML samples
 
     def stop_set(self):
         f = self.stop_file()
@@ -94,9 +110,11 @@ class GpuSampler:
             for i in range(self._call(self.nv.count)):
                 m = self._call(self.nv.mem, i) or {}
                 gen, width = self._call(self.nv.link_max, i)
+                has = getattr(self.nv, "has_nvml", None)
                 static.append({"index": i, "name": self._call(self.nv.name, i), "pci": self._call(self.nv.pci, i),
                                "vram_total_mib": round(m.get("total_mib", 0)),
-                               "max_gen": gen or 0, "max_width": width or 0})
+                               "max_gen": gen or 0, "max_width": width or 0,
+                               "nvml": bool(has(i)) if has else True})
             self.static, self.error = static, ""
             self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
         except Exception as e:
@@ -122,12 +140,20 @@ class GpuSampler:
                     self._stop.wait(5.0)
                     continue
             rows, failed = [], set()
+            now = time.monotonic()
             for st in self.static:
+                i = st["index"]
+                if i != 0 and st["nvml"] and i in self._last and now < self._next.get(i, 0):
+                    rows.append(self._last[i])     # GPU1's NVML interval has not passed: its last reading
+                    continue
+                if i != 0 and st["nvml"]:
+                    self._next[i] = now + max(self.gpu1_nvml_ms / 1000.0, self.interval)
                 try:
                     self.busy_gpu = st["index"]
                     s = self._call(self.nv.sample, st["index"])
                     self.busy_gpu = None
                     rows.append({**st, **{k: (v if v is not None else -1) for k, v in s.items()}})
+                    self._last[i] = rows[-1]
                 except Exception:          # one bad read must not stop the sampler; the card says so
                     self.busy_gpu = None
                     failed.add(st["index"])

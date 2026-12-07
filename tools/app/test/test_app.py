@@ -690,6 +690,86 @@ class TestGpuState(Base):
         self.assertEqual(s.health()[0], "down")
 
 
+class TestGpuNvmlPolicy(Base):
+    """docs/nvml-policy.md for the Live page: the sampler with the bench's real NVML wrapper (o2gbench.nvml)
+    on the fake NVML library (core/link/tests/fake_nvml.cpp, compiled here) and the made-up sysfs. By
+    default no NVML call reaches GPU1; asked for, at most one sample per interval; a shorter interval is
+    refused before NVML loads. The real libnvidia-ml is never loaded ($O2G_NVML_LIBRARY names the fake)."""
+    GPU0, GPU1 = "0000:01:00.0", "0000:07:00.0"
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench" / "tests"))
+        import fake_nvml_lib
+        cls._tmpc = tempfile.TemporaryDirectory()
+        path, why = fake_nvml_lib.build(cls._tmpc.name)
+        if not path:
+            raise unittest.SkipTest(f"fake NVML not built: {why}")
+        cls.fake_path, cls.fake = path, fake_nvml_lib.FakeNvmlLib(path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmpc.cleanup()
+
+    def setUp(self):
+        super().setUp()
+        self._lib = os.environ.get("O2G_NVML_LIBRARY")
+        os.environ["O2G_NVML_LIBRARY"] = self.fake_path
+        self.fake.reset()
+        self.fake.add(self.GPU0, 5, 16)
+        self.fake.add(self.GPU1, 4, 4)
+        self.samples = []
+
+    def tearDown(self):
+        if self._lib is None:
+            os.environ.pop("O2G_NVML_LIBRARY", None)
+        else:
+            os.environ["O2G_NVML_LIBRARY"] = self._lib
+        super().tearDown()
+
+    def run_sampler(self, seconds=0.5, **kw):
+        from o2gapp import live
+        from o2gbench import nvml as bench_nvml
+        self.assertIs(live.Nvml, bench_nvml.Nvml)          # the real wrapper, no stand-in
+        s = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: "", **kw)
+        s.start()
+        time.sleep(seconds)
+        s.stop()
+        s._t.join(5)
+        return s
+
+    def test_default_never_asks_gpu1(self):
+        s = self.run_sampler()
+        self.assertEqual(self.fake.calls(self.GPU1), 0)     # no handle, no query reached GPU1
+        self.assertGreater(self.fake.calls(self.GPU0), 10)
+        self.assertEqual(self.fake.init_calls(), 1)
+        self.assertEqual(s.health()[0], "ok")
+        g0, g1 = self.samples[-1]
+        self.assertTrue(g0["nvml"])
+        self.assertEqual(g0["util_pct"], 40)
+        self.assertFalse(g1["nvml"])
+        self.assertEqual((g1["util_pct"], g1["mem_used_mib"], g1["vram_total_mib"]), (-1, -1, 0))
+        self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (1, 4))   # the port above GPU1 (made-up sysfs)
+        self.assertEqual((g1["max_gen"], g1["max_width"]), (4, 4))
+        self.assertEqual(g1["pci"], self.GPU1)
+
+    def test_gpu1_when_asked_once_per_interval(self):
+        self.run_sampler(gpu1_nvml_ms=5000)
+        # handle, name and memory when the cards are set up, then one sample (utilisation, memory, power,
+        # clock, temperature) in the first 5 s; GPU0 every 50 ms
+        self.assertEqual(self.fake.calls(self.GPU1), 1 + 2 + 5)
+        self.assertGreater(self.fake.calls(self.GPU0), 20)
+        self.assertTrue(self.samples[-1][1]["nvml"])
+        self.assertEqual(self.samples[-1][1]["util_pct"], 40)          # the last reading, shown in between
+
+    def test_short_interval_refused(self):
+        from o2gapp import live
+        for ms in (1000, 4999, -1):
+            with self.assertRaises(ValueError):
+                live.GpuSampler(self.samples.append, gpu1_nvml_ms=ms)
+        self.assertEqual(self.fake.init_calls(), 0)
+
+
 class TestFrames(Base):
     def test_tail_and_stats(self):
         from o2gapp import live

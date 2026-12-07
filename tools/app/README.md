@@ -87,7 +87,9 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
 ## Cost
 
 The window draws with Qt's software renderer (`QT_QUICK_BACKEND=software`): no GPU time, no GPU
-memory. NVML is read once per second (twice during a run) on a background thread at nice 10; the
+memory. NVML is read for GPU0 once per second (twice during a run) on a background thread at nice
+10. GPU1 gets no NVML call ([docs/nvml-policy.md](../../docs/nvml-policy.md)): its card shows the PCIe
+link from the port above it (sysfs) and "not measured" for the rest (`nvml: false` in its rows). The
 frame log is read incrementally four times a second.
 
 ## Tests
