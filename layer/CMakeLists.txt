@@ -27,7 +27,13 @@ set_target_properties(VkLayer_open2gpu_afr PROPERTIES
   VISIBILITY_INLINES_HIDDEN ON)
 target_compile_options(VkLayer_open2gpu_afr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(NOT WIN32)
-  target_link_options(VkLayer_open2gpu_afr PRIVATE -Wl,--no-undefined -Wl,--as-needed
+  # Every symbol resolved at link time, except under a Clang sanitizer: Clang
+  # leaves the sanitizer runtime out of shared libraries (the program that
+  # loads the layer brings it).
+  if(NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND "${CMAKE_CXX_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-fsanitize="))
+    target_link_options(VkLayer_open2gpu_afr PRIVATE -Wl,--no-undefined)
+  endif()
+  target_link_options(VkLayer_open2gpu_afr PRIVATE -Wl,--as-needed
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/exports.map)
   set_property(TARGET VkLayer_open2gpu_afr APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/exports.map)
 endif()
@@ -48,6 +54,7 @@ if(BUILD_TESTING)
   target_include_directories(layer_unit PRIVATE src ${VULKAN_HEADERS_DIR})
   target_compile_definitions(layer_unit PRIVATE O2G_LAYER_PATH="$<TARGET_FILE:VkLayer_open2gpu_afr>")
   target_link_libraries(layer_unit PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  target_compile_options(layer_unit PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   add_dependencies(layer_unit VkLayer_open2gpu_afr)
   add_test(NAME layer_unit COMMAND layer_unit)
 
@@ -85,6 +92,7 @@ if(BUILD_TESTING)
   add_library(o2g_fake_icd SHARED tests/fake_icd.cpp)
   target_include_directories(o2g_fake_icd PRIVATE ${VULKAN_HEADERS_DIR})
   set_target_properties(o2g_fake_icd PROPERTIES CXX_VISIBILITY_PRESET hidden)
+  target_compile_options(o2g_fake_icd PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fake_icd/o2g_fake_icd.json CONTENT
 "{ \"file_format_version\": \"1.0.1\",
   \"ICD\": { \"library_path\": \"$<TARGET_FILE:o2g_fake_icd>\", \"api_version\": \"1.3.0\" } }
@@ -95,6 +103,7 @@ if(BUILD_TESTING)
     O2G_FAKE_ICD_JSON="${CMAKE_CURRENT_BINARY_DIR}/fake_icd/o2g_fake_icd.json"
     O2G_LAYER_MANIFEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/manifest")
   target_link_libraries(loader_load_test PRIVATE ${CMAKE_DL_LIBS})
+  target_compile_options(loader_load_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   add_dependencies(loader_load_test VkLayer_open2gpu_afr o2g_fake_icd)
   add_test(NAME layer_loader_load
     COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_loader_test.sh $<TARGET_FILE:loader_load_test>)
