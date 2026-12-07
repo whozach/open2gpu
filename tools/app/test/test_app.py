@@ -1406,6 +1406,26 @@ class TestDiagnostics(Base):
         with zipfile.ZipFile(z) as zf:
             return {n: zf.read(n).decode() for n in zf.namelist()}
 
+    def test_error_log_is_included_redacted(self):
+        from o2gapp import errors
+        errors.log("python", f'Traceback (most recent call last):\n  File "{self.home}/Projects/app/x.py", line 3\n'
+                             f"ValueError: cannot read {self.home}/Games/save.dat for {self.MAIL}")
+        files = self.all_text(self.make())
+        err = next(v for k, v in files.items() if k.endswith("/errors.txt"))
+        self.assertIn("ValueError: cannot read", err)
+        for bad in (str(self.home), self.MAIL):
+            self.assertNotIn(bad, err)
+
+    def test_a_failing_part_keeps_the_others(self):
+        from unittest import mock
+        from o2gapp import doctor
+        with mock.patch.object(doctor, "run", side_effect=RuntimeError("boom")):
+            files = self.all_text(self.make())
+        names = {k.split("/", 1)[1]: v for k, v in files.items()}
+        self.assertEqual(names["health-check.txt"], "health-check: not made (RuntimeError)\n")
+        for want in ("versions.txt", "profiles.txt", "gpu-stop.txt", "errors.txt", "README.txt"):
+            self.assertIn(want, names)
+
     def test_bundle_contents_and_redaction(self):
         import re
         z = self.make()
@@ -1552,6 +1572,234 @@ class TestGuide(Base):
         self.assertIsNone(guide._gen(""))
         self.assertEqual(guide._width("16"), 16)
         self.assertIsNone(guide._width(""))
+
+
+KILL_CHILD = r"""
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+sys.dont_write_bytecode = True
+from o2gapp import profiles
+real = os.write
+def half(fd, data):                        # write half the bytes, say so, then hang until killed
+    n = real(fd, bytes(data[:max(1, len(data) // 2)]))
+    sys.stdout.write("half\n"); sys.stdout.flush()
+    time.sleep(60)
+    return n
+os.write = half
+if sys.argv[2] == "profile":
+    profiles.save_profile(profiles.Profile(id="game", name="Second " + "x" * 2000, kind="native", command="true"))
+else:
+    profiles.save_settings(profiles.Settings(wine="/new/wine/" + "y" * 2000))
+"""
+
+
+class TestAtomicWrites(Base):
+    """A crash or kill in the middle of saving never leaves half a profile or settings file."""
+
+    def test_write_replace_and_no_leftovers(self):
+        from o2gapp import fileio
+        f = self.root / "a" / "x.toml"
+        fileio.atomic_write(f, "one\n")
+        fileio.atomic_write(f, "two\n")
+        self.assertEqual(f.read_text(), "two\n")
+        self.assertEqual(sorted(p.name for p in f.parent.iterdir()), ["x.toml"])
+        self.assertEqual(f.stat().st_mode & 0o777, 0o644)
+        fileio.atomic_write(f, b"\x00" * 200000)                 # several chunks
+        self.assertEqual(f.stat().st_size, 200000)
+
+    def test_failed_write_keeps_old_file(self):
+        from unittest import mock
+        from o2gapp import fileio
+        f = self.root / "x.toml"
+        fileio.atomic_write(f, "old\n")
+        with mock.patch.object(fileio.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            with self.assertRaises(OSError):
+                fileio.atomic_write(f, "new\n")
+        self.assertEqual(f.read_text(), "old\n")
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith(".tmp")], [])
+
+    def kill_mid_write(self, what):
+        app_dir = str(Path(__file__).resolve().parent.parent)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.Popen([sys.executable, "-c", KILL_CHILD, app_dir, what], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            line = proc.stdout.readline()                 # the child is now inside the write
+            self.assertEqual(line.strip(), "half", proc.stderr.read() if not line else "")
+        finally:
+            proc.kill()                                   # SIGKILL to our own child only
+            proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, -9)
+
+    def test_kill_while_saving_a_profile(self):
+        from o2gapp import fileio, paths, profiles
+        self.assertEqual(profiles.save_profile(profiles.Profile(id="game", name="First", kind="native",
+                                                                command="true")), [])
+        before = (paths.profiles_dir() / "game.toml").read_bytes()
+        self.kill_mid_write("profile")
+        self.assertEqual((paths.profiles_dir() / "game.toml").read_bytes(), before)     # old file, whole
+        left = [p for p in paths.profiles_dir().iterdir() if p.name != "game.toml"]
+        self.assertEqual(len(left), 1)                    # the half-written temporary file, hidden
+        self.assertTrue(left[0].name.startswith(".") and left[0].name.endswith(".tmp"))
+        self.assertEqual([p.name for p in profiles.load_profiles()], ["First"])          # not loaded
+        self.assertEqual(profiles.repair(), [])           # nothing broken; a fresh temp file is kept
+        self.assertEqual(fileio.clean_temp(paths.profiles_dir(), max_age_s=-1), 1)
+        self.assertEqual(sorted(p.name for p in paths.profiles_dir().iterdir()), ["game.toml"])
+
+    def test_kill_while_saving_new_settings(self):
+        from o2gapp import paths, profiles
+        self.assertFalse(paths.settings_file().exists())
+        self.kill_mid_write("settings")
+        self.assertFalse(paths.settings_file().exists())  # no file rather than half of one
+        self.assertEqual(profiles.load_settings(), profiles.Settings())
+
+    def test_run_record_and_exports_are_atomic(self):
+        import inspect
+        from o2gapp import launcher, main, profile_io, report
+        for fn in (launcher.write_record, launcher.Runner.start, profile_io.export_file, report.export,
+                   main._save_geometry):
+            src = inspect.getsource(fn)
+            self.assertIn("atomic_write", src, fn.__qualname__)
+            self.assertNotIn("write_text", src, fn.__qualname__)
+
+
+class TestBrokenFiles(Base):
+    """Corrupt profile or settings files on start: the app starts, sets them aside and says so."""
+
+    def setUp(self):
+        super().setUp()
+        from o2gapp import paths, profiles
+        self.assertEqual(profiles.save_profile(profiles.Profile(id="good", name="Good", kind="native",
+                                                                command="true")), [])
+        self.pd = paths.profiles_dir()
+
+    def test_each_kind_of_broken_profile(self):
+        from o2gapp import profiles
+        (self.pd / "bad-toml.toml").write_text('name = "x\nkind = \n')
+        (self.pd / "not-utf8.toml").write_bytes(b'name = "\xff\xfe caf\xe9"\n')
+        (self.pd / "folder.toml").mkdir()
+        (self.pd / "huge.toml").write_text("# x\n" * 70000)
+        (self.pd / "binary.toml").write_bytes(bytes(range(256)) * 4)
+        (self.pd / "types.toml").write_text('name = 5\nkind = ["wine"]\nsplit = 3\nframes_in_flight = "x"\n'
+                                            'enabled = "yes"\npacer = {a = 1}\n')
+        names = {p.id: p for p in profiles.load_profiles()}           # never raises
+        self.assertEqual(set(names), {"good", "types"})
+        t = names["types"]                                 # wrong types: defaults, or text the editor flags
+        self.assertEqual((t.name, t.kind, t.split, t.frames_in_flight, t.enabled, t.pacer),
+                         ("5", "wine", "3", 2, True, "tick"))
+        self.assertIn("split", [f for f, _ in profiles.problems(t)])
+        found = profiles.repair(stamp="T")
+        whys = {r["file"]: r["why"] for r in found}
+        self.assertEqual(set(whys), {f"Profile file {n}.toml" for n in
+                                     ("bad-toml", "not-utf8", "folder", "huge", "binary")})
+        self.assertIn("not valid TOML", whys["Profile file bad-toml.toml"])
+        self.assertIn("not UTF-8", whys["Profile file not-utf8.toml"])
+        self.assertIn("folder", whys["Profile file folder.toml"])
+        self.assertIn("larger than", whys["Profile file huge.toml"])
+        for r in found:
+            self.assertTrue((self.pd / r["kept_as"]).exists(), r)   # kept for the user, renamed
+        self.assertEqual((self.pd / "not-utf8.toml.broken-T").read_bytes(), b'name = "\xff\xfe caf\xe9"\n')
+        self.assertEqual(sorted(p.name for p in self.pd.glob("*.toml")), ["good.toml", "types.toml"])
+        self.assertEqual(profiles.repair(stamp="T"), [])               # nothing left to set aside
+
+    def test_broken_settings(self):
+        from o2gapp import paths, profiles
+        for data in (b"wine = \n", b"\xff\xfe\x00w\x00", b"[[x]]\n" * 3 + b"wine = 1 = 2\n"):
+            with self.subTest(data=data):
+                paths.settings_file().write_bytes(data)
+                self.assertEqual(profiles.load_settings(), profiles.Settings())
+                found = profiles.repair()
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["file"], "Settings file settings.toml")
+                self.assertFalse(paths.settings_file().exists())
+                self.assertTrue((paths.config_dir() / found[0]["kept_as"]).is_file())
+                for f in paths.config_dir().glob("settings.toml.broken-*"):
+                    f.unlink()
+        paths.settings_file().write_text('wine = 7\ngamescope = "gs"\nunknown = 1\n')   # wrong type: kept
+        self.assertEqual(profiles.repair(), [])
+        self.assertEqual((profiles.load_settings().wine, profiles.load_settings().gamescope), ("7", "gs"))
+
+    def test_same_stamp_twice_never_overwrites(self):
+        from o2gapp import profiles
+        (self.pd / "a.toml").write_text("= x\n")
+        profiles.repair(stamp="T")
+        (self.pd / "a.toml").write_text("= y\n")
+        r = profiles.repair(stamp="T")
+        self.assertEqual(r[0]["kept_as"], "a.toml.broken-T-2")
+        self.assertEqual((self.pd / "a.toml.broken-T").read_text(), "= x\n")
+
+    def test_old_temp_files_are_removed_at_start(self):
+        from o2gapp import paths, profiles
+        old = self.pd / ".good.toml.abc.tmp"
+        old.write_text("half")
+        os.utime(old, (time.time() - 7200, time.time() - 7200))
+        new = paths.config_dir() / ".settings.toml.def.tmp"
+        new.write_text("half")
+        profiles.repair()
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists())                     # may belong to a save happening now
+
+
+class TestErrorLog(Base):
+    """Uncaught errors are logged and handed to the window; QML warnings are sorted."""
+
+    def setUp(self):
+        super().setUp()
+        from o2gapp import errors
+        self.errors = errors
+        self.shown = []
+        self.addCleanup(errors.uninstall)
+
+    def test_log_tail_and_cap(self):
+        e = self.errors
+        e.log("python", "Traceback\nValueError: one")
+        self.assertIn("ValueError: one", e.tail())
+        self.assertRegex(e.tail(), r"=== \d{4}-\d\d-\d\d \d\d:\d\d:\d\d python")
+        for i in range(400):
+            e.log("python", f"entry {i}\n" + "x" * 1000)
+        self.assertLess(e.log_file().stat().st_size, e.LOG_MAX + 4096)
+        self.assertTrue(e.log_file().read_text().startswith("=== "))  # cut at an entry
+        self.assertIn("entry 399", e.tail())
+
+    def test_errors_before_the_window_are_shown_later(self):
+        e = self.errors
+        e.report("python", "early", "details")
+        self.assertEqual(e.pending(), [("early", "details")])
+        e.set_handler(lambda t, d: self.shown.append(t))
+        self.assertEqual(self.shown, ["early"])
+        e.report("python", "late", "d")
+        self.assertEqual(self.shown, ["early", "late"])
+
+    def test_excepthook_and_thread_hook(self):
+        import threading
+        e = self.errors
+        e.install()
+        e.set_handler(lambda t, d: self.shown.append((t, d)))
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                {}["missing"]
+            except KeyError:
+                sys.excepthook(*sys.exc_info())
+            th = threading.Thread(target=lambda: 1 / 0, name="worker")
+            th.start()
+            th.join()
+        self.assertEqual(self.shown[0][0], "KeyError: 'missing'")
+        self.assertIn("Traceback", self.shown[0][1])
+        self.assertEqual(self.shown[1][0], "ZeroDivisionError: division by zero")
+        self.assertIn("in thread worker", self.shown[1][1])
+        self.assertIn("ZeroDivisionError", e.tail())
+
+    def test_qml_warnings(self):
+        e = self.errors
+        e.set_handler(lambda t, d: self.shown.append(t))
+        e.qml_warning("file:///x/qml/GamesPage.qml:12:5: QML Text: Binding loop detected for property \"width\"")
+        self.assertEqual(self.shown, [])                  # a warning: logged only
+        self.assertIn("Binding loop", e.tail())
+        e.qml_warning("file:///x/qml/GamesPage.qml:40: TypeError: Cannot read property 'name' of undefined")
+        self.assertEqual(self.shown, ["TypeError: Cannot read property 'name' of undefined (GamesPage.qml:40)"])
+        e._remember_py(ValueError("slot failed"))         # a Python slot error comes back as a QML Error
+        e.qml_warning("file:///x/qml/Main.qml:3: Error: slot failed")
+        self.assertEqual(len(self.shown), 1)
 
 
 if __name__ == "__main__":

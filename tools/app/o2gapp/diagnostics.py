@@ -3,7 +3,9 @@ that a user can attach to an issue.
 
 What goes in: versions (app, Python, Qt, kernel, OS, NVIDIA driver from /sys/module), the settings and
 their checks, the health check, a summary of each profile (never its command line, arguments or paths),
-the report of the newest run, its GPU guard files listed (small text ones copied), and the GPU_STOP state.
+the report of the newest run, its GPU guard files listed (small text ones copied), the GPU_STOP state,
+and the end of the app's error log (errors.txt). Each part is made on its own: when one fails (the app
+may be saving this after an error), the bundle says so for that part and keeps the others.
 
 What never goes in: home paths, the user name, the host name, e-mail addresses, Steam IDs, values of
 variables whose names look like accounts or secrets, Steam or game account files (none are read), and the
@@ -23,11 +25,12 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import brand, checks, doctor, launcher, paths, profiles, report
+from . import brand, checks, doctor, errors, launcher, paths, profiles, report
 
 NOT_MEASURED = "not measured"
 GUARD_COPY_MAX = 32 * 1024          # guard files at most this big are copied (redacted); others are listed
 STOP_LINES = 20                     # lines of the GPU_STOP reason that are kept
+ERROR_LINES = 400                   # lines of the error log that are kept
 PROFILE_FIELDS = ("kind", "enabled", "split", "pacer", "pacer_hz", "frames_in_flight", "cross", "hidden")
 
 
@@ -97,8 +100,22 @@ class Bundle:
 
     def build(self):
         s = profiles.load_settings()
+        for name, part in (("versions.txt", self._versions), ("settings.txt", self._settings),
+                           ("health-check.txt", self._health), ("profiles.txt", self._profiles),
+                           ("last-run.txt", self._last_run), ("gpu-stop.txt", self._stop),
+                           ("errors.txt", self._errors)):
+            try:
+                part(s)
+            except Exception as e:                 # one broken part never loses the others
+                self.write(name, f"{name[:-4]}: not made ({e.__class__.__name__})\n")
+        self.write("README.txt", README.format(app=brand.NAME, version=brand.VERSION,
+                                               made=time.strftime("%Y-%m-%d %H:%M"),
+                                               files="\n".join(f"  {f}" for f in sorted(set(self.files) | {"README.txt"}))))
+
+    def _versions(self, s):
         self.write("versions.txt", "\n".join(f"{k}: {v}" for k, v in versions(self.sys_module)) + "\n")
 
+    def _settings(self, s):
         sc = checks.check_settings(s, sys_pci=self.sys_pci)
         lines = []
         for k, v in s.to_dict().items():
@@ -107,15 +124,18 @@ class Bundle:
             lines.append(f"{k} = {shown}" + (f"    [{c['state']}] {c['text']}" if c else ""))
         self.write("settings.txt", "\n".join(lines) + "\n")
 
+    def _health(self, s):
         rows = doctor.run(s, sys_pci=self.sys_pci, free_bytes=self.free_bytes)
         self.write("health-check.txt", doctor.text(rows))
 
+    def _profiles(self, s):
         out = []
         for i, p in enumerate(profiles.load_profiles(), 1):
             vals = ", ".join(f"{k}={getattr(p, k)}" for k in PROFILE_FIELDS)
             out.append(f"profile {i}: {p.name}\n  {vals}\n  command line, arguments and paths: not included")
         self.write("profiles.txt", ("\n".join(out) if out else "no profiles") + "\n")
 
+    def _last_run(self, s):
         runs = launcher.list_runs(limit=1)
         if runs:
             rd = Path(runs[0]["dir"])
@@ -127,6 +147,7 @@ class Bundle:
         else:
             self.write("last-run.txt", "no runs yet\n")
 
+    def _stop(self, s):
         st = checks.stop_file_state(s)
         if st["set"]:
             reason = _rd(st["path"], 8192).splitlines()[:STOP_LINES]
@@ -136,9 +157,10 @@ class Bundle:
             txt = "GPU_STOP: " + ("not set" if st["path"] else "unknown (no GPU guard set)")
         self.write("gpu-stop.txt", txt + "\n")
 
-        self.write("README.txt", README.format(app=brand.NAME, version=brand.VERSION,
-                                               made=time.strftime("%Y-%m-%d %H:%M"),
-                                               files="\n".join(f"  {f}" for f in sorted(self.files + ["README.txt"]))))
+    def _errors(self, s):
+        t = errors.tail(ERROR_LINES)
+        self.write("errors.txt", ("The end of the app's error log (newest last):\n" + t + "\n") if t.strip()
+                   else "no errors logged\n")
 
     def _guard_files(self, rd):
         lines = []
@@ -166,6 +188,7 @@ Attach the zip to an issue. Personal details are replaced: home paths and other 
 name and a short hash, the user and host names become <user> and <host>, e-mail addresses,
 Steam IDs and account-like variable values are removed. Profiles are summarised without their
 command lines or paths. No Steam or game account file is read. The run log is not included.
+errors.txt is the end of the app's own error log (Python and QML errors), redacted the same way.
 
 Files:
 {files}

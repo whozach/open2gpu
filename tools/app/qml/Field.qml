@@ -19,6 +19,9 @@ Column {
     TextField {
         id: input
         readonly property bool o2gControl: true
+        Accessible.role: Accessible.EditableText
+        Accessible.name: f.label || f.placeholder
+        Accessible.description: f.error !== "" ? f.error : f.hint
         width: f.width
         height: Theme.control
         leftPadding: Theme.s12; rightPadding: Theme.s12
@@ -38,7 +41,7 @@ Column {
             radius: Theme.radiusSmall
             color: Theme.bg
             border.width: 1
-            border.color: (f.invalid || f.error !== "") ? Theme.red : (input.activeFocus ? Theme.accent : Theme.lineStrong)
+            border.color: (f.invalid || f.error !== "") ? Theme.red : (input.activeFocus ? Theme.accent : Theme.lineInput)
             Behavior on border.color { ColorAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         }
     }

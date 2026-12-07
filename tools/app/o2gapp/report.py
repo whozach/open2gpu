@@ -13,7 +13,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import brand, launcher, live
+from . import brand, fileio, launcher, live
 
 RUN_FOLDER = launcher.RUN_FOLDER
 NOT_MEASURED = "not measured"
@@ -223,9 +223,7 @@ def export(run_dir):
     """Write report.md into the run folder; returns its path."""
     text = build(run_dir)
     out = Path(run_dir) / "report.md"
-    tmp = out.with_suffix(".md.tmp")
-    tmp.write_text(text)
-    os.replace(tmp, out)
+    fileio.atomic_write(out, text)
     return out
 
 

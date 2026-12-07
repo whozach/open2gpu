@@ -18,6 +18,8 @@ Rectangle {
             if (b) Qt.callLater(() => { if (b.visible && b.enabled) b.forceActiveFocus() })
         }
     }
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Help"
     color: "#99000000"
     opacity: open ? 1 : 0
     visible: opacity > 0

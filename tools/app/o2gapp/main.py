@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from . import brand, launcher, paths, profiles
+from . import brand, errors, fileio, launcher, paths, profiles
 
 SOCKET_NAME = f"{brand.APP_ID}.sock"
 
@@ -170,11 +170,11 @@ def cmd_dry_run(a):
 def run_window(page=None, select=None):
     os.environ.setdefault("QT_QUICK_BACKEND", "software")     # CPU drawing: no GPU time, no driver load
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
-    from PySide6.QtCore import QUrl, QByteArray
-    from PySide6.QtGui import QGuiApplication, QIcon, QFontDatabase
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QGuiApplication, QIcon
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
-    from PySide6.QtQml import QQmlApplicationEngine
 
+    errors.install()                                            # uncaught errors: logged and shown, never a blank window
     sock_path = str(paths.runtime_dir() / SOCKET_NAME)
     msg = json.dumps({"page": page or "", "select": select or ""}).encode()
     probe = QLocalSocket()
@@ -193,28 +193,18 @@ def run_window(page=None, select=None):
     icon_path = paths.app_root() / "packaging" / f"{brand.APP_ID}.svg"
     app.setWindowIcon(QIcon(str(icon_path)))
 
-    if not page and not paths.settings_file().exists():
-        page = "guide"                                          # first run: the setup guide
-    from .backend import Backend
-    backend = Backend(reduced_motion=_reduced_motion())
+    w = build_window(page, select)
+    if w["kind"] == "error":                                    # the fallback window: Save diagnostics, Quit
+        if not w["engine"].rootObjects():
+            return 1
+        app.exec()
+        return 1
+    backend, win = w["backend"], w["win"]
 
     QLocalServer.removeServer(sock_path)
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     server.listen(sock_path)
-
-    engine = QQmlApplicationEngine()
-    engine.rootContext().setContextProperty("app", backend)
-    engine.rootContext().setContextProperty("startPage", page or "")
-    engine.rootContext().setContextProperty("startSelect", select or "")
-    engine.rootContext().setContextProperty("monoFamily",
-                                            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
-    engine.rootContext().setContextProperty("windowState", _load_geometry())
-    engine.warnings.connect(lambda ws: [print("qml:", w.toString(), file=sys.stderr) for w in ws])
-    engine.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
-    if not engine.rootObjects():
-        return 1
-    win = engine.rootObjects()[0]
 
     def on_conn():
         c = server.nextPendingConnection()
@@ -236,10 +226,76 @@ def run_window(page=None, select=None):
 
     def on_quit():
         _save_geometry(win)
+        errors.set_handler(None)                                # closing: bindings that fail now are not errors
+        try:
+            w["engine"].warnings.disconnect()
+        except (RuntimeError, TypeError):
+            pass
         backend.shutdown()
         server.close()
     app.aboutToQuit.connect(on_quit)
     return app.exec()
+
+
+def build_window(page=None, select=None, qml_file=None, backend_factory=None):
+    """Build the main window, or the fallback error window when that fails.
+
+    {"kind": "main", engine, backend, win} or {"kind": "error", engine, helper, title, details}.
+    Needs a QGuiApplication. Uncaught errors after this show the error panel (qml/ErrorPanel.qml);
+    every error is also in errors.log. `qml_file` and `backend_factory` are for tests."""
+    import traceback
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QFontDatabase
+    from PySide6.QtQml import QQmlApplicationEngine
+    from . import errorui
+
+    if not page and not paths.settings_file().exists():
+        page = "guide"                                          # first run: the setup guide
+    try:
+        if backend_factory is None:
+            from .backend import Backend
+            backend_factory = lambda: Backend(reduced_motion=_reduced_motion())  # noqa: E731
+        backend = backend_factory()
+    except Exception as e:
+        details = traceback.format_exc()
+        errors.log("start", details)
+        sys.stderr.write(details)
+        title = "The app failed while starting: " + errors.summary(type(e), e)
+        eng, helper = errorui.open_window(title, details)
+        return {"kind": "error", "engine": eng, "helper": helper, "title": title, "details": details}
+
+    engine = QQmlApplicationEngine()
+    ctx = engine.rootContext()
+    ctx.setContextProperty("app", backend)
+    ctx.setContextProperty("startPage", page or "")
+    ctx.setContextProperty("startSelect", select or "")
+    ctx.setContextProperty("monoFamily", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
+    ctx.setContextProperty("windowState", _load_geometry())
+    load_warnings, loaded = [], [False]
+
+    def on_warnings(ws):
+        for w in ws:
+            t = w.toString()
+            print("qml:", t, file=sys.stderr)
+            if loaded[0]:
+                errors.qml_warning(t)
+            else:
+                load_warnings.append(t)
+    engine.warnings.connect(on_warnings)
+    engine.load(QUrl.fromLocalFile(str(qml_file or paths.app_root() / "qml" / "Main.qml")))
+    if not engine.rootObjects():
+        details = "\n".join(load_warnings) or "Main.qml created no window."
+        errors.log("qml-load", details)
+        backend.shutdown()
+        engine.deleteLater()
+        title = "The main window could not be loaded"
+        eng, helper = errorui.open_window(title, details)
+        return {"kind": "error", "engine": eng, "helper": helper, "title": title, "details": details}
+    loaded[0] = True
+    for t in load_warnings:                                     # warnings while loading: logged, not shown
+        errors.log("qml", t)
+    errors.set_handler(backend.errorRaised.emit)
+    return {"kind": "main", "engine": engine, "backend": backend, "win": engine.rootObjects()[0]}
 
 
 def _geom_file():
@@ -259,8 +315,7 @@ def _save_geometry(win):
     try:
         from PySide6.QtGui import QWindow
         d = {"w": win.width(), "h": win.height(), "maximized": win.visibility() == QWindow.Visibility.Maximized}
-        _geom_file().parent.mkdir(parents=True, exist_ok=True)
-        _geom_file().write_text(json.dumps(d))
+        fileio.atomic_write(_geom_file(), json.dumps(d))
     except Exception:
         pass
 

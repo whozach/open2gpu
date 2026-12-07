@@ -8,6 +8,13 @@ Rectangle {
     property int to: 9
     signal moved(int value)
     readonly property bool o2gControl: true
+    property string label: ""                      // what it counts, for screen readers
+    Accessible.role: Accessible.SpinBox
+    Accessible.name: label + ": " + value
+    Accessible.description: from + " to " + to
+    Accessible.focusable: true
+    Accessible.onIncreaseAction: bump(1)
+    Accessible.onDecreaseAction: bump(-1)
     activeFocusOnTab: visible && enabled
     function bump(d) {
         const v = Math.max(from, Math.min(to, value + d))
@@ -23,7 +30,7 @@ Rectangle {
     radius: Theme.radiusSmall
     color: Theme.bg
     border.width: 1
-    border.color: Theme.lineStrong
+    border.color: Theme.lineInput
 
     Repeater {
         model: [{ d: -1, x: 0, t: "−" }, { d: 1, x: 1, t: "+" }]

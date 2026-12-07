@@ -118,10 +118,15 @@ The smoke test renders on both GPUs (lightly, 60 fps); on a shared machine, book
 
 Reduced motion: `OPEN2GPU_REDUCED_MOTION=1`, or the desktop's "animations off" setting.
 
+Errors: uncaught errors are logged to `~/.local/state/open2gpu/errors.log` and shown in an error
+panel (Save diagnostics, Copy details, Keep using, Quit). A settings or profile file that cannot be
+read is renamed to `<name>.broken-<time>` at start and listed in the Health check. Details:
+`docs/app-design.md` section 5.
+
 ## Files
 
-`open2gpu` (launcher), `o2gapp/` (`brand.py` name, `paths.py` folders, `profiles.py` profiles and
-environment, `safety.py` launch refusals, `launcher.py` run folders and process groups, `live.py`
+`open2gpu` (launcher), `o2gapp/` (`brand.py` name, `paths.py` folders, `fileio.py` atomic writes,
+`errors.py` error log and hooks, `errorui.py` fallback window, `profiles.py` profiles and environment, `safety.py` launch refusals, `launcher.py` run folders and process groups, `live.py`
 GPU sampler and frame log reader, `backend.py` QML bridge, `main.py` window and command line),
 `qml/` (`Main.qml` window and rail, `*Page.qml`, `ProfileEditor.qml`, parts, `Theme.qml`),
 `packaging/` (icon, desktop entry), `install.sh`, `test/`.

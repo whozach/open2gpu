@@ -525,6 +525,108 @@ class TestKeyboard(Base):
         self.assertTrue(self.b.exportSuggestion("wine-game").startswith("file:///"))
 
 
+    # ---------- screen readers ----------
+    ROLES_OK = None
+
+    def accessible(self, item):
+        from PySide6.QtGui import QAccessible
+        i = QAccessible.queryAccessibleInterface(item)
+        self.assertIsNotNone(i, item.metaObject().className())
+        return i
+
+    def check_names(self, where):
+        from PySide6.QtGui import QAccessible
+        R = QAccessible.Role
+        ok = {R.Button, R.CheckBox, R.ComboBox, R.SpinBox, R.EditableText, R.PageTab, R.ListItem}
+        out = []
+        for c in self.controls():
+            i = self.accessible(c)
+            name = i.text(QAccessible.Text.Name).strip()
+            if not name or name.endswith(":") or i.role() not in ok:
+                out.append(f"{c.metaObject().className()} role={i.role()} name={name!r}")
+        self.assertEqual(out, [], where)
+        return len(self.controls())
+
+    def test_every_control_has_a_screen_reader_name_and_role(self):
+        from PySide6.QtGui import QAccessible
+        R = QAccessible.Role
+        n = 0
+        for i, name in enumerate(("games", "live", "runs", "settings", "health", "guide")):
+            self.js(self.win, f"go({i})")
+            self.pump(400)
+            n += self.check_names(name)
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        roles = {}
+        for c in self.controls():
+            a = self.accessible(c)
+            roles.setdefault(a.role(), []).append(a)
+        for r in (R.PageTab, R.ListItem, R.CheckBox, R.ComboBox, R.SpinBox, R.EditableText, R.Button):
+            self.assertIn(r, roles, r)
+        tabs = roles[R.PageTab]
+        self.assertEqual([t.text(QAccessible.Text.Name) for t in tabs],
+                         ["Games", "Live", "Runs", "Settings", "Health check", "Setup guide"])
+        self.assertTrue(tabs[0].state().selected)
+        self.assertFalse(tabs[1].state().selected)
+        seg = next(a for a in roles[R.ComboBox] if a.text(QAccessible.Text.Name).startswith("Launch kind: "))
+        self.assertIn("Windows", seg.text(QAccessible.Text.Description))
+        sw = [a for a in roles[R.CheckBox] if a.text(QAccessible.Text.Name).startswith("Open2GPU for ")]
+        self.assertTrue(sw)
+        self.assertTrue(any(a.state().checkable for a in sw))
+        # actions a screen reader can call
+        tabs[2].actionInterface().doAction("Press")
+        self.pump(400)
+        self.assertEqual(self.js(self.win, "page"), 2)
+        # Help, and the error panel
+        help_ = self.win.findChild(QObject_(), "help")
+        self.js(help_, "open = true")
+        self.pump(300)
+        n += self.check_names("help")
+        self.assertEqual(self.accessible(help_).role(), R.Dialog)
+        self.js(help_, "open = false")
+        ep = self.win.findChild(QObject_(), "errorPanel")
+        self.js(ep, "raise('ValueError: x', 'Traceback')")
+        self.pump(300)
+        n += self.check_names("error panel")
+        self.assertEqual(self.accessible(ep).role(), R.AlertMessage)
+        self.js(ep, "close()")
+        self.assertGreater(n, 60)
+        self.assertEqual(self.warns, [])
+
+    def test_error_panel(self):
+        from PySide6.QtCore import Qt
+        ep = self.win.findChild(QObject_(), "errorPanel")
+        self.js(self.win, "go(0)")
+        self.pump(300)
+        self.assertFalse(ep.property("open"))
+        self.b.errorRaised.emit("KeyError: 'name'", "Traceback (most recent call last):\n  x\nKeyError: 'name'")
+        self.b.errorRaised.emit("second", "d")
+        self.pump(300)
+        self.assertTrue(ep.property("open"))
+        self.assertEqual(self.js(ep, "title"), "KeyError: 'name'")       # the first error stays on screen
+        self.assertEqual(self.js(ep, "count"), 2)
+        texts = [c.property("text") for c in self.controls()]
+        self.assertEqual(sorted(texts), sorted(["Show details", "Save diagnostics", "Copy details", "Quit", "Keep using"]))
+        self.js(self.win, "go(3)")                                     # pages wait behind the panel
+        self.pump(200)
+        self.assertEqual(self.js(self.win, "page"), 0)
+        d = self.js(ep, "diag = app.saveDiagnostics()")
+        self.assertTrue(d["ok"], d)
+        import zipfile
+        with zipfile.ZipFile(d["path"]) as zf:
+            self.assertIn("errors.txt", [n.split("/", 1)[1] for n in zf.namelist()])
+        if self.win.isActive():
+            self.key(Qt.Key.Key_Escape)
+        else:
+            self.js(ep, "close()")
+        self.pump(300)
+        self.assertFalse(ep.property("open"))
+        self.assertEqual(self.js(ep, "count"), 0)
+        self.js(self.win, "go(3)")
+        self.pump(200)
+        self.assertEqual(self.js(self.win, "page"), 3)
+        self.assertEqual(self.warns, [])
+
 def QObject_():
     from PySide6.QtCore import QObject
     return QObject
@@ -599,6 +701,180 @@ class TestOverlayRender(Base):
         from o2gapp import overlay
         img, box = self.render(overlay.OverlayModel().snapshot())
         self.assertEqual(self.colour_counts(img, box), {0: 0, 1: 0})
+
+
+@needs_qt
+class TestCrashWindow(Base):
+    """An uncaught error shows the error panel; a window that cannot load shows the fallback window."""
+
+    def setUp(self):
+        super().setUp()
+        self.qapp = qt_app()
+        from o2gapp import errors, live
+        from fakegpu import FakeNvml
+        self._nvml, live.Nvml = live.Nvml, FakeNvml
+        FakeNvml.mode = "ok"
+        self.errors = errors
+        self.keep = []
+
+    def tearDown(self):
+        self.errors.uninstall()
+        for w in self.keep:                       # window, then engine, then backend: no binding sees a dead app
+            w["engine"].warnings.disconnect()
+            for o in w["engine"].rootObjects():
+                o.deleteLater()
+            self.pump(20)
+            w["engine"].deleteLater()
+            self.pump(20)
+            if w.get("backend"):
+                w["backend"].shutdown()
+        self.keep.clear()
+        self.pump(50)
+        from o2gapp import live
+        live.Nvml = self._nvml
+        super().tearDown()
+
+    def pump(self, ms):
+        end = time.monotonic() + ms / 1000
+        while time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+
+    def build(self, **kw):
+        from o2gapp import main
+        os.environ["OPEN2GPU_REDUCED_MOTION"] = "1"
+        self.addCleanup(os.environ.pop, "OPEN2GPU_REDUCED_MOTION", None)
+        w = main.build_window("games", **kw)
+        self.keep.append(w)
+        self.pump(200)
+        return w
+
+    def test_python_error_in_a_slot_shows_the_panel(self):
+        from PySide6.QtCore import Slot
+        from PySide6.QtQml import QQmlExpression
+        from o2gapp.backend import Backend
+
+        class Failing(Backend):
+            @Slot(result=int)
+            def boom(self):
+                raise ValueError("test failure in a slot")
+
+        self.errors.install()
+        w = self.build(backend_factory=lambda: Failing(reduced_motion=True))
+        self.assertEqual(w["kind"], "main")
+        ep = w["win"].findChild(QObject_(), "errorPanel")
+        self.assertFalse(ep.property("open"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            QQmlExpression(w["engine"].contextForObject(w["win"]), w["win"], "app.boom()").evaluate()
+            self.pump(300)
+        self.assertTrue(ep.property("open"))
+        title = w["win"].findChild(QObject_(), "errorTitle").property("text")
+        self.assertEqual(title, "ValueError: test failure in a slot")
+        self.assertIn("test failure in a slot", self.errors.tail())
+
+    def test_main_window_that_does_not_load(self):
+        bad = self.root / "Broken.qml"
+        bad.write_text("import QtQuick\nWindow { this is not QML }\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            w = self.build(qml_file=bad)
+        self.assertEqual(w["kind"], "error")
+        self.assertEqual(w["title"], "The main window could not be loaded")
+        self.assertIn("Broken.qml", w["details"])
+        win = w["engine"].rootObjects()[0]
+        self.assertEqual(win.objectName(), "errorWindow")
+        self.assertIn("Broken.qml", self.errors.tail())
+        self.check_fallback(win)
+
+    def test_backend_that_fails_to_start(self):
+        def fail():
+            raise OSError(30, "Read-only file system")
+        with contextlib.redirect_stderr(io.StringIO()):
+            w = self.build(backend_factory=fail)
+        self.assertEqual(w["kind"], "error")
+        self.assertIn("OSError", w["title"])
+        win = w["engine"].rootObjects()[0]
+        self.assertIn("Read-only file system", win.findChild(QObject_(), "errorWindowTitle").property("text"))
+        self.check_fallback(win)
+
+    def check_fallback(self, win):
+        from PySide6.QtGui import QAccessible
+        from PySide6.QtQuick import QQuickItem
+        save = win.findChild(QQuickItem, "errorWindowSave")
+        a = QAccessible.queryAccessibleInterface(save)
+        self.assertEqual((a.role(), a.text(QAccessible.Text.Name)), (QAccessible.Role.Button, "Save diagnostics"))
+        a.actionInterface().doAction("Press")                     # as a screen reader would
+        self.pump(200)
+        note = win.findChild(QObject_(), "errorWindowNote")
+        self.assertTrue(note.property("visible"))
+        self.assertTrue(note.property("text").startswith("Saved."), note.property("text"))
+        from o2gapp import paths
+        self.assertEqual(len(list((paths.state_dir() / "diagnostics").glob("*.zip"))), 1)
+
+    def test_broken_files_at_start_are_reported(self):
+        from o2gapp import paths, profiles
+        self.assertEqual(profiles.save_profile(profiles.Profile(id="ok", name="Ok", kind="native", command="true")), [])
+        (paths.profiles_dir() / "bad.toml").write_bytes(b"\xff\xfe\x00")
+        paths.settings_file().write_text("wine = = 3\n")
+        w = self.build()
+        b = w["backend"]
+        probs = b.startupProblems()
+        self.assertEqual(sorted(p["file"] for p in probs), ["Profile file bad.toml", "Settings file settings.toml"])
+        rows = [r for r in b.healthCheck()["checks"] if r["id"] == "broken_file"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["state"] for r in rows}, {"warn"})
+        self.assertEqual([p["name"] for p in b.profiles], ["Ok"])
+        self.pump(200)
+        toast = w["win"].findChild(QObject_(), "toast")
+        self.assertIn("2 files could not be read and were set aside", toast.property("message"))
+
+
+class TestContrast(unittest.TestCase):
+    """WCAG 2.2 contrast of the theme: text 4.5:1 (1.4.3), state colours and control outlines 3:1 (1.4.11),
+    on every surface the app draws them on. The status words next to the dots are text, so 4.5:1."""
+    SURFACES = ("bg", "rail", "surface", "raised", "hover")
+    TEXT = ("text", "sub", "muted", "accent", "green", "amber", "red", "gpu0", "gpu1")
+
+    @staticmethod
+    def colours(path):
+        import re
+        return dict(re.findall(r'property color (\w+): "(#[0-9a-fA-F]{6})"', path.read_text()))
+
+    @staticmethod
+    def ratio(a, b):
+        def lum(h):
+            r, g, b_ = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            f = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4   # noqa: E731
+            return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b_)
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def test_theme(self):
+        from o2gapp import paths
+        c = self.colours(paths.app_root() / "qml" / "Theme.qml")
+        bad = []
+        for fg in self.TEXT:
+            for bg in self.SURFACES:
+                r = self.ratio(c[fg], c[bg])
+                if r < 4.5:
+                    bad.append(f"{fg} on {bg}: {r:.2f}")
+        for bg in ("bg", "surface", "raised"):
+            if self.ratio(c["lineInput"], c[bg]) < 3:
+                bad.append(f"lineInput on {bg}")
+        for fg, bg, need in (("accentText", "accent", 4.5), ("text", "accent", 0)):
+            if self.ratio(c[fg], c[bg]) < need:
+                bad.append(f"{fg} on {bg}")
+        self.assertEqual(bad, [])
+        # the three states stay apart from each other in lightness too, not only in hue
+        self.assertGreater(len({c["green"], c["amber"], c["red"]}), 2)
+
+    def test_fallback_window(self):
+        from o2gapp import paths
+        c = self.colours(paths.app_root() / "qml" / "ErrorWindow.qml")
+        bg = "#0f1012"
+        self.assertIn('color: "#0f1012"', (paths.app_root() / "qml" / "ErrorWindow.qml").read_text())
+        for fg in ("fg", "sub", "red", "accent"):
+            for surf in (bg, c["box"]):
+                self.assertGreaterEqual(self.ratio(c[fg], surf), 4.5, f"{fg} on {surf}")
 
 
 class TestMain(Base):

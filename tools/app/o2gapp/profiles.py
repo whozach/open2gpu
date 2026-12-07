@@ -2,10 +2,11 @@
 import os
 import re
 import shlex
+import time
 import tomllib
 from dataclasses import dataclass, field, fields, asdict
 
-from . import paths
+from . import fileio, paths
 
 KINDS = ("wine", "native", "test")
 CROSS = ("link", "staging")
@@ -97,10 +98,23 @@ def _coerce(cls, raw):
 
 
 def _atomic_write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    os.replace(tmp, path)
+    fileio.atomic_write(path, text)
+
+
+MAX_FILE = 256 * 1024           # a profile or settings file is a few hundred bytes
+
+
+def read_toml(f):
+    """The table in a profile or settings file. FileNotFoundError when there is none; fileio.Unreadable
+    (with a plain .why) when it is not a readable TOML table."""
+    text = fileio.read_text_safe(f, MAX_FILE)
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise fileio.Unreadable(f"it is not valid TOML ({e})")
+    if not isinstance(raw, dict):
+        raise fileio.Unreadable("it is not a TOML table")
+    return raw
 
 
 # ---------- profiles ----------
@@ -164,9 +178,9 @@ def load_profiles():
         return out
     for f in sorted(d.glob("*.toml")):
         try:
-            raw = tomllib.loads(f.read_text())
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
+            raw = read_toml(f)
+        except (OSError, ValueError):
+            continue                       # broken: repair() moves it aside at start and says so
         p = _coerce(Profile, _migrate(raw))
         p.id = f.stem
         out.append(p)
@@ -229,13 +243,52 @@ def profile_from_dict(d):
 def load_settings():
     f = paths.settings_file()
     try:
-        return _coerce(Settings, tomllib.loads(f.read_text()))
-    except (OSError, tomllib.TOMLDecodeError):
+        return _coerce(Settings, read_toml(f))
+    except (OSError, ValueError):
         return Settings()
 
 
 def save_settings(s):
     _atomic_write(paths.settings_file(), dumps(s.to_dict(), "Open2GPU settings"))
+
+
+# ---------- broken files ----------
+
+def repair(stamp=None):
+    """At app start: move a settings or profile file that cannot be read aside (to
+    `<name>.broken-<time>`, kept for the user, not loaded) so the app starts with the rest, and remove
+    temporary files a crash left behind. Returns [{file, why, kept_as}] for the toast and Health check."""
+    stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
+    found = []
+    cands = [paths.settings_file()]
+    d = paths.profiles_dir()
+    if d.is_dir():
+        cands += sorted(d.glob("*.toml"))
+    for f in cands:
+        try:
+            read_toml(f)
+            continue
+        except FileNotFoundError:
+            continue
+        except fileio.Unreadable as e:
+            why = e.why
+        except OSError as e:
+            why = f"cannot be read ({e.strerror or e})"
+        dest = f.with_name(f"{f.name}.broken-{stamp}")
+        n = 2
+        while dest.exists():
+            dest = f.with_name(f"{f.name}.broken-{stamp}-{n}")
+            n += 1
+        try:
+            os.replace(f, dest)
+            kept = dest.name
+        except OSError:
+            kept = ""                      # left in place; loading skips it
+        kind = "Settings" if f == paths.settings_file() else "Profile"
+        found.append({"file": f"{kind} file {f.name}", "why": why, "kept_as": kept})
+    for folder in (paths.config_dir(), d):
+        fileio.clean_temp(folder)
+    return found
 
 
 # ---------- environment ----------

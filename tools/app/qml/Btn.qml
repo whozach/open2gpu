@@ -8,6 +8,12 @@ Rectangle {
     property bool busy: false
     signal clicked()
     readonly property bool o2gControl: true       // keyboard-reachable control (focus test)
+    property string hint: ""                       // read by screen readers after the name
+    Accessible.role: Accessible.Button
+    Accessible.name: text
+    Accessible.description: hint
+    Accessible.focusable: true
+    Accessible.onPressAction: if (enabled && !busy) clicked()
     activeFocusOnTab: visible && enabled
     Keys.onPressed: e => {
         if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) && b.enabled && !b.busy) {

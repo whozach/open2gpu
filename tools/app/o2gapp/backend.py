@@ -42,6 +42,7 @@ class Backend(QObject):
     pageRequested = Signal(str)
     selectRequested = Signal(str)
     toast = Signal(str, str)                 # text, kind (info | error)
+    errorRaised = Signal(str, str)           # title, details: an uncaught error (o2gapp/errors.py)
     _gpuSample = Signal(list)                # from the sampler thread
     _runChanged = Signal(dict)               # from waiter threads
 
@@ -49,6 +50,7 @@ class Backend(QObject):
         super().__init__()
         paths.ensure()
         self._reduced = reduced_motion
+        self._repairs = profiles.repair()      # broken settings/profile files moved aside, before loading
         self._profiles = []
         self._settings = profiles.load_settings()
         self._runs = []
@@ -286,9 +288,27 @@ class Backend(QObject):
     @Slot(result="QVariantMap")
     def healthCheck(self):
         """Read-only machine check for the Health page (no GPU call: sysfs and files only)."""
-        rows = doctor.run(self._settings)
+        rows = self._repair_rows() + doctor.run(self._settings)
         state, text = doctor.summary(rows)
         return {"state": state, "summary": text, "checks": rows}
+
+    def _repair_rows(self):
+        return [{"id": "broken_file", "title": "Unreadable file set aside", "state": checks.WARN,
+                 "text": f"{r['file']} could not be read: {r['why']}. "
+                         + (f"It was renamed to {r['kept_as']} and not loaded." if r["kept_as"] else "It was not loaded."),
+                 "fix": "Open the renamed file to copy what you still need into the app, then delete it."}
+                for r in self._repairs]
+
+    @Slot(result="QVariantList")
+    def startupProblems(self):
+        """Files set aside at start because they could not be read: [{file, why, kept_as}]."""
+        return list(self._repairs)
+
+    @Slot(result=str)
+    def errorLog(self):
+        """The end of the error log (for Copy details on the error panel)."""
+        from . import errors
+        return errors.tail(200)
 
     @Slot(result="QVariantMap")
     def setupGuide(self):

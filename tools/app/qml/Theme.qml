@@ -13,9 +13,10 @@ QtObject {
     readonly property color hover: "#202227"
     readonly property color line: "#25272c"
     readonly property color lineStrong: "#30333a"
+    readonly property color lineInput: "#666a72"   // outline of fields, choices, steppers, switches: 3:1 on every surface (WCAG 1.4.11)
     readonly property color text: "#e7e8eb"
     readonly property color sub: "#a1a5ae"
-    readonly property color muted: "#6b6f78"
+    readonly property color muted: "#858992"       // 4.5:1 on every surface, hover included (test_backend TestContrast)
     readonly property color accent: "#5b8def"
     readonly property color accentText: "#0f1012"
     readonly property color green: "#58b37c"

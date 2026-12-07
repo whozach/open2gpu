@@ -24,6 +24,7 @@ Window {
     property int replay: 0
 
     function go(i) {
+        if (errorPanel.open) return       // the error panel waits for Keep using or Quit
         help.open = false
         if (i === page) return
         page = i
@@ -40,18 +41,26 @@ Window {
     Shortcut { sequence: "Ctrl+5"; onActivated: win.go(4) }
     Shortcut { sequence: "Ctrl+6"; onActivated: win.go(5) }
     // F1 or Ctrl+/: keyboard shortcuts (HelpDialog.qml; the list is o2gapp/shortcuts.py)
-    Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: help.open = !help.open }
+    Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: if (!errorPanel.open) help.open = !help.open }
 
     Connections {
         target: app
         function onPageRequested(k) { win.goKey(k) }
         function onToast(text, kind) { toast.show(text, kind) }
+        function onErrorRaised(title, details) { errorPanel.raise(title, details) }
+    }
+    // files set aside at start because they could not be read (the Health check lists them)
+    Component.onCompleted: {
+        const r = app.startupProblems()
+        if (r.length)
+            Qt.callLater(() => toast.show(r.length === 1 ? r[0].file + " could not be read and was set aside. See Health check."
+                                                         : r.length + " files could not be read and were set aside. See Health check.", "error"))
     }
 
     // ---------- rail ----------
     Rectangle {
         id: rail
-        enabled: !help.open
+        enabled: !help.open && !errorPanel.open
         width: 200
         height: parent.height
         color: Theme.rail
@@ -98,6 +107,14 @@ Window {
                     required property int index
                     readonly property bool o2gControl: true
                     activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: modelData.label
+                    Accessible.description: "Ctrl+" + (index + 1)
+                        + (modelData.key === "live" && app.live.run && app.live.run.state === "running" ? ", a run is live" : "")
+                        + (modelData.key === "games" && games.dirty ? ", unsaved changes" : "")
+                    Accessible.selected: index === win.page
+                    Accessible.focusable: true
+                    Accessible.onPressAction: win.go(navItem.index)
                     Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { win.go(navItem.index); e.accepted = true } }
                     FocusRing { target: navItem; inset: 0 }
                     y: index * 40
@@ -146,6 +163,11 @@ Window {
             readonly property bool o2gControl: true
             readonly property string text: "Help and shortcuts"
             activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            Accessible.description: "F1"
+            Accessible.focusable: true
+            Accessible.onPressAction: help.open = true
             Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { help.open = true; e.accepted = true } }
             x: Theme.s8
             anchors.bottom: gpuMini.top; anchors.bottomMargin: Theme.s12
@@ -189,7 +211,7 @@ Window {
         anchors.right: parent.right
         height: parent.height
         clip: true
-        enabled: !help.open
+        enabled: !help.open && !errorPanel.open
 
         property int shown: win.page
         opacity: 1
@@ -208,6 +230,7 @@ Window {
         GuidePage { anchors.fill: parent; visible: stage.shown === 5; replay: win.replay; active: stage.shown === 5 }
     }
 
-    HelpDialog { id: help; anchors.fill: parent }
+    HelpDialog { id: help; anchors.fill: parent; enabled: !errorPanel.open }
+    ErrorPanel { id: errorPanel; anchors.fill: parent }
     Toast { id: toast; anchors.horizontalCenter: stage.horizontalCenter; y: win.height - height - Theme.s24 }
 }

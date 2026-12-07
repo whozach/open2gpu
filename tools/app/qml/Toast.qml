@@ -3,7 +3,11 @@ import QtQuick
 // One-line message that slides up, stays 3.5 s, and fades out.
 Rectangle {
     id: t
+    objectName: "toast"
     property string kind: "info"
+    readonly property alias message: label.text
+    Accessible.role: Accessible.AlertMessage       // read out when it appears
+    Accessible.name: message
     implicitWidth: Math.min(560, label.implicitWidth + 2 * Theme.s16 + 14)
     implicitHeight: 40
     radius: Theme.radius

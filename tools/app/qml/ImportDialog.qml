@@ -23,6 +23,8 @@ Rectangle {
     function fileName() { const s = decodeURIComponent(url).split("/"); return s[s.length - 1] }
 
     onOpenChanged: if (open) cancelBtn.forceActiveFocus()
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Import a profile"
     color: "#99000000"
     opacity: open ? 1 : 0
     visible: opacity > 0

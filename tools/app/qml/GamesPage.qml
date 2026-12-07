@@ -88,6 +88,12 @@ Item {
                         readonly property bool sel: page.selected === modelData.id
                         readonly property bool o2gControl: true
                         activeFocusOnTab: true
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: modelData.name
+                        Accessible.description: rowSub.text
+                        Accessible.selected: row.sel
+                        Accessible.focusable: true
+                        Accessible.onPressAction: page.select(row.modelData.id)
                         Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { page.select(row.modelData.id); e.accepted = true } }
                         FocusRing { target: row; inset: 6 }
                         Rectangle {
@@ -112,6 +118,7 @@ Item {
                                 }
                             }
                             Txt {
+                                id: rowSub
                                 width: parent.width; elide: Text.ElideRight
                                 font.pixelSize: Theme.fs12; color: Theme.muted
                                 text: Theme.kindLabel(row.modelData.kind)
@@ -123,6 +130,7 @@ Item {
                             anchors.right: parent.right; anchors.rightMargin: Theme.s24
                             anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -2
                             checked: row.modelData.enabled
+                            label: "Open2GPU for " + row.modelData.name
                             onToggled: on => { app.setEnabled(row.modelData.id, on); if (page.selected === row.modelData.id) editor.setEnabledFromList(on) }
                         }
                     }

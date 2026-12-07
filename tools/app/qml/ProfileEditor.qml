@@ -176,7 +176,7 @@ Item {
                         y: nameField.y + nameField.inputY + (Theme.control - height) / 2     // level with the name input
                         spacing: Theme.s12
                         Txt { text: ed.has && ed.d.enabled ? "Open2GPU on" : "Open2GPU off"; color: ed.has && ed.d.enabled ? Theme.text : Theme.sub; anchors.verticalCenter: parent.verticalCenter }
-                        Toggle { checked: ed.has && ed.d.enabled; onToggled: on => ed.set("enabled", on); anchors.verticalCenter: parent.verticalCenter }
+                        Toggle { label: "Open2GPU for this game"; checked: ed.has && ed.d.enabled; onToggled: on => ed.set("enabled", on); anchors.verticalCenter: parent.verticalCenter }
                     }
                 }
             }
@@ -199,6 +199,7 @@ Item {
                             spacing: Theme.s16
                             SectionTitle { text: "Launch"; anchors.verticalCenter: parent.verticalCenter; width: 120 }
                             Seg {
+                                label: "Launch kind"
                                 options: [{ value: "wine", label: "Windows" }, { value: "native", label: "Linux" }, { value: "test", label: "Smoke test" }]
                                 value: ed.has ? ed.d.kind : "wine"
                                 onPicked: v => { ed.set("kind", v); if (v === "test") ed.set("hidden", true) }
@@ -262,17 +263,18 @@ Item {
                                 spacing: Theme.s24
                                 Column { spacing: Theme.s4
                                     Txt { text: "Frames"; color: Theme.sub; font.pixelSize: Theme.fs12 }
-                                    Seg { options: [{ value: "300", label: "300" }, { value: "600", label: "600" }, { value: "1800", label: "1800" }]; value: ed.has ? String(ed.d.test_frames) : "600"; onPicked: v => ed.set("test_frames", parseInt(v)) }
+                                    Seg { label: "Test frames"; options: [{ value: "300", label: "300" }, { value: "600", label: "600" }, { value: "1800", label: "1800" }]; value: ed.has ? String(ed.d.test_frames) : "600"; onPicked: v => ed.set("test_frames", parseInt(v)) }
                                 }
                                 Column { spacing: Theme.s4
                                     Txt { text: "Frame cap"; color: Theme.sub; font.pixelSize: Theme.fs12 }
-                                    Seg { options: [{ value: "30", label: "30" }, { value: "60", label: "60" }, { value: "144", label: "144" }]; value: ed.has ? String(ed.d.test_fps) : "60"; onPicked: v => ed.set("test_fps", parseInt(v)) }
+                                    Seg { label: "Test frame cap"; options: [{ value: "30", label: "30" }, { value: "60", label: "60" }, { value: "144", label: "144" }]; value: ed.has ? String(ed.d.test_fps) : "60"; onPicked: v => ed.set("test_fps", parseInt(v)) }
                                 }
                             }
                         }
                         Row {
                             width: parent.width; spacing: Theme.s12
                             Toggle {
+                                label: "Run hidden"
                                 checked: ed.has && (ed.d.hidden || ed.d.kind === "test")
                                 enabled: ed.has && ed.d.kind !== "test"
                                 opacity: enabled ? 1 : 0.5
@@ -321,9 +323,9 @@ Item {
                             title: "Split ratio"; sub: "Frames per round, GPU0 : GPU1"
                             Row {
                                 spacing: Theme.s8
-                                Stepper { from: 1; to: 9; value: ed.splitPart(0); onMoved: v => ed.set("split", v + ":" + ed.splitPart(1)) }
+                                Stepper { label: "Split, GPU0 frames"; from: 1; to: 9; value: ed.splitPart(0); onMoved: v => ed.set("split", v + ":" + ed.splitPart(1)) }
                                 Txt { text: ":"; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted }
-                                Stepper { from: 1; to: 9; value: ed.splitPart(1); onMoved: v => ed.set("split", ed.splitPart(0) + ":" + v) }
+                                Stepper { label: "Split, GPU1 frames"; from: 1; to: 9; value: ed.splitPart(1); onMoved: v => ed.set("split", ed.splitPart(0) + ":" + v) }
                             }
                         }
                         // split bar
@@ -337,7 +339,7 @@ Item {
                         }
                         Row {
                             width: parent.width; spacing: Theme.s12
-                            Toggle { checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
+                            Toggle { label: "Auto split"; checked: ed.has && ed.d.split_auto; onToggled: on => ed.set("split_auto", on); anchors.verticalCenter: parent.verticalCenter }
                             Txt { text: "Auto split"; anchors.verticalCenter: parent.verticalCenter }
                             Txt { text: "opt-in · saved, not sent: the render build has no auto split yet, so the fixed ratio runs"; color: Theme.muted; font.pixelSize: Theme.fs12; anchors.verticalCenter: parent.verticalCenter
                                   width: parent.width - x; wrapMode: Text.Wrap }
@@ -346,6 +348,7 @@ Item {
                         SettingRow {
                             title: "Pacer"; sub: ed.has ? app.pacerStatus(ed.d) : ""
                             Seg {
+                                label: "Pacer"
                                 options: app.pacerOptions()
                                 value: ed.has ? ed.d.pacer : "tick"
                                 onPicked: v => ed.set("pacer", v)
@@ -355,6 +358,7 @@ Item {
                             visible: ed.has && ed.d.pacer === "tick" && app.pacerSent()
                             title: "Tick rate"; sub: "Auto: the test's frame cap, else the display's refresh rate"
                             Seg {
+                                label: "Tick rate"
                                 options: app.pacerRates()
                                 value: ed.has ? String(ed.d.pacer_hz) : "0"
                                 onPicked: v => ed.set("pacer_hz", parseInt(v))
@@ -373,11 +377,11 @@ Item {
                         }
                         SettingRow {
                             title: "Frames in flight"; sub: "DXVK frame latency (dxgi.maxFrameLatency), 1 to 4"
-                            Stepper { from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
+                            Stepper { label: "Frames in flight"; from: 1; to: 4; value: ed.has ? ed.d.frames_in_flight : 2; onMoved: v => ed.set("frames_in_flight", v) }
                         }
                         SettingRow {
                             title: "Frame copy"; sub: "How GPU1's frames reach GPU0"
-                            Seg { options: [{ value: "link", label: "Link" }, { value: "staging", label: "Staging" }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
+                            Seg { label: "Frame copy"; options: [{ value: "link", label: "Link" }, { value: "staging", label: "Staging" }]; value: ed.has ? ed.d.cross : "link"; onPicked: v => ed.set("cross", v) }
                         }
                     }
                 }
@@ -482,6 +486,8 @@ Item {
     Rectangle {
         id: confirmDel
         property bool open: false
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Delete this profile?"
         onOpenChanged: if (open) delCancel.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
@@ -515,6 +521,8 @@ Item {
     Rectangle {
         id: leaveDlg
         property bool open: false
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Unsaved changes"
         onOpenChanged: if (open) leaveKeep.forceActiveFocus()
         anchors.fill: parent
         color: "#99000000"
@@ -553,6 +561,8 @@ Item {
     // ---------- dry run ----------
     Rectangle {
         id: dryDlg
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Dry run"
         anchors.fill: parent
         color: "#99000000"
         opacity: ed.dryOpen ? 1 : 0
@@ -605,6 +615,7 @@ Item {
                     text: dryCard.r.errors.join("\n")
                 }
                 Seg {
+                    label: "Show"
                     options: [{ value: "command", label: "Command" }, { value: "env", label: "Variables" },
                               { value: "run", label: "run.sh" }, { value: "game", label: "game.sh" }]
                     value: ed.dryTab

@@ -6,6 +6,14 @@ Item {
     property bool checked: false
     signal toggled(bool on)
     readonly property bool o2gControl: true
+    property string label: ""                      // what it turns on, for screen readers
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: label
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.focusable: true
+    Accessible.onToggleAction: if (enabled) flip()
+    Accessible.onPressAction: if (enabled) flip()
     property real radius: height / 2               // for the focus ring
     activeFocusOnTab: visible && enabled
     function flip() { checked = !checked; toggled(checked) }
@@ -18,7 +26,9 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: height / 2
-        color: t.checked ? Theme.accent : Theme.lineStrong
+        color: t.checked ? Theme.accent : "transparent"           // off: an outline (3:1), the knob on the left
+        border.width: t.checked ? 0 : 1.5
+        border.color: Theme.lineInput
         Behavior on color { ColorAnimation { duration: Theme.fast; easing.type: Theme.easing } }
     }
     Rectangle {

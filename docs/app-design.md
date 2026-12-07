@@ -205,6 +205,49 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 - Never need root, change system files, or install anything outside the user's own folders.
 - Never send data anywhere.
 
+### Errors and broken files
+
+- **Saving:** every file the app writes (profiles, settings, run records, run files, reports,
+  exports, window size) goes through `fileio.atomic_write`. It writes a hidden temporary file in the
+  same folder, flushes it to disk, renames it over the old file and flushes the folder. A crash, a
+  kill or a full disk at any moment leaves the old file or the new one, never half of one. A test
+  kills a child process (SIGKILL) in the middle of saving a profile and of saving new settings.
+- **Broken files at start:** a settings or profile file that cannot be read is moved aside before
+  anything loads. This covers invalid TOML, text that is not UTF-8, a folder in its place, and a file
+  over 256 KiB. The file is renamed to `<name>.broken-<time>` and kept for the user. A toast says so,
+  and the Health check lists each one with the reason. Values of the wrong type fall back to the
+  default for that field. Temporary files a crash left behind are removed after an hour.
+- **Uncaught errors:** `errors.py` catches every uncaught error: Python errors (also in slots called
+  from QML and in worker threads) and JavaScript errors in QML. It writes each one to
+  `$XDG_STATE_HOME/open2gpu/errors.log` (capped at 256 KiB) and shows the error panel over the
+  window. The panel has the error in one line, details on request, and Save diagnostics, Copy
+  details, Keep using and Quit. Other QML warnings are only logged. When a Python slot error comes
+  back from QML as a JavaScript "Error:", it is shown once.
+- **A window that cannot be built:** if `Main.qml` does not load, or the backend fails while
+  starting, a self-contained fallback window (`ErrorWindow.qml`: no theme, no app components) shows
+  the reason and offers Save diagnostics and Quit. The window never opens blank.
+- **Diagnostics after an error:** the bundle includes `errors.txt` (the end of the error log,
+  redacted). Each part of the bundle is made on its own, so one failing part leaves the others.
+
+### Accessibility
+
+- Every keyboard-reachable control has a screen-reader name and role. The roles are: button, check
+  box (switches), combo box (choices, read as "Launch kind: Windows"), spin box (number steppers),
+  editable text (fields), page tab (rail) and list item (game and run rows). The dialogs have the
+  dialog role; the error panel and toasts have the alert role. Screen readers can also call each
+  control's actions (press, toggle, increase, decrease).
+- `TestKeyboard.test_every_control_has_a_screen_reader_name_and_role` walks every page, Help and
+  the error panel offscreen and reads each control through Qt's accessibility interface, the same
+  one AT-SPI uses.
+- Contrast (`TestContrast`, WCAG 2.2): all text colours, including the green, amber and red states,
+  the muted grey and the accent, reach 4.5:1 on every surface (background, rail, card, raised,
+  hover). Outlines of fields, choices, steppers and switches (`Theme.lineInput`) reach 3:1. To get
+  there, `Theme.muted` went from `#6b6f78` (3.2:1 on hover) to `#858992`, and switches that are off
+  are now drawn as an outline. States do not rely on colour alone. Setup guide steps and Health check
+  rows show a word next to the dot or ring (Done or OK, To fix, To check, Paused, Info). Run rows say
+  ok, exit N, stopped or not started. The two dots in the rail (a run is live, unsaved edits) are
+  colour only on screen; screen readers hear them in the rail item's description.
+
 ## 6. Live data
 
 - GPUs: `tools/bench/o2gbench/nvml.py` (the bench runner's NVML sampler), one sample per GPU every
@@ -246,6 +289,8 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 |---|---|---|
 | Entry point | `o2gapp/main.py` | Window (single instance, first start opens the Setup guide) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor`, `diagnostics`, `export`, `import` |
 | Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
+| Errors | `o2gapp/errors.py`, `o2gapp/errorui.py` | Error log, hooks for uncaught Python and QML errors, the fallback window's helper |
+| Safe files | `o2gapp/fileio.py` | Atomic writes, reads that say why a file is unreadable, leftover temporary files |
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
 | Diagnostics | `o2gapp/diagnostics.py` | The redacted bundle for issue reports, with a final leak check |
 | Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
@@ -258,7 +303,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Run report | `o2gapp/report.py` | report.md without personal paths |
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
-| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:
@@ -268,12 +313,14 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   run folders), overlay model (synthetic frames), following a growing frame log (half-written last line,
   truncated or replaced file, missing file, broken lines), profile import with hostile files, the
   diagnostics bundle (planted home path, user, host, e-mail, Steam ID and secrets must not appear), the
-  setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`). Every test
+  setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`), atomic
+  writes (a child killed mid-save), broken settings and profile files, and the error log. Every test
   uses a made-up sysfs tree (`test/fakegpu.py`), never the machine's.
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
   `GPU_STOP`), every page at 1.5x and 2x scale in the smallest window, the command line, paths, install
-  in a temporary home, and packaging files.
+  in a temporary home, packaging files, the error panel and fallback window, screen-reader names and
+  roles of every control, and theme contrast.
 - `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
   `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
 

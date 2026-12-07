@@ -19,7 +19,7 @@ import stat
 from dataclasses import fields
 from pathlib import Path
 
-from . import brand, profiles
+from . import brand, fileio, profiles
 
 FORMAT = "open2gpu-profile"
 VERSION = 1
@@ -69,9 +69,7 @@ def export_file(p, dest):
     dest = Path(dest).expanduser()
     if not dest.name.endswith(".json"):
         dest = dest.with_name(dest.name + SUFFIX)
-    tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_text(export_text(p))
-    os.replace(tmp, dest)
+    fileio.atomic_write(dest, export_text(p))
     return dest
 
 

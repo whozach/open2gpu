@@ -7,6 +7,9 @@ Item {
     property bool active: false
     property var res: app.healthCheck()
     function refresh() { res = app.healthCheck() }
+    function word(st) {
+        return st === "ok" ? "OK" : st === "error" ? "To fix" : st === "warn" ? "To check" : "Info"
+    }
     function tint(st) { return st === "ok" ? Theme.green : st === "error" ? Theme.red : st === "warn" ? Theme.amber : Theme.muted }
     onActiveChanged: if (active) refresh()
     Connections { target: app; function onSettingsChanged() { hp.refresh() } }
@@ -99,7 +102,16 @@ Item {
                                     x: Theme.s16 + 8 + Theme.s12; y: Theme.s12
                                     width: parent.width - x - Theme.s16
                                     spacing: Theme.s4
-                                    Txt { text: row.modelData.title; font.weight: Font.Medium; width: parent.width; elide: Text.ElideRight }
+                                    Row {                     // the state as a word too, not only the dot's colour
+                                        width: parent.width; spacing: Theme.s8
+                                        Txt { id: rowTitle; text: row.modelData.title; font.weight: Font.Medium; width: Math.min(implicitWidth, parent.width - rowWord.width - Theme.s8); elide: Text.ElideRight }
+                                        Txt {
+                                            id: rowWord
+                                            text: hp.word(row.modelData.state)
+                                            color: hp.tint(row.modelData.state); font.pixelSize: Theme.fs12
+                                            anchors.baseline: rowTitle.baseline
+                                        }
+                                    }
                                     Txt {
                                         text: row.modelData.text; width: parent.width; wrapMode: Text.Wrap
                                         color: Theme.sub; font.pixelSize: Theme.fs12

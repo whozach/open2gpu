@@ -7,6 +7,15 @@ Rectangle {
     property string value: ""
     signal picked(string value)
     readonly property bool o2gControl: true
+    property string label: ""                      // what it chooses, for screen readers
+    readonly property string valueLabel: idx >= 0 ? options[idx].label : ""
+    // read as "<label>: <choice>"; arrow keys change it, like a combo box
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: label + ": " + valueLabel
+    Accessible.description: options.map(o => o.label).join(", ")
+    Accessible.focusable: true
+    Accessible.onIncreaseAction: step(1)
+    Accessible.onDecreaseAction: step(-1)
     activeFocusOnTab: visible && enabled
     function step(d) {
         const i = Math.max(0, Math.min(options.length - 1, (idx < 0 ? 0 : idx + d)))
@@ -24,7 +33,7 @@ Rectangle {
     radius: Theme.radiusSmall
     color: Theme.bg
     border.width: 1
-    border.color: Theme.lineStrong
+    border.color: Theme.lineInput
 
     property int laid: 0                 // bumped when a segment gets its size
     property int idx: {

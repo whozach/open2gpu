@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths, profiles, safety
+from . import fileio, paths, profiles, safety
 
 EXIT_TAG = "open2gpu: exit="
 GUARD_TAG = "open2gpu: guard rc="
@@ -350,9 +350,7 @@ def read_record(run_dir):
 
 def write_record(rec):
     d = Path(rec["dir"])
-    tmp = d / "run.json.tmp"
-    tmp.write_text(json.dumps(rec, indent=1))
-    os.replace(tmp, d / "run.json")
+    fileio.atomic_write(d / "run.json", json.dumps(rec, indent=1))
 
 
 def tag_from_log(log_path, tag):
@@ -489,10 +487,10 @@ class Runner:
         if pl.errors:
             raise ValueError("; ".join(pl.errors))
         pl.run_dir.mkdir(parents=True, exist_ok=True)
-        (pl.run_dir / "run.sh").write_text(pl.script)
-        (pl.run_dir / "game.sh").write_text(pl.inner)
-        (pl.run_dir / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in pl.shown_env.items()))
-        (pl.run_dir / "argv.txt").write_text(" ".join(shlex.quote(a) for a in pl.argv) + "\n")
+        fileio.atomic_write(pl.run_dir / "run.sh", pl.script)
+        fileio.atomic_write(pl.run_dir / "game.sh", pl.inner)
+        fileio.atomic_write(pl.run_dir / "env.txt", "".join(f"{k}={v}\n" for k, v in pl.shown_env.items()))
+        fileio.atomic_write(pl.run_dir / "argv.txt", " ".join(shlex.quote(a) for a in pl.argv) + "\n")
         log = open(pl.run_dir / "log.txt", "ab", buffering=0)
         proc = subprocess.Popen(pl.argv, env=pl.env, cwd=str(pl.run_dir), stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

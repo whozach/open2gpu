@@ -56,6 +56,12 @@ Item {
                         readonly property bool on: rp.sel === modelData.id
                         readonly property bool o2gControl: true
                         activeFocusOnTab: true
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: modelData.profile_name
+                        Accessible.description: runSub.text
+                        Accessible.selected: row.on
+                        Accessible.focusable: true
+                        Accessible.onPressAction: rp.sel = row.modelData.id
                         Keys.onPressed: e => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { rp.sel = row.modelData.id; e.accepted = true } }
                         FocusRing { target: row; inset: 6 }
                         Rectangle {
@@ -76,6 +82,7 @@ Item {
                             spacing: Theme.s4
                             Txt { text: row.modelData.profile_name; font.weight: Font.Medium; width: parent.width; elide: Text.ElideRight }
                             Txt {
+                                id: runSub
                                 width: parent.width; elide: Text.ElideRight
                                 color: Theme.muted; font.pixelSize: Theme.fs12
                                 text: row.modelData.when + " · " + row.modelData.duration + " · "
