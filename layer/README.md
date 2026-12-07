@@ -315,6 +315,25 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   layer shuts the link (its ring, imports, buffers, pools, semaphores) and
   destroys the stand-in images, their memory and the ready semaphores. If
   the wait fails they are left in place.
+- **Swapchain formats.** The link copies the image into a ring slot and
+  back tightly packed, so it takes every uncompressed single-plane colour
+  format whose texel is 1, 2, 4, 8, 16 or 32 bytes: the 8-bit formats
+  (`R8`, `R8G8`, `R8G8B8A8`, `B8G8R8A8`, `A8B8G8R8`), the 10-bit
+  `A2R10G10B10` / `A2B10G10R10`, `B10G11R11_UFLOAT`, `E5B9G9R9_UFLOAT`, the
+  16-bit packed formats (`R5G6B5`, `B5G6R5`, `R5G5B5A1`, `B5G5R5A1`,
+  `A1R5G5B5`, `A1B5G5R5`, `R4G4B4A4`, `B4G4R4A4`, `A4R4G4B4`, `A4B4G4R4`),
+  `R4G4`, `A8_UNORM`, and every `R16`, `R16G16`, `R16G16B16A16`, `R32`,
+  `R32G32`, `R32G32B32A32`, `R64`, `R64G64`, `R64G64B64A64` format. A ring
+  slot is width x height x texel bytes, rounded up to the host import
+  alignment. **Still GPU0-only** (checked at `vkCreateSwapchainKHR`, before
+  anything is made on GPU1; note: "the link does not copy swapchain format
+  N"): block-compressed formats (BC, ETC2/EAC, ASTC, PVRTC), depth/stencil,
+  multi-planar and 4:2:2 (YCbCr) formats, the 3, 6, 12 and 24-byte formats
+  (`R8G8B8`, `B8G8R8`, `R16G16B16`, `R32G32B32`, `R64G64B64`: a copy's buffer
+  offset must be a multiple of the texel size and the slots start at a power
+  of two), and any format not in that list (extension formats included).
+  Swapchains are in practice `B8G8R8A8` / `R8G8B8A8`, the 10-bit formats or
+  `R16G16B16A16_SFLOAT` (HDR).
 - **Teardown** at `vkDestroyDevice`, in core/link/teardown.h's order: drain
   the links, the presenter (its last ready batch, then the stand-ins of
   swapchains the game left), the links' objects, (no quiet step, no
@@ -327,9 +346,8 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   the copies sent.
 - **Not yet:** a run on real GPUs (the copy commands are recorded and
   submitted only on the fake drivers, which run no commands, so no pixels
-  have moved); formats other than 4-byte colour formats (the link then is
-  not made: GPU0-only); the frame is shown as soon as its semaphores allow
-  (no pacing).
+  have moved); the formats listed above as GPU0-only; the frame is shown as
+  soon as its semaphores allow (no pacing).
 
 ## Tests (no GPU used)
 
@@ -396,7 +414,11 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   submit failing. The fake GPUs track Vulkan's happens-before through
   semaphores (queue order alone orders nothing): a copy into a swapchain
   image not ordered after that image's acquire, or a command pool destroyed
-  with a command buffer still pending, is misuse.
+  with a command buffer still pending, is misuse. Formats: 16 formats of
+  1 to 32 bytes per texel (8-byte `R16G16B16A16`, `R32G32`, `R64` among
+  them) cross with ring slots and copy offsets sized for them; 15 others
+  (block-compressed, depth/stencil, multi-planar, 4:2:2, 3/6/12/24-byte,
+  undefined, an unknown value) stay GPU0-only with nothing made on GPU1.
 - `tests/submit_plan_test.cpp`: the plan alone on the simulated GPUs: a
   random game (1-3 submits per frame, binary chains, a timeline across
   frames, fence-only submits, submits without signals, acquire and present),

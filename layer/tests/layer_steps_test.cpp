@@ -82,6 +82,7 @@ struct Options {
     int failHostImportOnDevice = -1;   // the link's host-memory import fails on this device
     bool presentViaTransfer = false;   // rich: the game presents from its transfer queue (another family)
     bool acquireInPresent = false;     // rich: no submit waits the acquire; the present does
+    VkFormat swapFormat = VK_FORMAT_B8G8R8A8_UNORM;  // the game's swapchain format
 };
 Options gOpt;
 
@@ -149,7 +150,7 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
             VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
             sci.imageExtent = {800, 450};
             sci.minImageCount = 3;
-            sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+            sci.imageFormat = gOpt.swapFormat;
             sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
             sci.oldSwapchain = sc;
             VkSwapchainKHR fresh = VK_NULL_HANDLE;
@@ -401,7 +402,7 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     sci.imageExtent = {640, 360};
     sci.minImageCount = 3;
-    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageFormat = gOpt.swapFormat;
     sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     DPROC(vkCreateSwapchainKHR)(dev, &sci, nullptr, &sc);
@@ -1229,7 +1230,7 @@ size_t firstLine(const std::string& log, const std::string& prefix) {
 // ring, the image back into the layout the game presents from. GPU0 (order
 // queue, Q100): the copy-in from the ring into the presented swapchain image,
 // which ends in the present layout. Slots go round 0, 1, 2.
-void checkCopies(const RouteRun& r, int crossed) {
+void checkCopies(const RouteRun& r, int crossed, uint64_t bpp = 4) {
     const std::string toSrc = std::to_string(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) + "->" +
                               std::to_string(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const std::string back = std::to_string(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) + "->" +
@@ -1248,7 +1249,7 @@ void checkCopies(const RouteRun& r, int crossed) {
     if (outs.size() != size_t(crossed) || ins.size() != size_t(crossed))
         std::fprintf(stderr, "  copies: %zu out, %zu in, %zu pre, %zu post (expected %d)\n", outs.size(), ins.size(),
                      pre.size(), post.size(), crossed);
-    const uint64_t slot = 640 * 360 * 4;  // a multiple of the page size here
+    const uint64_t slot = (640 * 360 * bpp + 4095) / 4096 * 4096;  // slots start on the host import alignment
     int bad = 0;
     for (size_t n = 0; n < outs.size() && n < ins.size(); ++n) {
         const std::string off = "off=" + std::to_string((n % 3) * slot);
@@ -1735,6 +1736,68 @@ void testFailedGpu0Submit() {
 }
 }  // namespace
 
+// Swapchain formats: the link copies every uncompressed single-plane colour
+// format with a 1, 2, 4, 8, 16 or 32-byte texel; the ring slots are sized for
+// it. Others (block-compressed, depth/stencil, multi-planar, 3/6/12/24-byte
+// texels) keep the frames on GPU0, with nothing made on GPU1.
+void testFormats() {
+    const int frames = 8;
+    struct Crossing { VkFormat f; uint64_t bpp; };
+    const Crossing crossing[] = {
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 8}, {VK_FORMAT_R16G16B16A16_UNORM, 8}, {VK_FORMAT_R16G16B16A16_SNORM, 8},
+        {VK_FORMAT_R32G32_SFLOAT, 8},       {VK_FORMAT_R32G32_UINT, 8},        {VK_FORMAT_R64_UINT, 8},
+        {VK_FORMAT_B8G8R8A8_SRGB, 4},       {VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4},
+        {VK_FORMAT_B10G11R11_UFLOAT_PACK32, 4}, {VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, 4},
+        {VK_FORMAT_R5G6B5_UNORM_PACK16, 2}, {VK_FORMAT_A4R4G4B4_UNORM_PACK16, 2}, {VK_FORMAT_R16_SFLOAT, 2},
+        {VK_FORMAT_R8_UNORM, 1},            {VK_FORMAT_R32G32B32A32_SFLOAT, 16}, {VK_FORMAT_R64G64B64A64_SFLOAT, 32},
+    };
+    for (const Crossing& c : crossing)
+        for (unsigned seed = 1; seed <= 2; ++seed) {
+            gTest = "format " + std::to_string(c.f) + " (" + std::to_string(c.bpp) + " bytes): GPU1 frames cross, seed " +
+                    std::to_string(seed);
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.swapFormat = c.f;
+            RouteRun r = runRoute(frames);
+            checkClean(r);
+            checkStrict(r, frames, frames / 2);
+            CHECK(r.info.routeState == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
+            if (r.info.routeState != 1) std::fprintf(stderr, "  note: %s\n", r.info.routeNote);
+            CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360 format=" + std::to_string(c.f) + " ") == 3);
+            const uint64_t stride = (640 * 360 * c.bpp + 4095) / 4096 * 4096;
+            CHECK(r.info.linkHostBytes == 3 * stride && r.info.linkCopies == uint64_t(frames / 2));
+            CHECK(countLines(r.v.driverLog, "CreateBuffer D1 size=" + std::to_string(3 * stride) + " external=1") == 1 &&
+                  countLines(r.v.driverLog, "CreateBuffer D0 size=" + std::to_string(3 * stride) + " external=1") == 1);
+            checkCopies(r, frames / 2, c.bpp);
+            CHECK(E.images.empty() && E.memory.empty() && E.buffers.empty());
+        }
+
+    const VkFormat stay[] = {
+        VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK,
+        VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, VK_FORMAT_G8B8G8R8_422_UNORM, VK_FORMAT_R8G8B8_UNORM,
+        VK_FORMAT_B8G8R8_SRGB, VK_FORMAT_R16G16B16_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R64G64B64_UINT,
+        VK_FORMAT_UNDEFINED, VkFormat(0x7FFF0001),
+    };
+    for (VkFormat f : stay) {
+        gTest = "format " + std::to_string(f) + ": not copied by the link -> GPU0 only, nothing made on GPU1";
+        gOpt = {};
+        gOpt.swapFormat = f;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, 0);
+        CHECK(r.info.routeState == 2 &&
+              contains(r.info.routeNote, "the link does not copy swapchain format " + std::to_string(f)));
+        if (r.info.routeState != 2) std::fprintf(stderr, "  note: %s\n", r.info.routeNote);
+        CHECK(r.info.crossings == 0 && r.info.routedGpu1 == 0 && r.info.routedGpu0 == 2 * frames);
+        CHECK(r.info.twinImages == 0 && r.info.linkHostBytes == 0);
+        CHECK(countLines(r.v.driverLog, "CreateImage D1") == 0 && countLines(r.v.driverLog, "CreateBuffer") == 0 &&
+              countLines(r.v.driverLog, "AllocateMemory D1 type=2 host") == 0);
+        CHECK(countLines(r.v.driverLog, "QueuePresentKHR Q0 ") == size_t(frames));
+    }
+    gOpt = {};
+}
+
 int main() {
     if (!L.open(O2G_LAYER_PATH)) {
         std::fprintf(stderr, "cannot open the layer: %s\n", dlerror());
@@ -1749,6 +1812,7 @@ int main() {
     testRouting();
     testPresentPath();
     testFailedGpu0Submit();
+    testFormats();
     std::printf("layer_steps_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }

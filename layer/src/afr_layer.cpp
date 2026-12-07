@@ -771,26 +771,52 @@ bool handOff(const DeviceDispatch& from, VkDevice fromDev, VkSemaphore src, cons
 // (sync_fd hand-off only).
 
 // Bytes per texel of the swapchain formats the link packs; 0 = not handled.
+// The link copies the image into a host ring slot and back, tightly packed
+// (one texel after the other), so it takes any uncompressed single-plane
+// colour format whose texel is 1, 2, 4, 8, 16 or 32 bytes: a copy's buffer
+// offset must be a multiple of the texel size, and ring slots start at
+// multiples of a power of two (the host import alignment). Not handled (the
+// game's frames then stay on GPU0): block-compressed formats (BC, ETC2/EAC,
+// ASTC, PVRTC), depth/stencil, multi-planar and 4:2:2 formats, the 3, 6, 12
+// and 24-byte ones (R8G8B8, B8G8R8, R16G16B16, R32G32B32, R64G64B64) and any
+// format not listed here.
 uint32_t texelBytes(VkFormat f) {
     switch (f) {
-        case VK_FORMAT_B8G8R8A8_UNORM:
-        case VK_FORMAT_B8G8R8A8_SRGB:
-        case VK_FORMAT_R8G8B8A8_UNORM:
-        case VK_FORMAT_R8G8B8A8_SRGB:
-        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-        case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-        case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
-        case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-            return 4;
-        case VK_FORMAT_R16G16B16A16_SFLOAT:
-        case VK_FORMAT_R16G16B16A16_UNORM:
-            return 8;
+        case VK_FORMAT_R4G4_UNORM_PACK8:
+        case VK_FORMAT_A8_UNORM_KHR:
+            return 1;
+        case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+        case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
         case VK_FORMAT_R5G6B5_UNORM_PACK16:
         case VK_FORMAT_B5G6R5_UNORM_PACK16:
+        case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+        case VK_FORMAT_B5G5R5A1_UNORM_PACK16:
+        case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+        case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+        case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
+        case VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR:
             return 2;
+        case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+        case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
+            return 4;
         default:
-            return 0;
+            break;
     }
+    // The core formats in VkFormat order (Vulkan 1.0, values 9..121).
+    const int v = int(f);
+    if (v >= VK_FORMAT_R8_UNORM && v <= VK_FORMAT_R8_SRGB) return 1;
+    if (v >= VK_FORMAT_R8G8_UNORM && v <= VK_FORMAT_R8G8_SRGB) return 2;
+    if (v >= VK_FORMAT_R8G8B8A8_UNORM && v <= VK_FORMAT_A2B10G10R10_SINT_PACK32) return 4;
+    if (v >= VK_FORMAT_R16_UNORM && v <= VK_FORMAT_R16_SFLOAT) return 2;
+    if (v >= VK_FORMAT_R16G16_UNORM && v <= VK_FORMAT_R16G16_SFLOAT) return 4;
+    if (v >= VK_FORMAT_R16G16B16A16_UNORM && v <= VK_FORMAT_R16G16B16A16_SFLOAT) return 8;
+    if (v >= VK_FORMAT_R32_UINT && v <= VK_FORMAT_R32_SFLOAT) return 4;
+    if (v >= VK_FORMAT_R32G32_UINT && v <= VK_FORMAT_R32G32_SFLOAT) return 8;
+    if (v >= VK_FORMAT_R32G32B32A32_UINT && v <= VK_FORMAT_R32G32B32A32_SFLOAT) return 16;
+    if (v >= VK_FORMAT_R64_UINT && v <= VK_FORMAT_R64_SFLOAT) return 8;
+    if (v >= VK_FORMAT_R64G64_UINT && v <= VK_FORMAT_R64G64_SFLOAT) return 16;
+    if (v >= VK_FORMAT_R64G64B64A64_UINT && v <= VK_FORMAT_R64G64B64A64_SFLOAT) return 32;
+    return 0;
 }
 
 // Links whose teardown failed: never destroyed (rule 2), but still reachable.
@@ -1081,6 +1107,10 @@ void destroySwapTwin(DeviceState& d, Route::SwapTwin& st, bool semaphores = true
 // `why` says what failed) if one cannot be made.
 bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfoKHR& ci, Route::SwapTwin& st,
                   std::string& why) {
+    if (!texelBytes(ci.imageFormat)) {  // before anything is made on GPU1
+        why = "the link does not copy swapchain format " + std::to_string(ci.imageFormat);
+        return false;
+    }
     why = "the twin's images for a swapchain could not be made";
     Route& rt = d.route;
     VkDevice tw = d.twinDev.device;
