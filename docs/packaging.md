@@ -1,0 +1,111 @@
+# Shipping Open2GPU on Linux: packaging options
+
+Status: a recommendation only. Nothing here has been built or published, except the Arch PKGBUILD
+draft in `tools/app/packaging/`, which is not published. Every outside claim names its source, or
+says "unverified". Most sources are community pages, not official documentation, so a claim marked
+"source" is still worth re-checking before a release.
+
+## What has to be shipped
+
+Open2GPU is several pieces, and each one has different needs:
+
+| Piece | What it is | What it needs at run time |
+|---|---|---|
+| Desktop app (`tools/app`) | Python and PySide6, drawn by Qt's software renderer | Python 3.11+, PySide6, read access to sysfs, NVML (`libnvidia-ml.so.1`, part of the host driver) for live GPU load, permission to start games and their processes |
+| Render build | A modified DXVK: Windows DLLs (`d3d11.dll`, `dxgi.dll`) | Copied or linked into the game's Wine or Proton setup (next to the game's `.exe`, or into the prefix). Packaging only has to put the files somewhere the app can find them. |
+| Native Vulkan layer (planned, P5) | An implicit Vulkan layer: a `.so` plus a JSON manifest | The Vulkan loader must find the manifest in a layer folder (for example `/usr/share/vulkan/implicit_layer.d`, or the same folder under `~/.local/share`). Inside a sandbox it must be inside that sandbox. |
+| Helpers | gamescope (hidden runs), Wine or Proton | They come from the system or from Steam; Open2GPU does not ship them |
+| GPU access | Both GPUs, through the host NVIDIA driver | `/dev/nvidia*` and `/dev/dri/*`, and the user-space driver libraries that exactly match the kernel module |
+
+## Options
+
+| | Arch PKGBUILD (done, draft) | AppImage | Flatpak |
+|---|---|---|---|
+| App installed with a menu entry and icon | ✓ | — (the user runs the file; a separate tool can add a menu entry) | ✓ |
+| Uses the host NVIDIA driver directly | ✓ | ✓ (unverified: drivers are normally not bundled) | — (needs a matching GL extension, see below) |
+| Can install a system-wide implicit Vulkan layer | ✓ (`/usr/share/vulkan/implicit_layer.d`) | — (it cannot install files outside itself; a first-run step could copy a manifest into `~/.local/share/vulkan/implicit_layer.d`) | — (layers come as Flatpak extensions, and they work only for other Flatpak apps) |
+| Can place the render build's DLLs into any game or prefix folder | ✓ | ✓ | — (only folders the sandbox was given) |
+| Can start Steam's or a system Wine, and gamescope | ✓ | ✓ | — (they are outside the sandbox) |
+| Reads sysfs and starts NVML | ✓ | ✓ | Partly (unverified) |
+| Works on other distributions | — (Arch only) | ✓ (needs FUSE 2, or an extract-and-run fallback) | ✓ |
+| Updates | pacman / the AUR | by hand, or a separate update tool | flatpak update |
+
+### Arch PKGBUILD
+
+This is done as a draft (`tools/app/packaging/PKGBUILD`). It installs the app under
+`/usr/lib/open2gpu`, with a menu entry and an icon, and its tests run `package()` in a temporary
+folder. It is native, so nothing stands between Open2GPU and the GPUs, the Vulkan loader or the
+games. A later `open2gpu-layer` package can install the Vulkan layer's manifest into
+`/usr/share/vulkan/implicit_layer.d`. That folder is where the Vulkan loader looks for system-wide
+implicit layers (unverified here; see the Vulkan loader documentation). The render-build DLLs
+could ship in `/usr/lib/open2gpu/dxvk/` for the app to point at. Publishing to the AUR is a
+separate decision; nothing has been published.
+
+### AppImage
+
+One file that runs on most distributions. On the host it needs FUSE 2 (`libfuse2`; on Ubuntu
+24.04 and later the package is `libfuse2t64`). Without FUSE it can run with
+`--appimage-extract-and-run` (source: [AppImage docs, FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html),
+[AppImageKit wiki](https://github.com/AppImage/AppImageKit/wiki/FUSE)).
+
+AppImages normally use the host's graphics driver and do not bundle it. That is what Open2GPU
+needs, because the driver's user-space libraries must match the kernel module (unverified: we
+found no AppImage page that states this).
+
+An AppImage cannot install a Vulkan layer system-wide. A first-run step in the app could copy the
+layer manifest into the user's own layer folder, pointing at the `.so` inside the extracted
+AppImage, but that path changes when the AppImage moves. A per-user install step is more robust
+than running the layer from inside the image (design idea, untested).
+
+Bundling Python and PySide6 makes the file large (estimate, not measured).
+
+### Flatpak
+
+This is the most sandboxed option, and the sandbox works against what Open2GPU does.
+
+- **NVIDIA driver:** apps reach the NVIDIA driver through an `org.freedesktop.Platform.GL.nvidia-<version>`
+  extension. Its version must match the host driver exactly. After a driver update, apps lose GPU
+  acceleration until the matching extension is installed (sources:
+  [Flathub forum](https://discourse.flathub.org/t/how-are-flatpak-graphics-drivers-handled/4668),
+  [Fedora discussion](https://discussion.fedoraproject.org/t/nvidia-flatpak-opengl-error-after-every-driver-update/182187),
+  [using host NVIDIA driver with Flatpak](https://tingping.github.io/2018/08/26/flatpak-host-extensions.html)).
+  The app itself draws in software, but its live data uses NVML. Whether `libnvidia-ml` is inside
+  that extension is unverified.
+- **Vulkan layers:** they ship as `org.freedesktop.Platform.VulkanLayer.*` extensions (gamescope
+  and MangoHud exist), and their branch must match the app's runtime version (sources:
+  [Universal Blue forum](https://universal-blue.discourse.group/t/gamescope-with-flatpak-vs-layered/11319),
+  [GOverlay README](https://raw.githubusercontent.com/benjamimgois/goverlay/main/README.md)).
+  Such a layer applies only to Flatpak apps such as Flatpak Steam, not to games run by the host.
+  We found no current, official description of how a layer is declared as an extension point
+  (unverified).
+- **Games, Wine, gamescope and prefixes** live outside the sandbox. The app would need broad
+  filesystem access and permission to run host commands. That removes most of the point of the
+  sandbox, and Flathub's review may not accept it (unverified).
+- **sysfs and process control:** reading the PCI tree, and finding and stopping a game's process
+  group, are limited inside the sandbox (unverified; not tried).
+
+## Recommendation
+
+1. **Now:** keep the Arch PKGBUILD as the reference package for the app. The test machine runs
+   Arch, and the native package has no sandbox in the way.
+2. **Next, for other distributions:** an AppImage of the app. It runs on the host driver, so the
+   GPUs, Wine and the games are reachable. The Vulkan layer is installed per user by an explicit
+   step in the app, and that step can also remove it.
+3. **Not now:** Flatpak. It needs a matching NVIDIA GL extension, layers only reach Flatpak apps,
+   and the games are outside the sandbox. Revisit it only for a Flatpak-Steam-only setup, as a
+   `VulkanLayer` extension.
+4. **Ship the render build (DXVK DLLs) as files.** For every option, the app points at them; the
+   package does not copy them into game folders. That keeps the "never change Steam's files" rule
+   in the app.
+
+Every option stays unpublished until the project owner decides. Nothing in this note costs money.
+
+## Sources
+
+- [AppImage docs: FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
+- [AppImageKit wiki: FUSE](https://github.com/AppImage/AppImageKit/wiki/FUSE)
+- [Flathub forum: how Flatpak graphics drivers are handled](https://discourse.flathub.org/t/how-are-flatpak-graphics-drivers-handled/4668)
+- [Fedora discussion: NVIDIA/Flatpak OpenGL error after every driver update](https://discussion.fedoraproject.org/t/nvidia-flatpak-opengl-error-after-every-driver-update/182187)
+- [Using host NVIDIA driver with Flatpak](https://tingping.github.io/2018/08/26/flatpak-host-extensions.html)
+- [Universal Blue forum: gamescope with Flatpak](https://universal-blue.discourse.group/t/gamescope-with-flatpak-vs-layered/11319)
+- [GOverlay README (MangoHud VulkanLayer extension)](https://raw.githubusercontent.com/benjamimgois/goverlay/main/README.md)
