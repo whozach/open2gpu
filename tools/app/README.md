@@ -10,6 +10,7 @@ One Python process with a Qt Quick window (PySide6). No server, no network, no a
 ```sh
 tools/app/open2gpu                 # open the window (a second start brings it to the front)
 tools/app/open2gpu --page live     # open on a page: games | live | runs | settings | health | guide
+tools/app/open2gpu --version      # name and version
 tools/app/open2gpu list            # profiles
 tools/app/open2gpu env <profile>   # the variables a launch would set
 tools/app/open2gpu dry-run <profile> [--json]  # the exact command, scripts and variables; starts nothing

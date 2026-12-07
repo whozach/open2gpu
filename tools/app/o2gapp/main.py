@@ -2,6 +2,7 @@
 
     open2gpu                     open the window (or bring the open one to the front)
     open2gpu --page live         open on a page: games | live | runs | settings | health | guide
+    open2gpu --version           print the app's name and version
     open2gpu run <profile-id>    start a profile without the window; the window shows it if open
     open2gpu list                list profiles
     open2gpu env <profile-id>    print the variables a launch would set
@@ -365,6 +366,7 @@ def _save_geometry(win):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=brand.APP_ID, description=f"{brand.NAME}: {brand.TAGLINE}")
+    ap.add_argument("--version", action="version", version=f"{brand.NAME} {brand.VERSION}")
     ap.add_argument("--page", choices=("games", "live", "runs", "settings", "health", "guide"))
     ap.add_argument("--select", help=t("cli.h_select"))
     sub = ap.add_subparsers(dest="cmd")

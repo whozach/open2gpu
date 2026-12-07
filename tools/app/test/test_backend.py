@@ -1441,5 +1441,172 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
 
 
+class TestAppImage(unittest.TestCase):
+    """packaging/appimage.sh into a temp folder: the AppDir layout, its starter (--version and an offscreen
+    window with NVML blocked and the stop file set), no personal path inside, and the appimagetool step with a
+    stand-in tool (the real one is not installed here). Nothing is downloaded or published."""
+    APP = HERE.parent
+    SCRIPT = HERE.parent / "packaging" / "appimage.sh"
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.t = Path(self._td.name)
+        self.home = self.t / "home"
+        self.home.mkdir()
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def env(self, **kw):
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_", "APPIMAGE", "PYTHONPATH"))}
+        e["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), e.get("PATH", "/usr/bin:/bin")])
+        run = self.t / "run"
+        run.mkdir(mode=0o700, exist_ok=True)
+        e.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"),
+                 XDG_STATE_HOME=str(self.home / ".local/state"), XDG_DATA_HOME=str(self.home / ".local/share"),
+                 XDG_RUNTIME_DIR=str(run), PYTHONDONTWRITEBYTECODE="1", QT_QPA_PLATFORM="offscreen",
+                 QT_QUICK_BACKEND="software")
+        e.update(kw)
+        return e
+
+    def build(self, script=None, out=None, **env):
+        out = out or self.t / "out"
+        r = subprocess.run(["bash", str(script or self.SCRIPT), str(out)], env=self.env(**env),
+                           capture_output=True, text=True, timeout=120)
+        return r, out / "AppDir"
+
+    def ok(self, r, code=0):
+        self.assertEqual(r.returncode, code, f"exit {r.returncode}\n--- stdout\n{r.stdout}--- stderr\n{r.stderr}")
+        return r
+
+    def test_appdir_layout(self):
+        from o2gapp import brand
+        r, d = self.build()
+        self.ok(r)
+        self.assertIn("AppDir ready", r.stdout)
+        self.assertIn("no AppImage file made: appimagetool is not installed", r.stdout)
+        # what appimagetool needs at the top: AppRun, exactly one desktop file, the icon it names, .DirIcon
+        top = sorted(p.name for p in d.iterdir())
+        self.assertEqual(top, [".DirIcon", "AppRun", "open2gpu.desktop", "open2gpu.svg", "usr"])
+        self.assertTrue(os.access(d / "AppRun", os.X_OK))
+        self.assertEqual(os.readlink(d / ".DirIcon"), "open2gpu.svg")
+        desk = (d / "open2gpu.desktop").read_text()
+        for line in (f"Name={brand.NAME}", f"Icon={brand.APP_ID}", "Exec=open2gpu", "Categories=Game;",
+                     "Type=Application"):
+            self.assertIn(f"\n{line}\n", desk)
+        self.assertEqual((d / "open2gpu.svg").read_bytes(), (self.APP / "packaging/open2gpu.svg").read_bytes())
+        v = shutil.which("desktop-file-validate")
+        if v:
+            dv = subprocess.run([v, str(d / "open2gpu.desktop")], capture_output=True, text=True)
+            self.assertEqual(dv.returncode, 0, dv.stdout + dv.stderr)
+        got = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() or p.is_symlink())
+        lib = "usr/lib/open2gpu"
+        for want in ("usr/bin/open2gpu", f"{lib}/app/open2gpu", f"{lib}/app/o2gapp/main.py", f"{lib}/app/qml/Main.qml",
+                     f"{lib}/app/packaging/open2gpu.svg", f"{lib}/bench/o2gbench/nvml.py", f"{lib}/build-info",
+                     "usr/share/applications/open2gpu.desktop", "usr/share/icons/hicolor/scalable/apps/open2gpu.svg",
+                     "usr/share/licenses/open2gpu/LICENSE"):
+            self.assertIn(want, got)
+        # only the app, the sampler and the desktop files: no tests, caches, profiles or runs
+        allowed = (f"{lib}/app/o2gapp/", f"{lib}/app/qml/", f"{lib}/bench/o2gbench/", "usr/share/", ".DirIcon",
+                   "AppRun", "open2gpu.", "usr/bin/open2gpu", f"{lib}/app/open2gpu", f"{lib}/app/packaging/open2gpu.svg",
+                   f"{lib}/build-info")
+        self.assertEqual([g for g in got if not g.startswith(allowed)], [])
+        self.assertFalse([g for g in got if "__pycache__" in g or g.endswith(".pyc") or "/test" in g])
+        self.assertEqual(os.readlink(d / "usr/bin/open2gpu"), "../lib/open2gpu/app/open2gpu")
+        info = dict(line.split("=", 1) for line in (d / lib / "build-info").read_text().splitlines())
+        self.assertEqual((info["name"], info["version"], info["python"]), (brand.NAME, brand.VERSION, "host"))
+        self.assertRegex(info["commit"], r"^([0-9a-f]{12}(\+changes)?|unknown)$")
+        # an AppDir is never written over
+        r2, _ = self.build()
+        self.ok(r2, 2)
+        self.assertIn("not empty", r2.stderr)
+
+    def test_no_personal_path_inside(self):
+        r, d = self.build()
+        self.ok(r)
+        import getpass
+        import socket
+        user = getpass.getuser()
+        needles = {str(self.home), str(Path.home()), str(self.APP.parent.parent), f"/{user}/", f"{user}@"}
+        if not socket.gethostname().startswith("localhost"):
+            needles.add(socket.gethostname())
+        for p in d.rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                data = p.read_bytes()
+                for n in needles:
+                    self.assertNotIn(n.encode(), data, f"{p.relative_to(d)} holds a personal path or name")
+
+    def test_refuses_an_appdir_with_a_personal_path(self):
+        src = self.t / "src"
+        shutil.copytree(self.APP, src / "tools/app", ignore=shutil.ignore_patterns("__pycache__", "test"))
+        shutil.copytree(self.APP.parent / "bench/o2gbench", src / "tools/bench/o2gbench",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (src / "LICENSE").write_text("MIT\n")
+        (src / "tools/app/qml/Leak.txt").write_text(f"left behind: {self.home}/games\n")
+        r, _ = self.build(script=src / "tools/app/packaging/appimage.sh")
+        self.ok(r, 1)
+        self.assertIn("personal path", r.stderr)
+        self.assertIn("qml/Leak.txt", r.stderr)
+
+    def test_starter_version_and_offscreen_window(self):
+        from o2gapp import brand
+        from fakegpu import make_sysfs
+        r, d = self.build()
+        self.ok(r)
+        v = subprocess.run([str(d / "AppRun"), "--version"], env=self.env(), capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual((v.returncode, v.stdout.strip()), (0, f"{brand.NAME} {brand.VERSION}"), v.stderr)
+        stop = self.t / "GPU_STOP"
+        stop.write_text("test\n")
+        pci, mod = make_sysfs(self.t / "sys")
+        app_root = d / "usr/lib/open2gpu/app"
+        w = subprocess.run([str(d / "AppRun"), "--page", "live"], capture_output=True, text=True, timeout=90,
+                           env=self.env(O2G_GPU_STOP_FILE=str(stop), O2G_SYS_PCI=pci, O2G_SYS_MODULE=mod,
+                                        OPEN2GPU_REDUCED_MOTION="1", PYTHONPATH=str(HERE / "smokeshim"),
+                                        O2G_SMOKE_QUIT_MS="1500", O2G_SMOKE_APP_ROOT=str(app_root)))
+        self.assertEqual(w.returncode, 0, w.stdout + w.stderr)
+        self.assertIn(f"smoke: kind=main app={app_root} live={app_root}/o2gapp/live.py nvml_blocked=True", w.stdout)
+        self.assertIn("smoke: quit nvml_opens=0", w.stdout)
+        self.assertNotIn("qml:", w.stderr)                    # no QML warning while loading from the AppDir
+        self.assertTrue(stop.exists())
+        # the AppDir stays clean: no bytecode written into it
+        self.assertFalse([p for p in d.rglob("*") if p.name == "__pycache__"])
+
+    def test_starter_without_pyside6(self):
+        r, d = self.build()
+        self.ok(r)
+        fake = self.t / "py"
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+        a = subprocess.run([str(d / "AppRun"), "--version"], env=self.env(OPEN2GPU_PYTHON=str(fake)),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(a.returncode, 127)
+        self.assertIn("PySide6", a.stderr)
+        self.assertIn(str(fake), a.stderr)
+
+    def test_appimagetool_step_runs_offline_only(self):
+        """A stand-in appimagetool records how it is called: never without a local runtime file (the real tool
+        would download one), then with --no-appstream, --runtime-file, ARCH and VERSION."""
+        from o2gapp import brand
+        log = self.t / "tool.log"
+        tool = self.t / "appimagetool"
+        tool.write_text(f'#!/bin/sh\necho "ARCH=$ARCH VERSION=$VERSION $*" >> "{log}"\n: > "$5"\n')
+        tool.chmod(0o755)
+        r, _ = self.build(APPIMAGETOOL=str(tool))
+        self.ok(r)
+        self.assertIn("set APPIMAGE_RUNTIME", r.stdout)
+        self.assertFalse(log.exists())
+        rt = self.t / "runtime-x86_64"
+        rt.write_bytes(b"\x7fELF stand-in")
+        out = self.t / "out2"
+        r, d = self.build(out=out, APPIMAGETOOL=str(tool), APPIMAGE_RUNTIME=str(rt))
+        self.ok(r)
+        img = out / f"{brand.NAME}-{brand.VERSION}-x86_64.AppImage"
+        self.assertEqual(log.read_text().strip(),
+                         f"ARCH=x86_64 VERSION={brand.VERSION} --no-appstream --runtime-file {rt} {d} {img}")
+        self.assertTrue(img.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

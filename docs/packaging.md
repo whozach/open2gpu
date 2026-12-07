@@ -1,7 +1,7 @@
 # Shipping Open2GPU on Linux: packaging options
 
-Status: a recommendation only. Nothing here has been built or published, except the Arch PKGBUILD
-draft in `tools/app/packaging/`, which is not published. Every outside claim names its source, or
+Status: a recommendation, plus two drafts in `tools/app/packaging/`: the Arch PKGBUILD and the
+AppImage recipe (an AppDir is built and tested; no `.AppImage` file has been made). Nothing is published. Every outside claim names its source, or
 says "unverified". Most sources are community pages, not official documentation, so a claim marked
 "source" is still worth re-checking before a release.
 
@@ -83,6 +83,56 @@ This is the most sandboxed option, and the sandbox works against what Open2GPU d
   sandbox, and Flathub's review may not accept it (unverified).
 - **sysfs and process control:** reading the PCI tree, and finding and stopping a game's process
   group, are limited inside the sandbox (unverified; not tried).
+
+## AppImage recipe (built as an AppDir; the AppImage file itself not made here)
+
+`tools/app/packaging/appimage.sh OUT_DIR` builds the app from the checkout into a new, empty folder.
+It downloads, installs and publishes nothing.
+
+```sh
+tools/app/packaging/appimage.sh /tmp/o2g-appimage            # makes /tmp/o2g-appimage/AppDir
+/tmp/o2g-appimage/AppDir/AppRun --version                    # Open2GPU <version>
+/tmp/o2g-appimage/AppDir/AppRun                              # the window, as the AppImage would start it
+
+# with appimagetool and an AppImage runtime file already on the machine (offline):
+APPIMAGETOOL=/path/to/appimagetool APPIMAGE_RUNTIME=/path/to/runtime-x86_64 \
+    tools/app/packaging/appimage.sh /tmp/o2g-appimage        # also makes Open2GPU-<version>-x86_64.AppImage
+```
+
+What the AppDir holds (the same layout as the Arch package, under `usr/`):
+
+| Path | What |
+|---|---|
+| `AppRun` | The starter. It runs `usr/lib/open2gpu/app/open2gpu` with Python 3.11+ and PySide6 from the host (`python3` on `PATH`, or `$OPEN2GPU_PYTHON`). Without them it exits 127 and says what to install. A Python bundled at `usr/bin/python3` would be used first. |
+| `open2gpu.desktop`, `open2gpu.svg`, `.DirIcon` | The menu entry (`Exec=open2gpu`), the icon it names and the icon link appimagetool expects at the top. |
+| `usr/lib/open2gpu/app` | `o2gapp/`, `qml/`, the icon and the `open2gpu` starter. |
+| `usr/lib/open2gpu/bench/o2gbench` | The NVML sampler the app shares with the bench runner. |
+| `usr/lib/open2gpu/build-info` | Name, version, the source commit (`+changes` if `tools/app` or `tools/bench` had uncommitted edits), architecture, `python=host`. |
+| `usr/bin/open2gpu`, `usr/share/...` | A link to the starter, the menu entry, the icon in `hicolor`, the license. |
+
+The script stops with exit 1 if a file in the AppDir holds a personal path: the home folder, the checkout
+folder, the user name as a path part or before an `@`, or the host name. It never writes over an existing
+AppDir (exit 2). Python writes no bytecode into it (the starter turns bytecode off).
+
+The AppImage step runs only when appimagetool is found (`$APPIMAGETOOL` or on `PATH`) and
+`$APPIMAGE_RUNTIME` names a local runtime file: without `--runtime-file`, appimagetool downloads the
+runtime (source: appimagetool's CLI reference, `--runtime-file` / `APPIMAGETOOL_RUNTIME_FILE`). It is called
+as `ARCH=x86_64 VERSION=<version> appimagetool --no-appstream --runtime-file <runtime> AppDir <out>.AppImage`.
+`ARCH` is needed because the AppDir holds no compiled library to guess it from. `--no-appstream`: there is
+no AppStream metadata yet.
+
+Tested (`test/test_backend.py`, `TestAppImage`, in a temporary home): the layout and the menu entry
+(validated with `desktop-file-validate` when installed), no tests, caches or bytecode inside, no personal
+path inside, the refusal when one is planted, `AppRun --version`, the window started through `AppRun`
+offscreen with the stop file set and NVML replaced by a stand-in that refuses (no driver call), `AppRun`
+without PySide6, and the appimagetool step with a stand-in tool (never called without a runtime file; the
+exact arguments otherwise).
+
+Not run here: appimagetool and `mksquashfs` are not installed on the build machine, so no `.AppImage`
+file was made, and starting it through FUSE or `--appimage-extract-and-run` is untested. The image is
+"thin": it needs the host's Python 3.11+ and PySide6. A self-contained image (Python and PySide6's own Qt
+inside) needs a PySide6 wheel and a relocatable Python. Neither is on this machine offline, so that is a
+later step, and its size is not measured.
 
 ## Recommendation
 

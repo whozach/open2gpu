@@ -7,6 +7,7 @@ Nothing here is published. The files make a local package or a per-user install 
 | `open2gpu.svg` | The app icon (also shown in the window's rail). |
 | `open2gpu.desktop.in` | Menu entry template; `@EXEC@` is replaced by the command that starts the app. |
 | `PKGBUILD` | Draft Arch Linux package, built from this checkout (no download). |
+| `appimage.sh` | Builds an AppDir from this checkout, and an AppImage when appimagetool and a runtime file are on the machine (`docs/packaging.md`, AppImage recipe). |
 
 ## Per-user install (no package, no root)
 
