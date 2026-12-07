@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 14 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python), reader fuzz, submit trace (C++ and Python)
+ctest --test-dir build/afrtest          # 15 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python), reader fuzz, submit trace (C++ and Python), split properties
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -27,6 +27,7 @@ ctest --test-dir build/afrtest          # 14 tests: core, edge, soak, firewall, 
 | `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, and the CSV fallback |
 | `o2g_submit_trace_tests` | `core/tests/submit_trace_tests.cpp` | <1 s | `--trace-submit`'s core: a fake queue (2:3 AFR submit path, a 2 ms stall at every 1,021st submission per device, a 1.5 ms stall at every 700th sync-fd export); the slow calls in the trace are exactly the injected ones, with frame, device and submission number; submission counts per device and queue; off = no clock read; capacity and dropped count; 4 threads at once; the CSV |
 | `afrtest_submit_trace` | `tools/afrtest/test_submit_trace.py` | <1 s | the fake run's `submit-trace.csv` through `frame_log_analysis.py trace`: every stall named, gaps of 1,021, export stalls told apart; broken trace files |
+| `o2g_split_property_tests` | `core/tests/split_property_tests.cpp` | <0.5 s | automatic split on simulated GPUs, 60 random seeds (section 7) |
 | `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
@@ -159,7 +160,36 @@ results on an unreadable frame file (now a note in `run-meta.json`);
 `frame_log_analysis.py` on missing columns, empty or non-integer cells and
 empty logs.
 
-## 7. Not covered on the CPU
+## 7. Split controller properties (`o2g_split_property_tests`)
+
+A closed loop on simulated GPUs: the split controller routes each frame, the
+frame runs for its GPU's current cost, the cost goes back to the controller,
+and the tick pacer shows the frames in order. Per seed: random options
+(headroom, window, update interval, step, dead band, minimum share 0.02-0.3,
+continuous or snapped to 1/3 .. 1/12), 2 GPUs (every 5th seed 3), and a random
+cost curve (1-40 ms per GPU, drift, noise, desktop bursts on the display GPU,
+slowdowns and speed-ups x0.3-4, a GPU that stops reporting, a GPU at 20-200x
+its cost).
+
+| Invariant | Checked |
+|---|---|
+| shares finite, sum 1, each within [minShare, 1 - minShare] (snapped: an allowed share) | every frame |
+| one update moves a share by at most maxStep (snapped: one allowed step) | every change |
+| no GPU waits more than ceil(1 / minShare) + 1 frames for a frame (3 GPUs: ceil(2 / minShare)), also while silent or very slow | every frame |
+| frames per GPU follow the shares (within 1% + 2 frames) | per run |
+| steady load: shares settle near the ideal split and stop moving | 10 runs x 36,000 frames |
+| GPU1 x3 slower, then GPU0 x2 slower: the share moves away from the slow GPU and back after | same runs |
+| a GPU silent for 17,000 frames, or hung (1 s frames): shares valid, back after | 4 runs |
+| no feedback into pacing: show times on the tick grid, in order, and equal to a replay of the same ready times with every frame labelled GPU 0 | every frame |
+| `minShare x gpuCount <= 1` enforced; the floor holds with 3 and 4 GPUs | options |
+
+`--seeds N --frames N --verbose` for longer runs; 3,000 seeds (60 million
+frames) pass. Worst wait seen, as a multiple of 1 / minShare: 1.33 with 2 GPUs,
+1.57 with 3. Found and fixed: with 3 or more GPUs the minimum share was not
+held (clamp, then normalize, pushed a GPU below it); shares now fill from the
+floor up, which gives the same result as before with 2 GPUs.
+
+## 8. Not covered on the CPU
 
 | Part | Why | Covered by |
 |---|---|---|

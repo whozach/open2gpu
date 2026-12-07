@@ -16,6 +16,27 @@ void normalize(std::vector<double>& v) {
     for (double& x : v) x /= sum;
 }
 
+// Shares in proportion to 'w', each at least 'floor', summing to 1 (needs floor * size <= 1).
+// Shares that would fall below the floor are held at it and the rest is shared out again
+// in proportion. With two GPUs this equals clamping to [floor, 1 - floor].
+void floorShares(std::vector<double>& w, double floor) {
+    normalize(w);
+    std::vector<bool> held(w.size(), false);
+    for (size_t round = 0; round <= w.size(); ++round) {
+        double freeSum = 0.0;
+        size_t nHeld = 0;
+        for (size_t d = 0; d < w.size(); ++d) held[d] ? ++nHeld : (freeSum += w[d], 0);
+        const double rest = 1.0 - double(nHeld) * floor;
+        bool more = false;
+        for (size_t d = 0; d < w.size(); ++d)
+            if (!held[d] && (freeSum <= 0.0 || w[d] / freeSum * rest < floor)) held[d] = more = true;
+        if (more) continue;
+        for (size_t d = 0; d < w.size(); ++d) w[d] = held[d] ? floor : w[d] / freeSum * rest;
+        return;
+    }
+    w.assign(w.size(), 1.0 / double(w.size()));  // not reached when floor * size <= 1
+}
+
 }  // namespace
 
 SplitController::SplitController(const Options& opts) : opts_(opts) {
@@ -27,6 +48,8 @@ SplitController::SplitController(const Options& opts) : opts_(opts) {
     if (opts_.minSamples == 0) throw std::invalid_argument("SplitController: minSamples must be >= 1");
     if (!(opts_.minShare >= 0.0 && opts_.minShare < 0.5))
         throw std::invalid_argument("SplitController: minShare must be in [0, 0.5)");
+    if (opts_.minShare * double(n) > 1.0)
+        throw std::invalid_argument("SplitController: minShare x gpuCount must be <= 1");
     if (!(opts_.maxStep > 0.0 && opts_.maxStep <= 1.0)) throw std::invalid_argument("SplitController: maxStep must be in (0, 1]");
     if (!(opts_.deadband >= 0.0 && opts_.deadband < 1.0) || !(opts_.snapMargin >= 0.0 && opts_.snapMargin < 1.0))
         throw std::invalid_argument("SplitController: deadband and snapMargin must be in [0, 1)");
@@ -107,9 +130,7 @@ void SplitController::update() {
         if (c <= 0.0) return;  // not enough data yet
         want[d] = (d == 0 ? opts_.headroom : 1.0) / c;
     }
-    normalize(want);
-    for (double& w : want) w = std::clamp(w, opts_.minShare, 1.0 - opts_.minShare);
-    normalize(want);
+    floorShares(want, opts_.minShare);  // every GPU keeps at least minShare (stays measured)
     target_ = want;
     if (!snaps_.empty()) {
         updateSnapped(want[0]);
