@@ -20,6 +20,7 @@ import sys
 import time
 
 from . import brand, errors, fileio, launcher, paths, profiles
+from .strings import t
 
 SOCKET_NAME = f"{brand.APP_ID}.sock"
 
@@ -275,25 +276,25 @@ def build_window(page=None, select=None, qml_file=None, backend_factory=None):
 
     def on_warnings(ws):
         for w in ws:
-            t = w.toString()
-            print("qml:", t, file=sys.stderr)
+            text = w.toString()
+            print("qml:", text, file=sys.stderr)
             if loaded[0]:
-                errors.qml_warning(t)
+                errors.qml_warning(text)
             else:
-                load_warnings.append(t)
+                load_warnings.append(text)
     engine.warnings.connect(on_warnings)
     engine.load(QUrl.fromLocalFile(str(qml_file or paths.app_root() / "qml" / "Main.qml")))
     if not engine.rootObjects():
-        details = "\n".join(load_warnings) or "Main.qml created no window."
+        details = "\n".join(load_warnings) or t("window.no_window")
         errors.log("qml-load", details)
         backend.shutdown()
         engine.deleteLater()
-        title = "The main window could not be loaded"
+        title = t("window.load_failed")
         eng, helper = errorui.open_window(title, details)
         return {"kind": "error", "engine": eng, "helper": helper, "title": title, "details": details}
     loaded[0] = True
-    for t in load_warnings:                                     # warnings while loading: logged, not shown
-        errors.log("qml", t)
+    for text in load_warnings:                                  # warnings while loading: logged, not shown
+        errors.log("qml", text)
     errors.set_handler(backend.errorRaised.emit)
     return {"kind": "main", "engine": engine, "backend": backend, "win": engine.rootObjects()[0]}
 

@@ -12,7 +12,7 @@ In this file: launch refusals, editor field problems, Settings checks, the Healt
 guide, GPU states, toasts, profile import errors, unreadable-file reasons and the pacer lines.
 Not in this file (yet):
   - the static labels in the QML files (buttons, headings): to be wrapped in qsTr() later;
-  - the command line's own output (main.py) and `open2gpu doctor`'s line marks;
+  - the command line's own output (main.py; its window messages are here) and `open2gpu doctor`'s line marks;
   - the keyboard shortcut list (already one list, shortcuts.py);
   - run reports and diagnostics bundles (report.py, diagnostics.py): files for issue reports, kept in English;
   - log lines and the error log.
@@ -44,6 +44,8 @@ MESSAGES = {
     "launch.not_saved": "Save the profile first.",
     "launch.running": "This game is already running.",
     "launch.could_not_start": "Could not start: {reason}",
+    "window.load_failed": "The main window could not be loaded",
+    "window.no_window": "Main.qml created no window.",
     "procs.not_on_windows": "Starting games on Windows is not available yet: the app's Windows process backend "
                             "is not written (see docs/app-windows.md).",
 

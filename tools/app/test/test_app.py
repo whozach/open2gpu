@@ -2002,7 +2002,7 @@ class TestStrings(unittest.TestCase):
 
     # Calls whose arguments are window messages; a bare text in them means a message was not moved.
     MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable"}
-    MODULES = ("backend", "checks", "doctor", "fileio", "guide", "launcher", "live", "procs", "profile_io",
+    MODULES = ("backend", "checks", "doctor", "fileio", "guide", "launcher", "live", "main", "procs", "profile_io",
                "profiles", "safety")
     # Not window messages: TOML text, the run log viewer's text, `open2gpu doctor`'s command-line lines.
     NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "doctor.text"}

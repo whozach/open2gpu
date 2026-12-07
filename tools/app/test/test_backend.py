@@ -235,8 +235,11 @@ class TestQmlLoads(Base):
             for _ in range(10):
                 qapp.processEvents()
             self.assertEqual(warns, [])
+            eng.warnings.disconnect()
             for o in eng.rootObjects():
                 o.deleteLater()
+            qapp.processEvents()
+            eng.deleteLater()                  # window, then engine, then backend (no wrapper left for exit)
             qapp.processEvents()
         finally:
             b.shutdown()
@@ -286,9 +289,12 @@ class TestKeyboard(Base):
         self.pump(300)
 
     def tearDown(self):
+        self.eng.warnings.disconnect()
         for o in self.eng.rootObjects():
             o.deleteLater()
         self.pump(50)
+        self.eng.deleteLater()
+        self.pump(20)
         self.b.shutdown()
         from o2gapp import live
         live.Nvml = self._nvml
@@ -667,7 +673,10 @@ class TestOverlayRender(Base):
         bars = win.findChild(QObject_(), "overlayBars")
         tl = bars.mapToScene(bars.boundingRect().topLeft())
         box = (int(tl.x()), int(tl.y()), int(bars.width()), int(bars.height()))
+        eng.warnings.disconnect()
         eng.rootObjects()[0].deleteLater()
+        qapp.processEvents()
+        eng.deleteLater()
         qapp.processEvents()
         self.assertEqual(warns, [])
         return img, box

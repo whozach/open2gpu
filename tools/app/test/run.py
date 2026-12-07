@@ -1,5 +1,10 @@
 """Run every app test with the home guard: python3 -m test.run (from tools/app). Exit 1 if a test fails or
-if the real ~/.config/open2gpu, ~/.local/state/open2gpu or ~/.local/share/open2gpu changed."""
+if the real ~/.config/open2gpu, ~/.local/state/open2gpu or ~/.local/share/open2gpu changed.
+
+The process ends with os._exit once the result is known: Qt objects a test left behind are then not torn
+down by Python's last garbage collection, where PySide can free a parent before its child and crash
+(seen with PySide6 6.12 and Python 3.14, after every test had passed)."""
+import os
 import sys
 import unittest
 
@@ -20,4 +25,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    code = main(sys.argv[1:])
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
