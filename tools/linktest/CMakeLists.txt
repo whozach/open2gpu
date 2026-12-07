@@ -28,7 +28,7 @@ foreach(s pattern burn bda_read)
 endforeach()
 
 add_executable(linktest
-  src/main.cpp src/import.cpp src/bw.cpp src/sync.cpp
+  src/main.cpp src/import.cpp src/bw.cpp src/sync.cpp src/copyin.cpp
   src/p0/link_vk.cpp src/p0/host_shared.cpp ${CORE_DIR}/link/gpu_monitor.cpp ${CORE_DIR}/platform/dynlib.cpp ${CORE_DIR}/platform/clock.cpp
   ${SHADER_INCS})
 target_include_directories(linktest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CORE_DIR} ${SHADER_OUT})

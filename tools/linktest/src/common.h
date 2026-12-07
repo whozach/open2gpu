@@ -107,6 +107,7 @@ int cmdBw(const Args& a);
 int cmdSync(const Args& a);
 int cmdBda(const Args& a);
 int cmdCoherency(const Args& a);
+int cmdCopyIn(const Args& a);  // host -> GPU1 copy-in (copyin.h)
 
 // Writes JSON to --out (if given) and to stdout.
 void emit(const Args& a, const J& j);

@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Open2GPU: tests for run-copyin.sh with stand-ins for linktest and the GPU
+# guard (no GPU, no Vulkan). SPDX-License-Identifier: MIT
+#
+# usage: run_copyin_test.sh <run-copyin.sh>
+# Checks: the dry run prints the command (with the stop file) and writes
+# nothing, also while GPU_STOP exists; the refusals (GPU_STOP, no
+# IDLE_PAIR_READY, inherited layer variables, bad arguments) start nothing;
+# a run gives linktest its arguments and none of the layer's variables, and
+# records run.log; the guard's pre check can stop the start, its post check
+# writes STOP in the run folder (never the testing folder's GPU_STOP); a
+# failed copy check fails the run; timeout sends one TERM and a linktest
+# that ignores it is reported, not signalled again.
+set -u
+script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+[ -x "$script" ] || { echo "usage: $0 <run-copyin.sh>"; exit 2; }
+W=$(mktemp -d /tmp/o2g-copyin-test-XXXXXX)
+trap 'rm -rf "$W"' EXIT
+checks=0 failed=0
+check() {  # check <name> <command...>
+    local name=$1; shift
+    checks=$((checks + 1))
+    if ! "$@"; then failed=$((failed + 1)); echo "FAIL $name"; fi
+}
+has() { grep -q -- "$2" "$1"; }
+lacks() { ! grep -q -E -- "$2" "$1"; }
+
+T=$W/testing
+mkdir -p "$T/tools" "$W/bin"
+touch "$T/IDLE_PAIR_READY"
+cat >"$T/tools/gpu-guard.sh" <<'EOF'
+#!/bin/sh
+echo "$1 $2" >>"$(dirname "$0")/../guard.log"
+[ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
+[ "$1" = pre ] && { echo "pre: healthy (stand-in)"; exit 0; }
+case ${STUB_GUARD_POST_RC-0} in
+    3) echo "STOP: Xid in kernel log"; echo "post: done"; exit 3 ;;
+esac
+echo "post: clean (stand-in)"
+exit 0
+EOF
+# linktest stand-in: records its environment and arguments, writes copyin.json
+# at --out (STUB_OK=false: a failed check, exit 2); STUB_HANG=1 ignores TERM
+# for a while (then ends by itself).
+cat >"$W/bin/linktest" <<'EOF'
+#!/bin/bash
+env >"$STUB_OUT/linktest.env"
+printf '%s\n' "$@" >"$STUB_OUT/linktest.args"
+o=
+for a in "$@"; do case $a in --out=*) o=${a#--out=} ;; esac; done
+if [ "${STUB_HANG-}" = 1 ]; then
+    echo $$ >"$STUB_OUT/linktest.pid"
+    trap '' TERM
+    end=$((SECONDS + 20))
+    while [ $SECONDS -lt $end ]; do sleep 1; done
+    exit 0
+fi
+ok=${STUB_OK:-true}
+printf '{\n  "test": "copyin",\n  "copies": 10,\n  "ok": %s\n}\n' "$ok" >"$o"
+echo "copyin stand-in ok=$ok"
+[ "$ok" = true ] && exit 0
+exit 2
+EOF
+chmod +x "$T/tools/gpu-guard.sh" "$W/bin/linktest"
+export STUB_OUT=$W
+LT=$W/bin/linktest
+base=(--testing-dir="$T" --linktest="$LT")
+
+# 1. dry run: the command with the stop file and the output; nothing written, nothing run
+out=$W/run-dry
+"$script" "${base[@]}" --out="$out" --seconds=5 --dry-run >"$W/dry.txt" 2>&1
+check "dry run exits 0" [ $? = 0 ]
+check "dry run shows the stop file" has "$W/dry.txt" "--stop-file=$T/GPU_STOP"
+check "dry run shows the result file" has "$W/dry.txt" "--out=$out/copyin.json"
+check "dry run shows copyin and its options" has "$W/dry.txt" "copyin --seconds=5 --bytes=14745600 --slots=2"
+check "dry run: one TERM, no KILL" has "$W/dry.txt" "timeout --signal=TERM 60 env"
+check "dry run: no -k" lacks "$W/dry.txt" "timeout.* -k|KILL "
+check "dry run: layer variables removed" has "$W/dry.txt" "-u OPEN2GPU_AFR"
+check "dry run writes nothing" [ ! -e "$out" ]
+check "dry run runs nothing" [ ! -e "$W/linktest.args" ]
+check "dry run runs no guard" [ ! -e "$T/guard.log" ]
+touch "$T/GPU_STOP"
+"$script" "${base[@]}" --out="$out" --dry-run >"$W/dry2.txt" 2>&1
+check "dry run under GPU_STOP exits 0" [ $? = 0 ]
+check "dry run under GPU_STOP says a run is refused" has "$W/dry2.txt" "GPU_STOP exists: a real run would be refused"
+check "dry run under GPU_STOP writes nothing" [ ! -e "$out" ]
+
+# 2. refusals: nothing started, no run folder
+out=$W/run-refused
+"$script" "${base[@]}" --out="$out" >"$W/r1.txt" 2>&1
+check "GPU_STOP: refused (2)" [ $? = 2 ]
+check "GPU_STOP: says why" has "$W/r1.txt" "refused: $T/GPU_STOP exists"
+rm -f "$T/GPU_STOP"
+mv "$T/IDLE_PAIR_READY" "$T/IDLE_PAIR_READY.x"
+"$script" "${base[@]}" --out="$out" >"$W/r2.txt" 2>&1
+check "no IDLE_PAIR_READY: refused (2)" [ $? = 2 ]
+check "no IDLE_PAIR_READY: says why" has "$W/r2.txt" "IDLE_PAIR_READY does not exist"
+mv "$T/IDLE_PAIR_READY.x" "$T/IDLE_PAIR_READY"
+OPEN2GPU_AFR=hooks "$script" "${base[@]}" --out="$out" >"$W/r3.txt" 2>&1
+check "inherited layer variable: refused (2)" [ $? = 2 ]
+check "inherited layer variable: named" has "$W/r3.txt" "OPEN2GPU_AFR"
+VK_LOADER_LAYERS_ENABLE='*' "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "inherited loader layer switch: refused (2)" [ $? = 2 ]
+for bad in --seconds=0 --seconds=21 --seconds=x --bytes=4095 --bytes=4098 --bytes=67108868 --slots=0 --slots=4 \
+           --rate=1001 --rate=1.5 --verify-every=1000001 --queue=compute --timeout=9 "--seconds=20 --timeout=29" \
+           --gpu1=7:0.0 --bogus; do
+    # shellcheck disable=SC2086
+    "$script" "${base[@]}" --out="$out" $bad >/dev/null 2>&1
+    check "bad argument $bad: refused (2)" [ $? = 2 ]
+done
+"$script" --testing-dir=testing --linktest="$LT" --out="$out" >/dev/null 2>&1
+check "relative testing dir: refused (2)" [ $? = 2 ]
+"$script" "${base[@]}" --out=run >/dev/null 2>&1
+check "relative run folder: refused (2)" [ $? = 2 ]
+check "refusals start nothing" [ ! -e "$W/linktest.args" ]
+check "refusals run no guard" [ ! -e "$T/guard.log" ]
+check "refusals write no run folder" [ ! -e "$out" ]
+
+# 3. a run: linktest's arguments, its environment, run.log, the guard before and after
+out=$W/run-ok
+"$script" "${base[@]}" --out="$out" --seconds=3 --bytes=65536 --slots=3 --rate=82 --verify-every=4 --queue=gfx \
+    --gpu1=0000:07:00.0 >"$W/ok.txt" 2>&1
+check "run exits 0" [ $? = 0 ]
+check "linktest ran copyin" has "$W/linktest.args" "^copyin$"
+for a in --seconds=3 --bytes=65536 --slots=3 --rate=82 --verify-every=4 --queue=gfx --gpu1=0000:07:00.0 \
+         "--stop-file=$T/GPU_STOP" "--out=$out/copyin.json"; do
+    check "linktest got $a" has "$W/linktest.args" "^$a\$"
+done
+check "linktest got no layer variable" lacks "$W/linktest.env" "^(OPEN2GPU_|VK_LOADER_LAYERS_|VK_ADD_IMPLICIT_LAYER_PATH|VK_INSTANCE_LAYERS)"
+check "run.log: linktest's hash" has "$out/run.log" "^linktest_sha256=$(sha256sum "$LT" | cut -d' ' -f1)$"
+check "run.log: command" has "$out/run.log" "^command: timeout --signal=TERM 60 env"
+check "run.log: guard pre" has "$out/run.log" "^guard_pre=0$"
+check "run.log: rc" has "$out/run.log" "^rc=0$"
+check "run.log: not timed out" has "$out/run.log" "^timed_out=no$"
+check "run.log: copyin ok" has "$out/run.log" "^copyin_ok=true$"
+check "run.log: guard post" has "$out/run.log" "^guard=0$"
+check "run.log: start and end" has "$out/run.log" "^end_utc=20"
+check "guard ran pre then post" [ "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre post " ]
+check "guard.txt has both" has "$out/guard.txt" "post: clean (stand-in)"
+check "copyin.log has linktest's output" has "$out/copyin.log" "copyin stand-in ok=true"
+check "no STOP" [ ! -e "$out/STOP" ]
+check "GPU_STOP never written" [ ! -e "$T/GPU_STOP" ]
+
+# 4. a failed copy check fails the run
+out=$W/run-bad
+STUB_OK=false "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "failed check: exit 1" [ $? = 1 ]
+check "failed check: rc 2" has "$out/run.log" "^rc=2$"
+check "failed check: copyin_ok=false" has "$out/run.log" "^copyin_ok=false$"
+
+# 5. the guard's pre check stops the start
+rm -f "$T/guard.log" "$W/linktest.args"
+out=$W/run-pre
+STUB_GUARD_PRE_RC=3 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "guard pre refuses: exit 1" [ $? = 1 ]
+check "guard pre refuses: STOP" has "$out/STOP" "STOP: guard pre rc=3"
+check "guard pre refuses: linktest not run" [ ! -e "$W/linktest.args" ]
+check "guard pre refuses: no post" [ "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre " ]
+
+# 6. the guard's post check says stop: STOP in the run folder only
+out=$W/run-post
+STUB_GUARD_POST_RC=3 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "guard post stop: exit 1" [ $? = 1 ]
+check "guard post stop: STOP" has "$out/STOP" "STOP: guard post rc=3"
+check "guard post stop: its STOP lines" has "$out/STOP" "STOP: Xid in kernel log"
+check "guard post stop: GPU_STOP never written" [ ! -e "$T/GPU_STOP" ]
+
+# 7. a linktest that ignores the TERM: reported with its /proc stat, no second signal
+out=$W/run-hang
+start=$SECONDS
+STUB_HANG=1 O2G_COPYIN_GRACE_S=2 "$script" "${base[@]}" --out="$out" --seconds=1 --timeout=11 >/dev/null 2>&1
+rc=$?
+check "hang: exit 1" [ $rc = 1 ]
+check "hang: STOP says no further signal" has "$out/STOP" "no further signal sent"
+check "hang: STOP has the pid's stat" has "$out/STOP" "^pid [0-9]*: [0-9]* ("
+check "hang: run.log rc=hung" has "$out/run.log" "^rc=hung$"
+check "hang: guard post still ran" has "$out/run.log" "^guard=0$"
+check "hang: waited timeout + grace" [ $((SECONDS - start)) -ge 12 ]
+# the stand-in ends by itself (20 s after it started); wait for it so nothing is left
+hp=$(cat "$W/linktest.pid" 2>/dev/null)
+check "hang: the stand-in's pid" [ -n "$hp" ]
+for _ in $(seq 1 30); do
+    [ -n "$hp" ] && [ -d "/proc/$hp" ] || break
+    sleep 1
+done
+
+echo "$checks checks, $failed failed"
+[ "$failed" = 0 ]

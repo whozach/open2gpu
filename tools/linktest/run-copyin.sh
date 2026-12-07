@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Open2GPU P0 link test: one guarded run of "linktest copyin" (host memory ->
+# GPU1's own memory, the direction the P0 matrix did not measure).
+# SPDX-License-Identifier: MIT
+#
+# usage: run-copyin.sh --testing-dir=<dir> --linktest=<linktest binary> --out=<run folder> [options] [--dry-run]
+#   --seconds=4        copy run length (1..20)
+#   --bytes=14745600   one copy (4096..67108864, a multiple of 4; default one 2560x1440 RGBA8 frame)
+#   --slots=2          copies in flight (1..3)
+#   --rate=0           copies per second (0: back to back; whole numbers 0..1000)
+#   --verify-every=32  every Nth copy is copied back and checked (0..1000000)
+#   --queue=copy|gfx   GPU1's copy-engine queue (default) or its graphics queue
+#   --timeout=60       seconds before timeout sends TERM (at least --seconds + 10)
+#   --gpu0=<PCI> --gpu1=<PCI>   which GPU is which (else linktest's own choice: by PCI address)
+#   --dry-run          print the preconditions and the command; run nothing, write nothing
+#
+# What the run folder gets:
+# - run.log: commit=, linktest_sha256=, start_utc=, command:, guard_pre=,
+#   rc= (124: the timeout sent its TERM), timed_out=, copyin_ok= (from
+#   copyin.json), guard=, end_utc=.
+# - copyin.json (linktest's result), copyin.log (its console output).
+# - guard.txt: everything the guard printed (pre and post).
+# - STOP: when the guard refuses the start, when its post check returns 3 or
+#   more, or when linktest does not end after the TERM. Only in the run
+#   folder: <testing-dir>/GPU_STOP is never written.
+#
+# Rules this script keeps:
+# - Nothing starts while <testing-dir>/GPU_STOP exists or without
+#   <testing-dir>/IDLE_PAIR_READY; linktest also gets --stop-file=<testing-dir>/GPU_STOP
+#   (it refuses before opening Vulkan, and ends the copies if the file appears).
+# - The guard (<testing-dir>/tools/gpu-guard.sh) runs before and after, with
+#   the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
+# - The layer's and the loader's layer variables never reach linktest: refused
+#   if the caller has any, and removed anyway.
+# - timeout sends TERM once (no -k, no KILL, no second signal). If linktest
+#   is still there the grace time after that, STOP gets the PIDs and their
+#   /proc/<pid>/stat, and nothing more is sent.
+# - No NVML call from linktest (copyin makes none); the guard decides its own.
+# The runner holds the GPU slot; this script does not take it.
+set -u
+
+die() { echo "run-copyin: $*" >&2; exit 2; }
+utc_now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+isnum() { case $1 in ''|*[!0-9]*) return 1 ;; esac; }
+ispci() { case $1 in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]) return 0 ;; esac; return 1; }
+
+T= lt= out= seconds=4 bytes=14745600 slots=2 rate=0 every=32 queue=copy tmo=60 gpu0= gpu1= dry=0
+for a in "$@"; do
+    case $a in
+        --testing-dir=*) T=${a#*=} ;;
+        --linktest=*) lt=${a#*=} ;;
+        --out=*) out=${a#*=} ;;
+        --seconds=*) seconds=${a#*=} ;;
+        --bytes=*) bytes=${a#*=} ;;
+        --slots=*) slots=${a#*=} ;;
+        --rate=*) rate=${a#*=} ;;
+        --verify-every=*) every=${a#*=} ;;
+        --queue=*) queue=${a#*=} ;;
+        --timeout=*) tmo=${a#*=} ;;
+        --gpu0=*) gpu0=${a#*=} ;;
+        --gpu1=*) gpu1=${a#*=} ;;
+        --dry-run) dry=1 ;;
+        *) die "unknown argument: $a" ;;
+    esac
+done
+
+[ -n "$T" ] && [ -n "$lt" ] && [ -n "$out" ] || die "--testing-dir, --linktest and --out are required"
+case $T in /*) ;; *) die "--testing-dir must be an absolute path" ;; esac
+case $out in /*) ;; *) die "--out must be an absolute path" ;; esac
+for n in "$seconds" "$bytes" "$slots" "$rate" "$every" "$tmo"; do isnum "$n" || die "not a whole number: $n"; done
+[ "$seconds" -ge 1 ] && [ "$seconds" -le 20 ] || die "--seconds must be 1..20"
+[ "$bytes" -ge 4096 ] && [ "$bytes" -le 67108864 ] && [ $((bytes % 4)) = 0 ] || die "--bytes must be 4096..67108864 and a multiple of 4"
+[ "$slots" -ge 1 ] && [ "$slots" -le 3 ] || die "--slots must be 1..3"
+[ "$rate" -le 1000 ] || die "--rate must be 0..1000"
+[ "$every" -le 1000000 ] || die "--verify-every must be 0..1000000"
+case $queue in copy|gfx) ;; *) die "--queue must be copy or gfx" ;; esac
+[ "$tmo" -ge 10 ] && [ "$tmo" -ge $((seconds + 10)) ] || die "--timeout must be at least 10 and at least --seconds + 10"
+if [ -n "$gpu0" ]; then ispci "$gpu0" || die "--gpu0 is not a PCI address: $gpu0"; fi
+if [ -n "$gpu1" ]; then ispci "$gpu1" || die "--gpu1 is not a PCI address: $gpu1"; fi
+# O2G_COPYIN_GRACE_S shortens the 30 s wait after the timeout's TERM for this
+# script's own test; it never adds a signal.
+grace=${O2G_COPYIN_GRACE_S:-30}
+isnum "$grace" && [ "$grace" -ge 1 ] || die "O2G_COPYIN_GRACE_S must be a number >= 1"
+
+layer_vars() {
+    env | sed -n 's/^\(OPEN2GPU_[A-Za-z0-9_]*\|DISABLE_OPEN2GPU_AFR\|VK_ADD_IMPLICIT_LAYER_PATH\|VK_IMPLICIT_LAYER_PATH\|VK_LOADER_LAYERS_[A-Za-z0-9_]*\|VK_INSTANCE_LAYERS\|O2G_PROBE_[A-Za-z0-9_]*\|O2G_LAYER_[A-Za-z0-9_]*\)=.*/\1/p'
+}
+inherited=$(layer_vars | tr '\n' ' ')
+[ -z "$inherited" ] || die "refused: the caller's environment has $inherited(unset them first)"
+unset_args=()
+for v in OPEN2GPU_AFR OPEN2GPU_AFR_TEST_HOOKS OPEN2GPU_AFR_CONTENT DISABLE_OPEN2GPU_AFR VK_ADD_IMPLICIT_LAYER_PATH \
+         VK_IMPLICIT_LAYER_PATH VK_LOADER_LAYERS_ENABLE VK_LOADER_LAYERS_DISABLE VK_LOADER_LAYERS_ALLOW VK_INSTANCE_LAYERS; do
+    unset_args+=(-u "$v")
+done
+
+lt_args=(copyin "--seconds=$seconds" "--bytes=$bytes" "--slots=$slots" "--rate=$rate" "--verify-every=$every"
+         "--queue=$queue" "--stop-file=$T/GPU_STOP" "--out=$out/copyin.json")
+[ -n "$gpu0" ] && lt_args+=("--gpu0=$gpu0")
+[ -n "$gpu1" ] && lt_args+=("--gpu1=$gpu1")
+cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "$lt" "${lt_args[@]}")
+cmd_text=$(printf ' %q' "${cmd[@]}")
+cmd_text=${cmd_text# }
+lt_sha=
+[ -f "$lt" ] && lt_sha=$(sha256sum "$lt" 2>/dev/null | cut -d' ' -f1)
+
+if [ "$dry" = 1 ]; then
+    echo "# run-copyin (dry run: nothing is started or written)"
+    echo "run folder: $out"
+    echo "testing dir: $T"
+    echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent"
+    if [ -e "$T/GPU_STOP" ]; then echo "now: $T/GPU_STOP exists: a real run would be refused"; fi
+    if [ ! -e "$T/IDLE_PAIR_READY" ]; then echo "now: $T/IDLE_PAIR_READY missing: a real run would be refused"; fi
+    echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
+    echo "linktest: $lt sha256 ${lt_sha:-(no file)}"
+    echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
+    echo "linktest env removed: ${unset_args[*]}"
+    printf 'command:'; printf ' %q' "${cmd[@]}"; echo
+    echo "after the timeout's TERM: wait $grace s, then STOP with PIDs and /proc/<pid>/stat, no further signal"
+    echo "guard post: $T/tools/gpu-guard.sh post $out (rc >= 3: STOP in $out with its STOP lines)"
+    echo "run.log: commit linktest_sha256 start_utc command guard_pre rc timed_out copyin_ok guard end_utc"
+    exit 0
+fi
+
+[ -e "$T/IDLE_PAIR_READY" ] || die "refused: $T/IDLE_PAIR_READY does not exist"
+[ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
+[ -x "$lt" ] || die "linktest not executable: $lt"
+[ -x "$T/tools/gpu-guard.sh" ] || die "guard not executable: $T/tools/gpu-guard.sh"
+mkdir -p "$out" || die "cannot make $out"
+cd "$out" || die "cannot enter $out"
+log=$out/run.log
+{
+    echo "commit=$(git -C "$(dirname "$0")" rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "linktest_sha256=${lt_sha:-none}"
+    echo "start_utc=$(utc_now)"
+    echo "command: $cmd_text"
+} >>"$log"
+
+echo "== guard pre $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" pre "$out" 2>&1 | tee -a "$out/guard.txt"
+pre=${PIPESTATUS[0]}
+echo "== guard pre rc=$pre" >>"$out/guard.txt"
+echo "guard_pre=$pre" >>"$log"
+if [ "$pre" != 0 ]; then
+    echo "STOP: guard pre rc=$pre" >"$out/STOP"
+    echo "end_utc=$(utc_now)" >>"$log"
+    exit 1
+fi
+# the stop file may have appeared while the guard looked
+if [ -e "$T/GPU_STOP" ]; then
+    echo "STOP: $T/GPU_STOP appeared before the start" >"$out/STOP"
+    echo "end_utc=$(utc_now)" >>"$log"
+    exit 1
+fi
+
+"${cmd[@]}" >>"$out/copyin.log" 2>&1 &
+tpid=$!
+deadline=$(( $(date +%s) + tmo + grace ))
+while [ -d "/proc/$tpid" ] && [ "$(date +%s)" -lt "$deadline" ]; do sleep 1; done
+if [ -d "/proc/$tpid" ]; then
+    {
+        echo "STOP: linktest did not end $grace s after the timeout's TERM; no further signal sent"
+        descend() { echo "$1"; for c in $(cat "/proc/$1/task/"*/children 2>/dev/null); do descend "$c"; done; }
+        for p in $(descend "$tpid"); do echo "pid $p: $(cat "/proc/$p/stat" 2>/dev/null)"; done
+    } >"$out/STOP"
+    echo "rc=hung" >>"$log"
+    echo "timed_out=TERM sent after $tmo s" >>"$log"
+    rc=99
+else
+    wait "$tpid"
+    rc=$?
+    echo "rc=$rc" >>"$log"
+    if [ "$rc" = 124 ]; then echo "timed_out=TERM sent after $tmo s" >>"$log"; else echo "timed_out=no" >>"$log"; fi
+    ok=none
+    if [ -f "$out/copyin.json" ]; then
+        if grep -q '"ok": true' "$out/copyin.json"; then ok=true; elif grep -q '"ok": false' "$out/copyin.json"; then ok=false; fi
+    fi
+    echo "copyin_ok=$ok" >>"$log"
+fi
+
+echo "== guard post $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" post "$out" 2>&1 | tee -a "$out/guard.txt"
+post=${PIPESTATUS[0]}
+echo "== guard post rc=$post" >>"$out/guard.txt"
+echo "guard=$post" >>"$log"
+if [ "$post" -ge 3 ] 2>/dev/null; then
+    {
+        echo "STOP: guard post rc=$post"
+        sed -n '/^== guard post /,$p' "$out/guard.txt" | grep -a '^STOP' || true
+    } >>"$out/STOP"
+fi
+echo "end_utc=$(utc_now)" >>"$log"
+[ "$rc" = 0 ] && [ "$post" = 0 ] && exit 0
+exit 1

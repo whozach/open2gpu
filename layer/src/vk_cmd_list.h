@@ -11,5 +11,7 @@
 #endif
 #endif
 #ifndef O2G_VK_CMDS
-#define O2G_VK_CMDS(X) X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdCopyImage) X(vkCmdDraw)
+#define O2G_VK_CMDS(X)                                                                                  \
+    X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) \
+        X(vkCmdCopyBufferToImage) X(vkCmdDraw)
 #endif

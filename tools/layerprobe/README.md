@@ -20,7 +20,8 @@ R8G8B8A8 unorm), no shaders, no NVML, no sysfs, no threads.
 o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timeline]
                 [--frames=600] [--ramp-s=2] [--ramp-fps=10] [--surface=xcb|headless]
                 [--width=1280] [--height=720] [--pci=0000:01:00.0] [--check-every=30]
-                [--out=<folder>] [--preflight] [--content] [--scene=clear|copy] [--check-all]
+                [--out=<folder>] [--preflight] [--content] [--scene=clear|copy|upload|staged|split]
+                [--upload-every=6] [--check-all]
                 [--lookup=<vkCommand>]
 ```
 
@@ -35,6 +36,10 @@ o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timel
 | `--preflight` | the safety decision only: no Vulkan, exit 0 or 5 |
 | `--content` | with `--afr=hooks`: also `OPEN2GPU_AFR_CONTENT=1`, the layer's content slice (GPU1 replays barriers, clears and image copies; test driver only, `docs/p5-gpu1-frame-content.md`) |
 | `--scene=copy` | clear an offscreen image (one per slot, device-local memory) and copy it into the swapchain image, instead of clearing the swapchain image (`clear`, the default) |
+| `--scene=upload` | one asset image (device-local); at frame 0 and every `--upload-every` frames a submit of its own clears it to that frame's colour (a one-off upload); every frame copies the asset into the swapchain image, so a frame shows the colour of the last update |
+| `--scene=staged` | `upload` with the update as a copy from a host buffer the CPU wrote (a command the layer does not record on GPU1) |
+| `--scene=split` | `copy` in two submits per frame: the clear, then the copy and present (the layer's per-frame routing) |
+| `--upload-every` | 1..1000000, default 6: the asset's update interval (`upload`, `staged`) |
 | `--check-all` | read back every n-th frame of either parity, not only even ones |
 | `--lookup` | ask the device for one command by name after `vkCreateDevice` (JSON `lookupFound`); a test aid |
 
@@ -213,4 +218,7 @@ with the stage; a timeout with a probe that ends on the TERM (`rc=124`,
   `--content` clearing the swapchain image; every frame read back (the
   read-back keeps each frame on GPU0); an unknown command looked up
   (`vkCmdO2gTestFutureCommand`, which only the fake driver has) stops the
-  content path; routing off leaves it off.
+  content path; routing off leaves it off. Per frame and across frames
+  (`docs/p5-gpu1-frame-content.md` section 11): `upload` (every 6th and
+  every 5th frame), `staged`, `split`, and `split` with every frame read
+  back, each with every presented colour right.

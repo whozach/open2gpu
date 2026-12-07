@@ -4,8 +4,9 @@
 #
 # usage: run_sanitizers.sh <source dir of layer/> <build root> [runs]
 # Each sanitizer gets its own build folder under <build root>. The sandboxed
-# loader test and the probe test also run under ASan/UBSan (the system loader
-# is not instrumented, so they are left out of the TSan run).
+# loader test, the probe test and the copy-in test also run under ASan/UBSan
+# (the system loader is not instrumented, so they are left out of the TSan
+# run).
 set -u
 src=$1
 root=$2
@@ -40,6 +41,12 @@ for san in thread address,undefined; do
         rc=$?
         [ $rc -ne 0 ] && { echo "$san layer_probe_test: FAIL ($rc)"; printf '%s\n' "$out" | tail -20; fail=1; }
         echo "$san layer_probe_test: $(printf '%s\n' "$out" | tail -1)"
+        # the link test's host -> GPU1 copy-in on the same loader and fake driver (tools/linktest)
+        out=$(ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+              sh "$src/tests/run_loader_test.sh" "$dir/linktest_copyin_test" 2>&1)
+        rc=$?
+        [ $rc -ne 0 ] && { echo "$san linktest_copyin_test: FAIL ($rc)"; printf '%s\n' "$out" | tail -20; fail=1; }
+        echo "$san linktest_copyin_test: $(printf '%s\n' "$out" | tail -1)"
     fi
 done
 exit $fail

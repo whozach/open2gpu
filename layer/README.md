@@ -105,11 +105,11 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
   `VK_LAYER_OPEN2GPU_afr`, `enable_environment` `OPEN2GPU_AFR=1`,
   `disable_environment` `DISABLE_OPEN2GPU_AFR=1` (required for implicit layers).
 - `src/afr_layer.cpp`: the layer, loader interface version 2.
-  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and six read-only
+  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and seven read-only
     diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo`,
     `o2gAfrLayerDeviceInfo`, `o2gAfrLayerRouteHistory`,
-    `o2gAfrLayerContentInfo` and `o2gAfrLayerDumpJson` (all five as one JSON
-    object for analysis tools,
+    `o2gAfrLayerContentInfo`, `o2gAfrLayerFrameInfo` and `o2gAfrLayerDumpJson`
+    (the other six as one JSON object for analysis tools,
     snprintf-style; format in `src/json_dump.h`) (`src/afr_layer.h`);
     `src/exports.map` keeps everything else, C++ template instances included,
     local. No symbol lookup in the game can bind to the layer by name.
@@ -285,6 +285,18 @@ on the test driver; off by default, with the reason in the dump.
   `cmdsReplayed`, `cmdsBlocked` = twin command buffers blocked, images and
   memory mirrored or not, live twins, `note`: why it is off, or `on: ...`
   and the first command that blocked a twin).
+- Per frame and contents across frames (`src/frame_track.h`,
+  `docs/p5-gpu1-frame-content.md` section 11): every submit of a frame runs
+  on the frame's GPU (a GPU1 frame that GPU1 cannot finish moves to GPU0
+  after its earlier command buffers catch up there); the layer notes what
+  each command buffer does to each image and, per image, which GPU's copy is
+  current; warm-up submits, writes to images that live across frames, and
+  unproven writes in GPU1 frames run on both GPUs (`planBoth` in
+  `src/submit_plan.h`); a read of an out-of-date GPU1 copy keeps the frame
+  on GPU0. Dump: `o2gAfrLayerFrameInfo` / JSON `device.frames`
+  (`framesGpu1`, `framesMoved`, `framesSplit`, `submitsHeld`,
+  `cmdBuffersCaughtUp`, `broadcasts`, `warmupBroadcasts`, `staleGpu1`,
+  `staleGpu0`, `imagesTracked`, `imagesKept`).
 
 ### Present path (steps 5 and 6)
 
@@ -517,7 +529,7 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   see a GPU device node or a system driver manifest.
 - `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
   programs (the probe's too) shows no Vulkan loader or GPU driver library;
-  the layer exports exactly its five symbols and imports no `vk*` symbol.
+  the layer exports exactly its eight symbols and imports no `vk*` symbol.
 - `layer_steps_realtwin_test` (the same source, built with
   `O2G_STEPS_REAL_TWIN` against the test-only `o2g_layer_realtwin_test`
   library): on a real-vendor fake GPU every switch of `src/real_twin_gate.h`
@@ -530,7 +542,8 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   driver above and this layer, in the same sandbox); see its README. The fake
   driver's probe switches (`O2G_FAKE_ICD_PCI`, `O2G_FAKE_ICD_EXEC`,
   `O2G_FAKE_ICD_PRESENT_LOG`, `O2G_FAKE_ICD_CORRUPT`,
-  `O2G_FAKE_ICD_LOSE_AT_SUBMIT`) are off in every test above. With
+  `O2G_FAKE_ICD_TIMESTAMPS`, `O2G_FAKE_ICD_LOSE_AT_SUBMIT`) are off in every
+  test above. With
   `O2G_FAKE_ICD_EXEC=1` the fake driver checks that every command's objects
   belong to the command buffer's device (misuse is counted and the command
   dropped), and `O2G_FAKE_ICD_PRESENT_LOG` writes each presented image's

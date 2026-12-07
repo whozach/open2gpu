@@ -66,6 +66,7 @@ GPU1: a compute "render" writes a per-frame pattern into its image, then the cop
 \* one outlier frame. Frame sizes: RGBA8 14.75 MB, FP16 29.5 MB. GB/s = 10^9 B/s.
 
 - GPU1 copy-out per copy = **7.15 GB/s, 91 % of Gen4 x4's 7.88 GB/s**. The x4 link is the bottleneck. GPU0 copy-in is ~30 GB/s.
+- Not measured here: host memory → GPU1 (copy-in on GPU1, the x4 link's other direction). The tool for it is `linktest copyin` with its guarded `tools/linktest/run-copyin.sh` (`docs/p5-gpu1-frame-content.md` section 12); built and tested without a GPU, not run.
 - Repeats (3x each, separate processes) are tight: RGBA8 max 423 / 427 / 431 copies/s (6.24–6.36 GB/s). FP16 max 207 / 209 / 210 copies/s (6.11–6.20 GB/s). The lower FP16 matrix value (180) came while GPU0 was 98 % busy from other apps.
 - Pipelining adds ~30 % throughput over serial, but at 82.5/s both reach the target with the same latency.
 - The memcpy fallback works, but it costs a full CPU core at high rates and ~2 ms more latency. Use it only if imports are unavailable.

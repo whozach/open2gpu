@@ -168,3 +168,7 @@ endif()
 # The bring-up probe (tools/layerprobe): a small Vulkan program that turns the
 # layer's AFR path on; its tests run it on the fake driver above.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../tools/layerprobe/CMakeLists.txt)
+
+# The P0 link test's host -> GPU1 copy-in, on the fake driver above
+# (tools/linktest/copyin.cmake).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../tools/linktest/copyin.cmake)

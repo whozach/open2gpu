@@ -302,6 +302,9 @@ static void usage() {
             "  sync --method=cpu-fence|cpu-timeline|cpu-spin|syncfd|opaque-timeline (M5 i)\n"
             "  bda                           same device address on both GPUs via capture/replay (M5 ii)\n"
             "  coherency                     host-pointer memory without flush/invalidate (M5 iii)\n"
+            "  copyin --sizes=65536,1048576,14745600 (or --bytes=N) --seconds=4 (per size) --slots=2 --rate=0(max)\n"
+            "         --verify-every=32 --queue=copy|gfx --per-copy-link --stop-file=<file> --csv=copyin.csv\n"
+            "                                host memory -> GPU1's own memory (P0 gap); refuses while the stop file exists\n"
             "common: --gpu0=BB:DD.F --gpu1=BB:DD.F (or env O2G_GPU0/O2G_GPU1; default: sorted by PCI address)\n"
             "        --out=file.json\n");
 }
@@ -325,6 +328,7 @@ int main(int argc, char** argv) {
         if (cmd == "sync") return lt::cmdSync(a);
         if (cmd == "bda") return lt::cmdBda(a);
         if (cmd == "coherency") return lt::cmdCoherency(a);
+        if (cmd == "copyin") return lt::cmdCopyIn(a);
     } catch (const std::exception& e) {
         lt::J j = lt::J::obj().set("test", cmd).set("ok", false).set("error", e.what());
         lt::emit(a, j);

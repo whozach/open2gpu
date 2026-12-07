@@ -150,15 +150,17 @@ data]**.
   queue-family ownership transfer **[built]**. Supporting transfers needs
   both halves (release and acquire) on GPU1 in the same frame, which holds
   if every queue's work for a frame goes to the same GPU.
-- **Async compute and several queues**: the frame's GPU must be the same
-  for all of its submits on all queues. Today the routing decides per
-  submit. A frame with two submits, where the first went to GPU1 and the
-  second fell back to GPU0, would be split across GPUs, and GPU0's half
-  would read data it does not have. The first slice does not meet this
-  (one submit per frame). Before multi-submit games, the routing must
-  decide per frame: route a frame to GPU1 only when the previous frames of
-  the same shape had no blocked twin, and otherwise copy the first half's
-  results across. **Not built; an open risk.**
+- **Per-frame routing** (one queue) **[built, section 11]**: every submit of
+  a frame runs on the frame's GPU, chosen at its first submit. When a later
+  submit of a GPU1 frame cannot run on GPU1, the whole frame moves to GPU0:
+  GPU0 first runs the frame's earlier GPU1-only command buffers again
+  ("catch-up"), then the rest. Catch-up needs those command buffers
+  unchanged since their submit; if one was recorded again in between, the
+  frame is split, counted, and its present is not crossed. A frame chosen
+  for GPU0 keeps all its submits on GPU0.
+- **Async compute and several queues**: the same rule across queues (the
+  frame's GPU for all of its submits on all queues). Only the routed queue
+  is handled; other queues run on GPU0. Not built.
 - **Events** (`vkCmdSetEvent`/`vkCmdWaitEvents`, host `vkSetEvent`): per
   GPU. Host-side sets go to both. Not built.
 - **Cross-frame data**: a GPU1 frame that reads what GPU0 wrote in the
@@ -173,7 +175,7 @@ data]**.
 | persistently mapped device-local + host-visible memory (resizable BAR rings for constants) | GPU0's VRAM | a copy in GPU1's VRAM | the CPU writes GPU0's VRAM directly, and coherent memory gives no flush ranges. Options: (a) hide device-local + host-visible types, so the game uses host memory (shared as above, at some GPU0 cost); (b) track written pages (write protection or a shadow compare) and copy the ranges. An unranged copy is ruinous: a 4 MB ring mapped 200 times a frame is 800 MB per frame, 132 GB/s at 165 fps **[calc; failure mode in `docs/dxvk-unmirrored.md` item 3]**. Decide after measuring a real game's use (build order step 7) |
 | descriptor writes, including update-after-bind | CPU calls | the twin set updated with twin handles | repeat each update call on the twin set at the time of the call. Update-after-bind is then covered: the update is a CPU call before the submit, and the layer sees it |
 | buffer device addresses stored in memory (bindless, GPU-driven) | buffers written by CPU or GPU | the **same address** on GPU1 | paired allocations: the game's allocation gets `DEVICE_ADDRESS_CAPTURE_REPLAY` and the twin replays its opaque address. 48/48 buffer addresses were equal on both GPUs, both directions **[measured: `docs/link-paired-alloc.md` section 1]**. Rules from there: never a capture/replay allocation on one GPU only; a failed replay makes **every** later allocation on that device fail until freed; a game (or capture tool) that uses capture/replay itself conflicts. Not built in the layer |
-| one-off uploads and level loads after the first frame | a submit routed to one GPU | the same contents on both | *upload-once*: such submits must run on both GPUs. The first slice does not do this: a submit routed to GPU0 leaves the twin images without its writes. Needed: run every submit on both GPUs until the first present (warm-up, like the DXVK fork's `O2G_WARMUP`). Later, run on both any submit that writes resources not rewritten every frame (detection, section 7) |
+| one-off uploads and level loads after the first frame | a submit routed to one GPU | the same contents on both | *upload-once* **[built for images, section 11]**: every submit runs on both GPUs until the first present (warm-up). After it, a submit runs on both when it writes an image whose contents live across frames ("kept": read in a frame before that frame wrote it), and, in a GPU1 frame, when it writes an image not yet seen to be per-frame. A submit GPU1 cannot record (for example a copy from a buffer, as buffers have no twins yet) runs on GPU0 only; GPU1's copy of what it writes is then out of date, and a later submit that reads it stays on GPU0 |
 
 ## 7. Bytes that must cross PCIe per frame
 
@@ -253,16 +255,25 @@ cross-frame state at a cost, or ran a game written to avoid it.
    presented colour.
 5. Cross-frame detection for Vulkan (step F): log GPU1 reads of resources
    last written on GPU0, bytes per frame, and a per-title verdict.
-   Copy-across of small resources through the link.
+   Copy-across of small resources through the link. **[part built,
+   section 11]**: which GPU holds an image's current contents, per image,
+   for the commands the layer records (out-of-date reads stay on GPU0,
+   counted); no copy-across yet.
 6. Real GPUs. Only after the go for the real twin and the hardware owner's
    OK, behind the guard and the GPU slot. A small real Vulkan app: GPU1's
    real frames and the double-recording cost. **Host→GPU1 bandwidth (the
    unmeasured direction)** is measured with a copy-in test on GPU1 before
-   any of this is trusted.
+   any of this is trusted. **[tool built, not run]**: `linktest copyin` and
+   its guarded `tools/linktest/run-copyin.sh` (section 12).
 7. Resizable BAR and coherent mapped writes: choose hiding the type or
    page tracking after a real game's use is measured.
-8. Several queues and per-frame routing, secondary command buffers, events,
-   queries per GPU.
+8. Several queues (per-frame routing for one queue is built, section 11),
+   secondary command buffers, events, queries per GPU.
+
+Next by this order: step 2 (buffers, buffer copies, and host memory shared
+by both devices). The content cases of section 11 stop at images on
+purpose: a staged upload needs buffer twins, which are step 2, not more
+image cases.
 
 Not planned for v1: ray tracing, descriptor buffers, sparse resources,
 external memory and interop, video.
@@ -319,22 +330,134 @@ with quotes and newline, a note without a terminator, and no section
 without a device.
 
 **Limits of the slice** (all keep the frame on GPU0, or are open):
-- A submit routed to GPU0 does not run on GPU1. Uploads or level loads in a
-  GPU0 frame never reach the twins (section 6, upload-once). The probe
-  clears every frame, so it does not hit this.
+- ~~A submit routed to GPU0 does not run on GPU1~~: built in section 11
+  (warm-up and kept-image broadcast).
 - A read-back in a GPU1 frame keeps it on GPU0. Real games read back
   (occlusion, auto exposure on the CPU, screenshots), so this can cost many
-  GPU1 frames.
+  GPU1 frames. Read-backs stay on GPU0 by design (GPU0 has every frame's
+  contents).
 - Every command takes the device lock and a device lookup (cost not
   measured).
-- Split frames across GPUs are not prevented (section 5).
+- ~~Split frames across GPUs are not prevented~~: built in section 11
+  (per-frame routing with catch-up).
 - The mapped mark is never cleared.
 - Twin destruction relies on the game's wait covering GPU1 (section 3).
+
+## 11. Second slice: per-frame routing and contents across frames (built)
+
+Same switch (`OPEN2GPU_AFR_CONTENT=1`, test driver only). Code:
+`layer/src/frame_track.h` (the rules, no Vulkan), `layer/src/submit_plan.h`
+(`planBoth`: one submit on both GPUs), `layer/src/afr_layer.cpp`.
+
+**Contents per image.** While recording, the layer notes what each command
+buffer does to each image, in order: discard (a barrier from
+`VK_IMAGE_LAYOUT_UNDEFINED`), full write (a clear of every level and
+layer), partial write (a copy destination, a partial clear), read (a copy
+source). A command whose writes it cannot see (every command not recorded
+on GPU1) marks the command buffer "unknown writes". At each submit it knows
+per image whether GPU0's and GPU1's copies are current:
+- a submit that would read an image whose GPU1 copy is out of date cannot
+  run on GPU1;
+- a submit runs on both GPUs during warm-up (before the first present),
+  when it writes a kept image, and, in a GPU1 frame, when it writes an image
+  not yet seen to be per-frame (so GPU0, the fallback, never misses it);
+- a submit with unknown writes that runs on one GPU only makes every
+  image's copy on the other GPU out of date;
+- at each present the layer learns: an image whose first use in the frame
+  was a read or a partial write is kept; one whose first use was a discard
+  or a full write is per-frame.
+
+**Running on both GPUs** (`planBoth`): the game's batches run on GPU0 with
+all their waits; the twins run on GPU1 after GPU0's part, through the
+link's hand-off; the game's semaphores and fence are signalled after both.
+
+**Per frame**: section 5. Read-backs (copies into host-visible memory) stay
+on GPU0.
+
+Dump: `o2gAfrLayerFrameInfo`, JSON `layer.device.frames`: `framesGpu1`,
+`framesMoved`, `framesSplit`, `submitsHeld`, `cmdBuffersCaughtUp`,
+`broadcasts`, `warmupBroadcasts`, `staleGpu1`, `staleGpu0`,
+`imagesTracked`, `imagesKept`.
+
+**What the tests show** (the probe on the test driver, 22 frames, odd
+frames on GPU1 by the alternate-frame rule; every case: all 22 presented
+colours right, misuse 0):
+
+| Case | Result |
+|---|---|
+| `--scene=upload` (an asset image cleared in a submit of its own at frames 0, 6, 12, 18, all GPU0 frames; every frame copies it into the swapchain image) | 11 crossings, 0 fallbacks; 4 broadcasts (1 warm-up, then the 3 later updates, as the asset is kept); 1 image kept |
+| `--scene=upload --upload-every=5` (updates at 0, 5, 10, 15, 20: two of them in GPU1 frames) | 11 crossings; 5 broadcasts |
+| `--scene=staged` (the update is a copy from a host buffer, which GPU1 does not record) | 0 crossings, 11 fallbacks, 11 out-of-date reads on GPU1 (`staleGpu1`), 0 broadcasts: every GPU1 frame stays on GPU0 |
+| `--scene=split` (each frame in two submits: clear, then copy) | 11 crossings; all 22 submits of the 11 GPU1 frames on GPU1; 2 broadcasts (warm-up, and the first GPU1 write of a new image); 0 moved, 0 split |
+| `--scene=split --check-all` (every frame's second submit reads back) | 0 crossings; 11 frames moved to GPU0, 10 command buffers caught up (frame 1's first half had run on both); 0 split; 22 frames checked and right |
+| `--scene=copy` (section 10) | as before; 1 broadcast (frame 1, a new image) |
+
+Unit tests: `layer/tests/layer_logic_test.cpp` (contents, learning, the
+choice per submit: every combination of frame GPU, twins, staleness,
+both-wish and catch-up) and `layer/tests/submit_plan_test.cpp` (the
+both-GPU plan's shape; 40 random-schedule seeds with 30 % of submits on both
+and 40 % frames moving, against a model of the queue's semaphores and
+fence).
+
+Mutations, each made in a copy of the source and the tests run:
+
+| Mutation | Fails |
+|---|---|
+| never run on both GPUs | 10 probe checks (copy, split, split read-back, upload, upload every 5) |
+| no out-of-date check | 2 probe checks (staged) |
+| per-submit routing instead of per-frame | 6 probe checks (split, split read-back) |
+| no catch-up when a frame moves | 3 probe checks (split read-back) |
+| unknown writes ignored | 2 unit checks |
+| GPU1's part not waiting for GPU0's | 42 plan checks |
+| no learning of kept images | 7 probe checks (upload, upload every 5) and 3 unit checks |
+
+Not covered on the test driver: a frame that must move but cannot catch up
+(split) and a held submit (unit tests only); an out-of-date read on GPU0
+(needs copy-across, step 5).
+
+## 12. Host→GPU1 copy-in tool (built, not run)
+
+`linktest copyin` (`tools/linktest/src/copyin.h`, `copyin.cpp`) measures
+the direction the P0 matrix did not: host memory into GPU1's own memory.
+One host region, imported into GPU1 (`VK_EXT_external_memory_host`), holds
+the upload slots; each copy is one `vkCmdCopyBuffer` into a device-local
+buffer the host cannot map, on GPU1's copy-engine queue (or its graphics
+queue), with up to 3 copies in flight. Every Nth copy writes a byte pattern
+first and is copied back and checked. GPU timestamps time the copy alone;
+the wall time and submit-to-fence times are kept too. With
+`--per-copy-link`, GPU1's link generation is read from the port above it
+(sysfs, never across the link) at each submit and when each copy is seen
+done. No NVML call. Several sizes in one run (`--sizes=`), each for
+`--seconds`, 20 s in all at most.
+
+Output: `copyin.json` (format `o2g-copyin`, version 1, direction
+`host_to_gpu1`, the safety decision, per size: copies, checks, GPU time
+p50/p95/max, GB/s) and `copyin.csv` (one row per copy: `rep`,
+`size_bytes`, `copy_ms`, `cpu_ms`, `gen_at_submit`, `gen_after_copy`,
+`checked`, `bad_bytes`).
+
+Run only through `tools/linktest/run-copyin.sh`: it refuses while
+`GPU_STOP` exists or without `IDLE_PAIR_READY`, runs the guard before and
+after, gives linktest the stop file (linktest refuses before opening
+Vulkan, and ends the copies if it appears), removes the layer's variables,
+and sends one TERM at its timeout, never a KILL.
+
+Tests (no GPU): `tools/linktest/copyin_test.cpp` on the test driver
+(141 checks: copies through GPU1's device memory come back intact, all
+submits on the second device, none on the first; every object freed; a
+driver that corrupts copies fails the check; stop; pacing; timestamps;
+link reads per copy; the two files), `tools/linktest/run_copyin_test.sh`
+(84 checks with stand-ins for linktest and the guard), and
+`copyin_analysis_check.sh` (an analysis tool reads the test's simulated
+output: refused as simulated, and with its simulated switch 120 rows, 3
+sizes and the link generations read). Mutations: 12 in the copy and its
+writers, 7 in the run script, each caught.
 
 ## Not checked
 
 - Host→GPU1 bandwidth (downstream on the x4 link): not measured. It sets
-  the budget for shared host memory and uploads.
+  the budget for shared host memory and uploads. The tool is built and
+  tested on the test driver only (section 12); it has not run on a GPU.
 - The CPU cost of double recording on a real game.
 - Equal shader group handles on two devices (ray tracing).
 - Any of this on a real GPU.

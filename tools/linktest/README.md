@@ -39,7 +39,30 @@ $B sync --method=syncfd                   # M5: cpu-fence | cpu-timeline | cpu-s
 $B sync --method=syncfd --work=40         #     GPU1 work ~10 ms: proves GPU0 really waits
 $B bda [--prealloc=16]                    # M5: same buffer device address on both GPUs
 $B coherency                              # M5: shared host memory without flush/invalidate
+$B copyin --sizes=65536,1048576,14745600 --per-copy-link --stop-file=<testing>/GPU_STOP \
+          --out=run/copyin.json             # P0 gap: host memory -> GPU1's own memory
 ```
+
+`copyin` (`src/copyin.h`, `src/copyin.cpp`; the direction the P0 matrix did
+not measure): one host region imported into GPU1, copies with
+`vkCmdCopyBuffer` into device-local buffers the host cannot map, on GPU1's
+copy-engine queue (`--queue=gfx`: its graphics queue). Options: `--sizes`
+(1 to 8 sizes, 4096 B to 64 MiB each; or `--bytes`), `--seconds` per size
+(the whole run 20 s at most), `--slots=2` (1 to 3 copies in flight),
+`--rate=0` (max) or copies/s, `--verify-every=32` (a pattern copied in and
+back and checked), `--per-copy-link` (GPU1's link generation from the port
+above it at each submit and when the copy is seen done), `--stop-file`
+(refused before opening Vulkan while it exists; the copies end if it
+appears), `--csv` (default `copyin.csv` next to `--out`). Writes
+`copyin.json` (format `o2g-copyin` version 1, direction `host_to_gpu1`) and
+`copyin.csv` (`rep,size_bytes,copy_ms,cpu_ms,gen_at_submit,gen_after_copy,checked,bad_bytes`;
+`copy_ms` from GPU timestamps, the copy alone). No NVML call. Run it on the
+real GPU only through `run-copyin.sh` (guard before and after, refuses
+while `GPU_STOP` exists or without `IDLE_PAIR_READY`; `--dry-run` prints
+what it would do). Tests without a GPU, built with the layer
+(`layer/CMakeLists.txt`): `copyin_test.cpp` on the layer's test driver,
+`run_copyin_test.sh` with stand-ins, and `copyin_analysis_check.sh` when
+CMake gets `-DO2G_COPYIN_ANALYZER=<analysis tool>`.
 
 Common options: `--out=file.json`, `--gpu0=BB:DD.F --gpu1=BB:DD.F` (or env
 `O2G_GPU0` / `O2G_GPU1`). By default the GPUs are sorted by PCI address
@@ -80,6 +103,8 @@ settings and `nvml_calls`, `info` results `nvml_calls`.
 - `src/import.cpp` M2 import matrix
 - `src/bw.cpp` M3/M4 bandwidth + load generator
 - `src/sync.cpp` M5 sync, device address, coherency
+- `src/copyin.h`, `src/copyin.cpp` host -> GPU1 copy-in; `run-copyin.sh` its guarded run;
+  `copyin.cmake`, `copyin_test.cpp`, `run_copyin_test.sh`, `copyin_analysis_check.sh` its tests
 - `shaders/` pattern ("render" stand-in), burn load, device-address read
 - `../../core/link/` reusable pieces: GPU pick by PCI + device setup
   (`link_vk`), host-pointer import (`host_shared`), NVML/sysfs sampler (`gpu_monitor`)
