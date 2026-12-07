@@ -36,7 +36,10 @@ if [[ -e "$link" && ! -L "$link" ]]; then
   echo "$link exists and is not a link; not replacing it. Move it away and run the installer again." >&2
   exit 1
 fi
-python3 -c 'import PySide6' 2>/dev/null || { echo "PySide6 (Qt 6 for Python) is needed: install your distribution's pyside6 package" >&2; exit 1; }
+py="$(command -v python3 || echo python3)"                # the launcher runs with this one (env python3)
+"$py" -c 'import PySide6' 2>/dev/null || {
+  echo "PySide6 (Qt 6 for Python) is needed by $py: install your distribution's pyside6 package," \
+       "or run the installer with a Python that has it first on PATH" >&2; exit 1; }
 
 mkdir -p "$(dirname "$desk")" "$(dirname "$icon")" "$bin"
 [[ -x "$exec_path" ]] || chmod +x "$exec_path"

@@ -926,6 +926,15 @@ class TestDoctor(Base):
         self.assertIn("gpus", [c["id"] for c in d["checks"]])
 
 
+def without_fixed_text(text):
+    """text with every fixed part of the app's messages (strings.py) blanked out: what is left came from data."""
+    from o2gapp.strings import MESSAGES
+    parts = {c for v in MESSAGES.values() for c in re.split(r"\{[^}]*\}", v) if len(c.strip()) >= 4}
+    for c in sorted(parts, key=len, reverse=True):
+        text = text.replace(c, "\n")
+    return text
+
+
 class TestReport(Base):
     """Run reports from synthetic run folders: honest gaps, no personal paths."""
 
@@ -973,11 +982,28 @@ class TestReport(Base):
         import getpass
         self.assertNotIn(str(Path.home()), text)
         self.assertNotIn(str(self.root), text)
+        # The user or host name may be an ordinary word that the report's own wording uses (a CI user
+        # is called "runner", and the report says "the bench runner"): look for it outside that wording.
+        data = without_fixed_text(text)
         user = getpass.getuser()
         if len(user) > 2:
-            self.assertNotRegex(text, rf"\b{user}\b")
+            self.assertNotRegex(data, rf"\b{re.escape(user)}\b")
         if len(self.host) > 2:
-            self.assertNotRegex(text, rf"\b{self.host}\b")
+            self.assertNotRegex(data, rf"\b{re.escape(self.host)}\b")
+
+    def test_user_named_like_a_word_of_the_report(self):
+        """A user called "runner" (as on CI) is still found in data, and the report's wording does not trip it."""
+        for k in ("USER", "LOGNAME"):
+            old = os.environ.get(k)
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None
+                            else os.environ.__setitem__(k, old))
+            os.environ[k] = "runner"
+        from o2gapp import report
+        d = self.make_run()
+        text = report.build(d)
+        self.assertIn("bench runner", text)                 # the report's own wording stays as it is
+        self.assertNotRegex(without_fixed_text(text), r"\brunner\b")
+        self.assertRegex(without_fixed_text("profile of runner"), r"\brunner\b")   # data is still checked
 
     def test_full_run(self):
         from o2gapp import report

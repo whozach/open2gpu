@@ -223,9 +223,11 @@ class TestQmlLoads(Base):
         from fakegpu import FakeNvml
         old, live.Nvml = live.Nvml, FakeNvml
         from o2gapp.backend import Backend
+        from o2gapp import main
         b = Backend(reduced_motion=True)
+        w = {"backend": b}
         try:
-            eng = QQmlApplicationEngine()
+            eng = w["engine"] = QQmlApplicationEngine()
             warns = []
             eng.warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
             ctx = eng.rootContext()
@@ -239,14 +241,8 @@ class TestQmlLoads(Base):
             for _ in range(10):
                 qapp.processEvents()
             self.assertEqual(warns, [])
-            eng.warnings.disconnect()
-            for o in eng.rootObjects():
-                o.deleteLater()
-            qapp.processEvents()
-            eng.deleteLater()                  # window, then engine, then backend (no wrapper left for exit)
-            qapp.processEvents()
         finally:
-            b.shutdown()
+            main.close_window(qapp, w)         # window, then engine, then backend, deleted now
             live.Nvml = old
 
 
@@ -293,13 +289,9 @@ class TestKeyboard(Base):
         self.pump(300)
 
     def tearDown(self):
-        self.eng.warnings.disconnect()
-        for o in self.eng.rootObjects():
-            o.deleteLater()
-        self.pump(50)
-        self.eng.deleteLater()
-        self.pump(20)
-        self.b.shutdown()
+        from o2gapp import main
+        # deleteLater() outside an event loop never runs: delete now, window, engine, backend
+        main.close_window(self.qapp, {"engine": self.eng, "backend": self.b})
         from o2gapp import live
         live.Nvml = self._nvml
         super().tearDown()
@@ -677,11 +669,8 @@ class TestOverlayRender(Base):
         bars = win.findChild(QObject_(), "overlayBars")
         tl = bars.mapToScene(bars.boundingRect().topLeft())
         box = (int(tl.x()), int(tl.y()), int(bars.width()), int(bars.height()))
-        eng.warnings.disconnect()
-        eng.rootObjects()[0].deleteLater()
-        qapp.processEvents()
-        eng.deleteLater()
-        qapp.processEvents()
+        from o2gapp import main
+        main.close_window(qapp, {"engine": eng})
         self.assertEqual(warns, [])
         return img, box
 
@@ -1145,6 +1134,9 @@ class TestInstall(unittest.TestCase):
 
     def env(self, **kw):
         e = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_"))}
+        # the Python running these tests first on PATH: install.sh and the launcher use `python3` from PATH,
+        # and in CI that is a venv with PySide6, not the system Python
+        e["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), e.get("PATH", "/usr/bin:/bin")])
         e.update(HOME=str(self.home), XDG_DATA_HOME=str(self.home / ".local/share"),
                  XDG_CONFIG_HOME=str(self.home / ".config"), XDG_STATE_HOME=str(self.home / ".local/state"),
                  OPEN2GPU_BIN_DIR=str(self.home / ".local/bin"), PYTHONDONTWRITEBYTECODE="1")
@@ -1154,6 +1146,12 @@ class TestInstall(unittest.TestCase):
     def install(self, app=None, *args, **env):
         return subprocess.run(["bash", str((app or self.app) / "install.sh"), *args], env=self.env(**env),
                               capture_output=True, text=True, timeout=60)
+
+    def ran(self, r, code=0):
+        """install.sh's result, with its exit code and output in the failure message."""
+        self.assertEqual(r.returncode, code, f"install.sh exited {r.returncode}, expected {code}\n"
+                                             f"--- stdout\n{r.stdout}--- stderr\n{r.stderr}")
+        return r
 
     def paths(self):
         d = self.home / ".local/share"
@@ -1166,7 +1164,7 @@ class TestInstall(unittest.TestCase):
     def test_install_writes_entry_icon_and_command(self):
         from o2gapp import brand
         r = self.install()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.ran(r)
         desk, icon, link = self.paths()
         self.assertEqual(self.files_in_home(), [".local/bin/open2gpu",
                                                 ".local/share/applications/open2gpu.desktop",
@@ -1179,27 +1177,28 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(os.readlink(link), str(self.app / "open2gpu"))
         v = shutil.which("desktop-file-validate")
         if v:
-            self.assertEqual(subprocess.run([v, str(desk)]).returncode, 0)
+            dv = subprocess.run([v, str(desk)], capture_output=True, text=True)
+            self.assertEqual(dv.returncode, 0, dv.stdout + dv.stderr)
         # the command works through the link and reads the temp home only
         c = subprocess.run([str(link), "list"], env=self.env(), capture_output=True, text=True, timeout=60)
         self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
         self.assertNotIn("__pycache__", " ".join(self.files_in_home()))
         # a second install over the first is fine
-        self.assertEqual(self.install().returncode, 0)
+        self.ran(self.install())
 
     def test_uninstall_removes_exactly_those_files(self):
-        self.assertEqual(self.install().returncode, 0)
+        self.ran(self.install())
         keep = self.home / ".config/open2gpu/profiles/mine.toml"
         keep.parent.mkdir(parents=True)
         keep.write_text('name = "Mine"\n')
         r = self.install(None, "--uninstall")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.ran(r)
         self.assertEqual(self.files_in_home(), [".config/open2gpu/profiles/mine.toml"])
 
     def test_uninstall_keeps_a_command_of_another_copy(self):
         other = self.copy_app(self.t / "other" / "app")
-        self.assertEqual(self.install(other).returncode, 0)
-        self.assertEqual(self.install(None, "--uninstall").returncode, 0)
+        self.ran(self.install(other))
+        self.ran(self.install(None, "--uninstall"))
         self.assertTrue(self.paths()[2].is_symlink())          # it points at the other copy: kept
 
     def test_never_replaces_a_file_at_the_command_path(self):
@@ -1207,7 +1206,7 @@ class TestInstall(unittest.TestCase):
         b.mkdir(parents=True)
         (b / "open2gpu").write_text("#!/bin/sh\necho mine\n")
         r = self.install()
-        self.assertEqual(r.returncode, 1)
+        self.ran(r, 1)
         self.assertIn("not a link", r.stderr)
         self.assertEqual((b / "open2gpu").read_text(), "#!/bin/sh\necho mine\n")
         self.assertFalse(self.paths()[0].exists())
@@ -1215,17 +1214,18 @@ class TestInstall(unittest.TestCase):
     def test_folder_with_spaces_and_symbols(self):
         app = self.copy_app(self.t / "My Games & 100% tools" / "app")
         r = self.install(app)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.ran(r)
         text = self.paths()[0].read_text()
         self.assertIn(f'\nExec="{self.t}/My Games & 100%% tools/app/open2gpu"\n', text)
         v = shutil.which("desktop-file-validate")
         if v:
-            self.assertEqual(subprocess.run([v, str(self.paths()[0])]).returncode, 0)
+            dv = subprocess.run([v, str(self.paths()[0])], capture_output=True, text=True)
+            self.assertEqual(dv.returncode, 0, dv.stdout + dv.stderr)
 
     def test_refuses_a_folder_a_menu_entry_cannot_quote(self):
         app = self.copy_app(self.t / "a$b" / "app")
         r = self.install(app)
-        self.assertEqual(r.returncode, 1)
+        self.ran(r, 1)
         self.assertEqual(self.files_in_home(), [])
 
     def test_without_pyside6_nothing_is_written(self):
@@ -1234,8 +1234,9 @@ class TestInstall(unittest.TestCase):
         (fake / "python3").write_text("#!/bin/sh\nexit 1\n")
         (fake / "python3").chmod(0o755)
         r = self.install(None, PATH=f"{fake}:{os.environ.get('PATH', '/usr/bin')}")
-        self.assertEqual(r.returncode, 1)
+        self.ran(r, 1)
         self.assertIn("PySide6", r.stderr)
+        self.assertIn(str(fake / "python3"), r.stderr)          # says which python3 lacks it
         self.assertEqual(self.files_in_home(), [])
 
     def test_gpu_stop_does_not_block_install(self):
@@ -1243,7 +1244,7 @@ class TestInstall(unittest.TestCase):
         stop = self.t / "GPU_STOP"
         stop.write_text("test\n")
         r = self.install(None, O2G_GPU_STOP_FILE=str(stop))
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.ran(r)
         self.assertTrue(stop.exists())
         self.assertNotIn("nvidia", (self.app / "install.sh").read_text().lower())
 
@@ -1260,7 +1261,7 @@ class TestInstall(unittest.TestCase):
         script = (f'set -e; startdir="{self.app}/packaging"; source "$startdir/PKGBUILD"; '
                   f'pkgdir="{pk}"; prepare; package')
         r = subprocess.run(["bash", "-c", script], cwd=work, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.ran(r)
         got = sorted(str(p.relative_to(pk)) for p in pk.rglob("*") if p.is_file() or p.is_symlink())
         for want in ("usr/bin/open2gpu", "usr/lib/open2gpu/app/open2gpu", "usr/lib/open2gpu/app/o2gapp/main.py",
                      "usr/lib/open2gpu/app/qml/Main.qml", "usr/lib/open2gpu/app/packaging/open2gpu.svg",
