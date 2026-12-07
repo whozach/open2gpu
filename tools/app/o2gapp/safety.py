@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Launch refusals: Steam libraries, anti-cheat games, missing files. Each rule returns a plain message."""
 import os
 from pathlib import Path

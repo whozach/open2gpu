@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Build d3d11smoke.
 #   Windows exe : needs a mingw-w64 C++ compiler (x86_64-w64-mingw32-g++ on PATH,
 #                 e.g. llvm-mingw unpacked in a user folder).

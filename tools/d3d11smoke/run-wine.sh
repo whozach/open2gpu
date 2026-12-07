@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Run d3d11smoke.exe under Wine (e.g. Proton's wine) with a given DXVK build,
 # hidden from the user's screens: Wine runs inside `gamescope --backend headless`
 # (its own invisible Xwayland), and the real session's DISPLAY/WAYLAND_DISPLAY

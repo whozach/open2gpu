@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The fake NVML library (core/link/tests/fake_nvml.cpp) for the Python tests of the NVML policy
 (docs/nvml-policy.md): built here with the system C++ compiler, loaded through ctypes. It answers for
 made-up devices and counts every call that reaches each one, so a test can prove that no call reached a GPU

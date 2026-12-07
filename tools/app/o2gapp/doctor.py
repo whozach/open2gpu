@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Health check (first run, Settings, `open2gpu doctor`): is this machine ready for Open2GPU?
 
 Read-only: file-system and sysfs reads only. No program is started, NVML is never loaded and no

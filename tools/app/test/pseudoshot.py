@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Every page of the window in the pseudo-locale (o2gapp/i18n.py), checked for cut text, untranslated text and
 QML warnings, with a screenshot of each. test/test_i18n.py runs it once per scale factor.
 

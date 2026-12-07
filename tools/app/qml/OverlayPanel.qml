@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Overlay panel (docs/overlay-design.md, option C): a compact out-of-game view of one run, drawn from an

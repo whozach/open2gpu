@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # Draft Arch package for the Open2GPU desktop app. Not published anywhere: it builds from this
 # checkout (no download), so `makepkg` here makes a local package. See packaging/README.md.
 #

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Guard: the tests never touch the real user's app folders.
 
 snapshot() records every file under the real ~/.config/open2gpu, ~/.local/state/open2gpu and

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Run every app test with the home guard: python3 -m test.run (from tools/app). Exit 1 if a test fails or
 if the real ~/.config/open2gpu, ~/.local/state/open2gpu or ~/.local/share/open2gpu changed.
 

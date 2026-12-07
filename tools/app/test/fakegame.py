@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """A stand-in "game" for screenshots and runner tests: CPU only, no window, no GPU.
 
 Writes the frame CSV the render build would write ($O2G_FRAMES_CSV: frame,present_ns,gpu) at about

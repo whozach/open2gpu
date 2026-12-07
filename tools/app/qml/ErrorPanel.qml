@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Shown over the window when an uncaught Python or QML error happens (o2gapp/errors.py logs it):

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Run the synthetic AFR scene (afrtest) on GPU0 alone, GPU1 alone and on both GPUs (AFR),
 # each through `o2g-bench run`, then print and save one results table.
 #

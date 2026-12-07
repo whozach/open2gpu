@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Offscreen screenshots of every page (no window on any screen: Qt's offscreen platform).
 SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings, health, guide), wait:<ms>,
 launch:<profile> and stop (the backend calls behind the Launch and Stop buttons),

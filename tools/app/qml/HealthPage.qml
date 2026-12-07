@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Health check: is this machine ready? Read-only (files and sysfs; no GPU call). Shown on first run.

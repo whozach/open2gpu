@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Slides 8 px and fades in when created and whenever `replay` changes. `order` staggers rows.

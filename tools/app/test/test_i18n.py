@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Translatable window text: every user-visible QML string goes through qsTr(), and the pseudo-locale
 (o2gapp/i18n.py) shows every page at the smallest window size, at 1x and 2x, with nothing cut and no QML warning.
 

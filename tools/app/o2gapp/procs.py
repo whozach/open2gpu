@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Starting and ending the processes of a run, behind one interface.
 
 The launcher and Runner (launcher.py) only talk to a `Processes` backend:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """One game profile as one JSON file: export, and a strict, read-only check before import.
 
 Format (version 1):

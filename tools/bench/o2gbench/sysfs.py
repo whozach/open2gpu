@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """GPU data from sysfs only: NVML is never loaded, no driver call is made. Used for every GPU with
 `o2g-bench run --no-nvml`, and for every GPU that NVML may not ask (GPU1 by default; docs/nvml-policy.md).
 

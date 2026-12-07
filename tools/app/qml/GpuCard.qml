@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // One GPU: load, VRAM, PCIe link and traffic, temperature and power. A GPU the app does not ask

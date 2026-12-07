@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """End to end through the app: a profile of every launch kind started with the Launch button's slot (Backend.launch)
 and run to the end, stopped, crashed, hung, and with GPU_STOP appearing during the run. The run folder, the run
 record and the report are checked each time.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for the app's logic (no window, no GPU, no Wine). Run from tools/app:
     python3 -m unittest test.test_app
 """

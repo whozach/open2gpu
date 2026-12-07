@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Open2GPU layer: the only symbols the library exports. Everything else,
    including C++ template instances, stays local to the library. */
 {

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # The home guard (test/homeguard.py): when any test module of this package runs, the real app folders
 # are recorded first and checked when the interpreter exits; a change fails the run (exit code 1).
 import atexit

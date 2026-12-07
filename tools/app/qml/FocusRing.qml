@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Keyboard focus outline. Shown only while the target has active focus; mouse clicks on these

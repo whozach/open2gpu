@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Run the real app window on a private headless Wayland compositor and take screenshots.
 # Nothing appears on the real screens: own XDG_RUNTIME_DIR, own session bus, no Xwayland, the real
 # WAYLAND_DISPLAY/DISPLAY unset before anything starts, throwaway config/state/data folders.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Import a profile file: shows what the file holds and what it would run, then saves it only when

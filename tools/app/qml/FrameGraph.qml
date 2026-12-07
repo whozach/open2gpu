@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Frame-time graph: one line per frame interval (ms), newest on the right, with 16.7 / 33.3 ms guides.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Self-test: unit tests, then end-to-end runs of the runner on a synthetic load.
 
 1. unit tests in tools/bench/tests (fixed inputs, exact expected numbers)

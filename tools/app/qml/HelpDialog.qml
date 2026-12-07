@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Help (F1 or Ctrl+/): Save diagnostics and the keyboard shortcuts. The list comes from o2gapp/shortcuts.py, the same one the docs use.

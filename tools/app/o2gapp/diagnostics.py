@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Diagnostics bundle (Help -> Save diagnostics, `open2gpu diagnostics`): one folder and a zip of it
 that a user can attach to an issue.
 

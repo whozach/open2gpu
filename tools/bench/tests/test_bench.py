@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests with fixed inputs. Run: python3 -m unittest discover -s tests -t .   (from tools/bench)"""
 import argparse
 import csv

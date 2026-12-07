@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Entry point: the window (single instance) and a small command line.
 
     open2gpu                     open the window (or bring the open one to the front)

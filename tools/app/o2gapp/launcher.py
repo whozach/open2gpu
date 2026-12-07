@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Turn a profile into a run: a run folder with run.sh, env.txt, log.txt, run.json, then start/stop it.
 
 Every run is a new process group started by the app. Nothing else is ever signalled, and nothing is

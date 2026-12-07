@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Start the real app (main.main, as the `open2gpu` launcher does), let it run, then quit it, and exit through
 Python's normal shutdown: the path where a bad Qt teardown order shows up as a crash after the window closed.
 

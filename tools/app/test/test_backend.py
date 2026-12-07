@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for the QML-facing backend, the window entry point, paths, brand and packaging.
 
 Offscreen Qt with the software renderer and a fake NVML: no window on any screen, no GPU call.

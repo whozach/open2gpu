@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Test only, never packaged: Python loads this at start when PYTHONPATH holds this folder. It lets the tests
 smoke-test a packaged copy of the app (an AppDir) through its own starter, without a GPU and without a window
 that stays open (test_backend.TestAppImage).

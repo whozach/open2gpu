@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Open2GPU benchmark runner. See README.md in this folder."""
 import os
 import sys

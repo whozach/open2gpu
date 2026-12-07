@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Title profiles (o2gapp/titles.py): format v1 of the render core (docs/title-profiles.md), the strict check
 against hostile files, import, export, and what the app does with an entry (shows it; passes only the file's
 path to a two-GPU launch; a refused title still starts, on one GPU). CPU only: files in a temporary home,

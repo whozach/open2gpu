@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Translations of the window's text.
 
 Every user-visible QML string goes through qsTr() (test/test_i18n.py finds any that does not). No translation

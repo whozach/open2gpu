@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Synthetic frame source for the self-test: writes a METRICS.md frame CSV with known pacing.
 
 It uses no GPU; it only proves the runner end to end (launch, sampling, frame reading, summary, compare).

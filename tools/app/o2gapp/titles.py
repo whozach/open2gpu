@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Title profiles: the render build's per-game list (AFR allowed, refused or untested; copy budget; rules;
 the detection run each entry comes from). Format version 1 belongs to the render core: docs/title-profiles.md
 (core/profile/title_profile.cpp is the reference loader). This module reads it with the same rules, so a file

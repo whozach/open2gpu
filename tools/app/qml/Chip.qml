@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Small status label with a dot. With maxWidth set (in a Flow, the Flow's width) a long text wraps instead of

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """NVML access through ctypes (stdlib only) and a 10 Hz two-GPU sampler.
 
 NVML policy (docs/nvml-policy.md, the same rule as core/link's GpuMonitor): GPUs are listed from sysfs in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """A fake NVML for tests and offscreen screenshots: no driver call, no GPU touched.
 
 mode: ok (two GPUs), one (only GPU0 visible), down (GPU1 raises on every sample),

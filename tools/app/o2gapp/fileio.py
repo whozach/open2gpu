@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Safe file writes and reads for the app's own files (profiles, settings, run records, reports).
 
 atomic_write() writes a hidden temporary file in the same folder, flushes it to disk, then renames it over

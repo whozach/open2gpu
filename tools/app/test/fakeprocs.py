@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """An in-memory process table that stands in for o2gapp.procs.LinuxProcesses in tests: nothing is started.
 
     fake = FakeProcesses()

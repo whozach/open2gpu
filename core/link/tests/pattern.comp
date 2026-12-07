@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #version 450
 // Writes a per-frame hash pattern into the frame image (stands in for "render").
 layout(local_size_x = 16, local_size_y = 16) in;

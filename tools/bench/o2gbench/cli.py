@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """o2g-bench: run a command, sample both GPUs at 10 Hz, read frame times, write a METRICS.md summary.
 
   o2g-bench gpus                                    list GPUs (index, name, PCI, free VRAM, link)

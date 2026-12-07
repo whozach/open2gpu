@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Frame-time readers. Everything is turned into one shape: Frames(present_ns, gpu, absolute, source).
 
 Supported inputs (auto-detected from the header):

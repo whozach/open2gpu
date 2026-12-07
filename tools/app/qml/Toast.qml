@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // One-line message that slides up, stays 3.5 s, and fades out.

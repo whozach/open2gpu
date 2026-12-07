@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Statistics for frame intervals and GPU samples (definitions in tools/bench/README.md).
 
 Definitions match the baseline harness where both exist (linear-interpolated percentiles; "1% low" =

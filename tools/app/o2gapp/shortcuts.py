@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Keyboard shortcuts: one list for the in-app Help (F1) and docs/app-design.md.
 
 A test checks that every `Shortcut { sequence: ... }` in the QML files is listed here and that the

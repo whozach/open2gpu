@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Export one run folder as a Markdown report that can be shared.
 
 The report holds what the run used and what it measured, and says "not measured" where the app has

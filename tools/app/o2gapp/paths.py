@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Where the app keeps its files, never inside the repo.
 
 Linux: the XDG base directories (~/.config, ~/.local/state, ~/.local/share, $XDG_RUNTIME_DIR).

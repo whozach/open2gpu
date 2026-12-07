@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The app's error log and the hooks that catch uncaught errors.
 
 Every uncaught Python error (main thread, Qt slot called from QML, or a worker thread) is written to

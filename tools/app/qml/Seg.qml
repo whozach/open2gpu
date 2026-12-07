@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Segmented control: options [{value, label}], the highlight slides to the chosen one.

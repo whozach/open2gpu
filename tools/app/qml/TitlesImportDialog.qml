@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Import title profiles: shows what the file holds (or every reason it is refused), then replaces the app's

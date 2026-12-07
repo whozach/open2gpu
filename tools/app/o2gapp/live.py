@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Live data: per-GPU samples from the bench runner's NVML sampler, and FPS from a run's frame CSV."""
 import collections
 import os

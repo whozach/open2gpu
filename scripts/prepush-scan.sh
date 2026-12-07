@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Scan tracked + staged files (and, with --history, every commit and every diff on every
 # branch) for personal data, team/tool names or secrets before pushing.
 # Usage: scripts/prepush-scan.sh [--history]   (run from anywhere inside the repo)

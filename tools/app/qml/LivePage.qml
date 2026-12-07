@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Live view: the current (or last) run, both GPUs, FPS and frame times.

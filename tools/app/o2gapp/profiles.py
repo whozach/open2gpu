@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Per-game profiles and app settings as plain TOML files, and the profile -> environment mapping."""
 import os
 import re

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Readable text tables for summaries and comparisons."""
 
 

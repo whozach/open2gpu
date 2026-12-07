@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Setup guide (first start): the steps to get Open2GPU running and what the app sees for each, now.

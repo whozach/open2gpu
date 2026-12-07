@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Checks of the Settings page: does each path point at something usable? File-system reads only
 (no program is started, no GPU or driver call: the second GPU is looked up in sysfs)."""
 import os

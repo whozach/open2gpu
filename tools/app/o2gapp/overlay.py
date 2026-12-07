@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Overlay data model (docs/overlay-design.md, option C): design-to-code step, no in-game drawing.
 
 The render build writes one record per presented frame to the frame CSV (`frame,present_ns,gpu`, plus

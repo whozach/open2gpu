@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // Flat button: primary (accent), secondary (outlined), danger (red text), quiet (text only).

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Setup guide (first start, the "Setup guide" page): the steps to get Open2GPU running, each with what
 the app can see right now.
 

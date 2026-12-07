@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Optional GPU guard around every GPU run.
 
 A guard is an executable with the interface `<guard> pre <dir>` / `<guard> post <dir>`:

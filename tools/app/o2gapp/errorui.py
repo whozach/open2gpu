@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The fallback error window (qml/ErrorWindow.qml): shown when the main window could not be built.
 
 It needs only Qt and this module, not the Backend (which may be what failed). Save diagnostics works

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The QML-facing object: profiles, settings, runs and live data as properties, actions as slots."""
 import os
 import re

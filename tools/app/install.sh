@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Install the Open2GPU app for the current user only (no root): a menu entry, the icon and a
 # `open2gpu` command in ~/.local/bin. Everything points at this folder, so run it again if the
 # folder moves. `./install.sh --uninstall` removes exactly those three files.

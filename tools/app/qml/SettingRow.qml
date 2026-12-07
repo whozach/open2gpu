@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import QtQuick
 
 // A labelled row: a title and a muted line on the left, one control on the right. When the row is
