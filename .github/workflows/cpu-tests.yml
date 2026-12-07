@@ -1,7 +1,8 @@
 # Open2GPU: CPU-only build and tests (no GPU, no Vulkan driver needed).
 # Builds core + afrtest with gcc and clang, runs ctest (unit, edge, soak,
 # pacer firewall, command-line, fuzz, report and docs tests), and the same
-# under AddressSanitizer + UndefinedBehaviorSanitizer and ThreadSanitizer.
+# under AddressSanitizer + UndefinedBehaviorSanitizer and ThreadSanitizer;
+# gcc and clang also check include hygiene (tools/ci/include-check.sh).
 # Same steps as tools/ci/cpu-matrix.sh, one variant per job.
 # SPDX-License-Identifier: MIT
 name: cpu-tests
@@ -32,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake g++ clang libvulkan-dev glslc python3
+            cmake g++ clang libclang-rt-dev libvulkan-dev glslc python3
       - name: Build and test (${{ matrix.variant }})
         env:
           JOBS: 4

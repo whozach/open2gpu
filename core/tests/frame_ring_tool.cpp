@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 
 int main(int argc, char** argv) {
     auto how = o2g::core::kDefaultRingRestart;

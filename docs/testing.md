@@ -76,8 +76,15 @@ every Qt test and still pass. Any skip other than the render build's source
 UndefinedBehaviorSanitizer, leaks checked, any report fails the test),
 `gcc-tsan`, `clang-tsan` (ThreadSanitizer, run with address randomization off
 for the process). The sanitizer variants also run `o2g_tick_study` and a
-120-minute `o2g_soak`. `.github/workflows/cpu-tests.yml` runs the same script,
-one variant per job.
+120-minute `o2g_soak`. `gcc` and `clang` build with `_FORTIFY_SOURCE=2`, as
+distribution compilers do by default, and also run the include check
+(`tools/ci/include-check.sh [CXX] [BUILD_DIR]`): every source and every header
+compiled alone, and `tools/ci/include_lint.py`, which fails when a file uses a
+standard name (`std::invalid_argument`, `uint64_t`, `std::move`, ...) without
+including its standard header itself or through a project header. Relying on
+one standard header to bring in another builds with one standard library and
+fails with another (the CI runner's gcc 13 and clang 18). `.github/workflows/cpu-tests.yml`
+runs the same script, one variant per job.
 
 `tools/ci/win-cross-check.sh <llvm-mingw>/bin [wine]` cross-builds the core
 parts without Vulkan, seven CPU test programs and two tools for Windows,

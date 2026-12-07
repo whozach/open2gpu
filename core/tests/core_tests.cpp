@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <random>
@@ -305,7 +306,7 @@ static void testDist() {
         int64_t now = 1'000'000'000;
         FrameLog log;
         const std::string dir = "/tmp/o2g-core-test-framelog";
-        std::system(("mkdir -p " + dir).c_str());
+        std::filesystem::create_directories(dir);
         log.open(dir + "/frames.csv", "", 10);
         for (size_t f = 0; f < n + 10; ++f) {
             now += int64_t(ln(rng) * 1e6) + (f % 5 == 0 ? 3'000'000 : 0);

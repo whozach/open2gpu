@@ -25,6 +25,7 @@ its options) and with the Vulkan loader pointed at no driver.
 ctest --test-dir build/afrtest                       # 17 tests (list: docs/testing.md)
 tools/ci/cpu-matrix.sh                               # gcc, clang, gcc-asan, clang-asan, gcc-tsan, clang-tsan
 tools/ci/cpu-matrix.sh gcc-asan clang-tsan           # some variants only
+tools/ci/include-check.sh g++ build/afrtest           # includes: each file alone, no standard header through another
 (cd tools/app && python3 -m unittest test.test_app test.test_backend)
 (cd tools/bench && python3 -m unittest discover -s tests -t .)
 tools/ci/win-cross-check.sh <llvm-mingw>/bin [wine]  # Windows cross build of the core (docs/portability.md)

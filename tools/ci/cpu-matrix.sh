@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Open2GPU: CPU-only compiler and sanitizer matrix for core + afrtest.
 # Builds each variant into build/matrix/<name> and runs its ctest (all CPU
-# only; the afrtest command-line tests run with no Vulkan driver).
+# only; the afrtest command-line tests run with no Vulkan driver). gcc and clang
+# also run the include check (tools/ci/include-check.sh).
 #
 # Usage: tools/ci/cpu-matrix.sh [variant ...]
 #   variants: gcc clang gcc-asan clang-asan gcc-tsan clang-tsan (default: all)
@@ -16,6 +17,9 @@ VARIANTS=("$@")
 [ ${#VARIANTS[@]} -eq 0 ] && VARIANTS=(gcc clang gcc-asan clang-asan gcc-tsan clang-tsan)
 
 WARN="-Wall -Wextra"
+# Release variants build hardened as distributions do (Ubuntu's compilers turn
+# this on by itself; it makes glibc mark results that must be used, e.g. system()).
+FORTIFY="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
 ASAN="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all"
 TSAN="-O1 -g -fno-omit-frame-pointer -fsanitize=thread"
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1}
@@ -26,8 +30,8 @@ rc=0
 summary=()
 for v in "${VARIANTS[@]}"; do
   case $v in
-    gcc)        cc=gcc;   cxx=g++;     flags="$WARN"; type=Release ;;
-    clang)      cc=clang; cxx=clang++; flags="$WARN"; type=Release ;;
+    gcc)        cc=gcc;   cxx=g++;     flags="$WARN $FORTIFY"; type=Release ;;
+    clang)      cc=clang; cxx=clang++; flags="$WARN $FORTIFY"; type=Release ;;
     gcc-asan)   cc=gcc;   cxx=g++;     flags="$WARN $ASAN"; type=Debug ;;
     clang-asan) cc=clang; cxx=clang++; flags="$WARN $ASAN"; type=Debug ;;
     gcc-tsan)   cc=gcc;   cxx=g++;     flags="$WARN $TSAN"; type=Debug ;;
@@ -62,6 +66,12 @@ for v in "${VARIANTS[@]}"; do
     if "${pre[@]}" "$d/core/o2g_tick_study" >"$d/tick_study.log" 2>&1 &&
        "${pre[@]}" "$d/core/o2g_soak" --minutes 120 >"$d/soak120.log" 2>&1; then extra=", study + soak 120 min pass"
     else extra=", study or soak 120 min FAIL (see $d/tick_study.log, soak120.log)"; rc=1; fi ;;
+  esac
+  # The plain variants also check include hygiene with their compiler (tools/ci/include-check.sh):
+  # each source and header compiled alone, and no standard name used through another standard header.
+  case $v in gcc|clang)
+    if "$ROOT/tools/ci/include-check.sh" "$cxx" "$d" >"$d/include-check.log" 2>&1; then extra=", include check pass"
+    else extra=", include check FAIL (see $d/include-check.log)"; rc=1; fi ;;
   esac
   summary+=("$v: build ok, $nw warnings, ctest $res ($tl)$extra")
 done
