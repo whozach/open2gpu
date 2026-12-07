@@ -136,8 +136,8 @@ First run: 155 tests, 45 did not pass. Bugs it found and that are fixed now:
 
 Now: 163 tests ran, 0 failed. 42 skipped: 30 start games through the Linux process backend (Windows
 refuses every start, section 2), 6 are run reports (the Scrubber gap below), 2 kill a child with SIGKILL,
-1 uses a FIFO, 1 needs the render build's source, 1 needs the render core's shared title profile cases
-(not in the tree yet), 1 needs a C++ compiler. 3 are expected failures, the
+1 uses a FIFO, 1 needs the render build's source, 1 needed the render core's shared title profile cases (not in the
+tree at that run; they are now, and the test runs), 1 needs a C++ compiler. 3 are expected failures, the
 known gaps below: when one is fixed, the script fails with "unexpected pass" until its mark is removed.
 
 Known gaps (expected failures or skips in Windows Python):
