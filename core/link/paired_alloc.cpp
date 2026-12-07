@@ -1,9 +1,8 @@
 // Open2GPU core/link: paired allocations. SPDX-License-Identifier: MIT
 #include "link/paired_alloc.h"
 
+#include "platform/host_memory.h"
 #include "vk/device.h"
-
-#include <sys/mman.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -163,9 +162,10 @@ PairedHostHeap::PairedHostHeap(const PairDeviceFns& a, const PairDeviceFns& b, s
     bytes_ = size_t(roundUp(std::max<size_t>(bytes, 1), align));
     // Our own anonymous read-write mapping: an import of it is never refused
     // (a refused import breaks the whole VkDevice, docs/P0-RESULTS.md).
-    void* p = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
-    if (p == MAP_FAILED) throw std::runtime_error("PairedHostHeap: mmap of " + std::to_string(bytes_) + " bytes failed");
-    base_ = p;
+    std::string err;
+    core::platform::HostMemory hm = core::platform::allocHostMemory(bytes_, false, &err);
+    if (!hm) throw std::runtime_error("PairedHostHeap: " + err);
+    base_ = hm.base;
     try {
         for (int i = 0; i < 2; ++i) {
             const PairDeviceFns& f = dev_[i];
@@ -217,7 +217,12 @@ void PairedHostHeap::release() {
             dev_[i].FreeMemory(dev_[i].device, mem_[i], nullptr);
             mem_[i] = VK_NULL_HANDLE;
         }
-    if (base_) munmap(base_, bytes_);
+    if (base_) {
+        core::platform::HostMemory hm;
+        hm.base = base_;
+        hm.bytes = bytes_;
+        core::platform::freeHostMemory(hm);
+    }
     base_ = nullptr;
 }
 

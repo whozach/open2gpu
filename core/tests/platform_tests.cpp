@@ -1,9 +1,12 @@
 // Open2GPU core: platform layer tests (CPU only): the wait algorithm on a fake
-// clock, counter conversions, the real clock and timer, file mappings.
+// clock, counter conversions, the real clock and timer, file mappings, host
+// memory for GPU imports.
 // SPDX-License-Identifier: MIT
 #include "platform/clock.h"
 #include "platform/file_map.h"
+#include "platform/host_memory.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -220,8 +223,54 @@ static void testFileMap(const fs::path& dir) {
     std::printf("file map: create, share between views, grow while mapped, never shrink, replace, refuse invalid\n");
 }
 
+static void testHostMemory() {
+    const size_t page = platform::pageSize();
+    CHECK(page >= 4096 && (page & (page - 1)) == 0);
+    const size_t align = platform::allocationAlignment();
+    CHECK(align >= page && align % page == 0);
+    std::string err;
+    platform::HostMemory none = platform::allocHostMemory(0, false, &err);
+    CHECK(!none && none.bytes == 0);
+    platform::freeHostMemory(none);  // safe on an empty block
+    // rounded up to whole pages, aligned, zeroed, writable to the last byte
+    for (size_t want : {size_t(1), page - 1, page, 3 * page + 5, size_t(3) * 1440 * 2560 * 4}) {
+        platform::HostMemory m = platform::allocHostMemory(want, false, &err);
+        CHECK(m && m.bytes >= want && m.bytes % page == 0 && m.bytes - want < page && !m.locked);
+        if (!m) continue;
+        CHECK(reinterpret_cast<uintptr_t>(m.base) % align == 0);
+        auto* b = static_cast<unsigned char*>(m.base);
+        size_t nonzero = 0;
+        for (size_t i = 0; i < m.bytes; i += 997) nonzero += b[i] != 0;
+        CHECK(nonzero == 0 && b[m.bytes - 1] == 0);
+        std::memset(b, 0xA5, m.bytes);
+        CHECK(b[0] == 0xA5 && b[m.bytes - 1] == 0xA5);
+        platform::freeHostMemory(m);
+        CHECK(!m && m.bytes == 0);
+    }
+    // a lock either holds or says why; the memory is usable either way
+    platform::HostMemory l = platform::allocHostMemory(64 * 1024, true, &err);
+    CHECK(l && (l.locked || !err.empty()));
+    const bool held = l.locked;
+    if (l) {
+        static_cast<unsigned char*>(l.base)[l.bytes - 1] = 1;
+        platform::freeHostMemory(l);
+    }
+    std::printf("host memory: page %zu, alignment %zu, 64 KiB lock %s\n", page, align,
+                held ? "held" : ("not held (" + err + ")").c_str());
+    // many blocks at once, freed in another order
+    std::vector<platform::HostMemory> v;
+    for (int i = 0; i < 16; ++i) v.push_back(platform::allocHostMemory(size_t(i + 1) * page));
+    for (size_t i = 0; i < v.size(); ++i) CHECK(v[i] && v[i].bytes == (i + 1) * page);
+    for (size_t i = 0; i < v.size(); i += 2) platform::freeHostMemory(v[i]);
+    for (size_t i = 1; i < v.size(); i += 2) platform::freeHostMemory(v[i]);
+    size_t left = 0;
+    for (auto& m : v) left += m.base != nullptr;
+    CHECK(left == 0);
+}
+
 int main() {
     testWaitFakeClock();
+    testHostMemory();
     testConversions();
     testRealClock();
     std::mt19937_64 rng(uint64_t(platform::wallClockNs()) ^ platform::processId());

@@ -2,6 +2,7 @@
 #include "link/frame_link.h"
 
 #include "metrics/submit_trace.h"
+#include "platform/host_memory.h"
 #include "vk/check.h"
 #include "vk/clock.h"
 #ifndef O2G_LINK_NO_CORE
@@ -15,7 +16,6 @@
 #include <windows.h>
 #undef CreateSemaphore  // LinkFns::CreateSemaphore, not the Win32 macro
 #else
-#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -64,22 +64,13 @@ bool hostQueryReset(const Device& d) { return d.hostQueryResetEnabled(); }
 
 // Page-aligned, read-write, zeroed host memory of our own (never refused by
 // the host-pointer import). nullptr on failure.
-void* hostAlloc(size_t bytes) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
-    return p == MAP_FAILED ? nullptr : p;
-#endif
-}
+void* hostAlloc(size_t bytes) { return core::platform::allocHostMemory(bytes).base; }
 
 void hostFree(void* p, size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    VirtualFree(p, 0, MEM_RELEASE);
-#else
-    munmap(p, bytes);
-#endif
+    core::platform::HostMemory m;
+    m.base = p;
+    m.bytes = bytes;
+    core::platform::freeHostMemory(m);
 }
 
 bool syncFdSupported(const Device& d, bool exportIt) {

@@ -27,12 +27,16 @@ mkdir -p "$OUT/obj"
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -I"$R/core" -I"$R/core/tests")
 SRC=(afr/pacer.cpp afr/show_pacer.cpp afr/tick_pacer.cpp afr/latest_ready.cpp afr/split.cpp
      metrics/dist.cpp metrics/frame_log.cpp metrics/frame_ring.cpp metrics/submit_trace.cpp
-     platform/clock.cpp platform/file_map.cpp)
+     platform/clock.cpp platform/dynlib.cpp platform/file_map.cpp platform/host_memory.cpp)
 TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests tick_study)
 TOOLS=(frame_ring_tool wait_jitter)  # built, run below (not pass/fail tests)
 # Vulkan parts: syntax check only (no Vulkan loader in the cross build).
 VKSRC=(core/vk/check.cpp core/vk/instance.cpp core/vk/device.cpp core/vk/resources.cpp
-       core/afr/cpu_transport.cpp core/link/keep_alive.cpp tools/afrtest/src/main.cpp)
+       core/afr/cpu_transport.cpp core/link/keep_alive.cpp core/link/frame_link.cpp core/link/paired_alloc.cpp
+       core/link/link_device.cpp core/link/present.cpp core/link/teardown.cpp tools/afrtest/src/main.cpp)
+# The link's GPU monitor and health sources need no Vulkan: built and tested
+# against a fake NVML DLL (core/link/tests/fake_nvml.cpp), never a real one.
+LINKSRC=(link/gpu_monitor.cpp link/link_health.cpp)
 fail=0 warn=0
 objs=()
 for s in "${SRC[@]}"; do
@@ -53,6 +57,25 @@ for t in "${TESTS[@]}" "${TOOLS[@]}"; do
   [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
   echo "ok   build o2g_$t.exe"
 done
+lobjs=()
+for s in "${LINKSRC[@]}"; do
+  o="$OUT/obj/$(basename "$s" .cpp).o"
+  if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -c "$R/core/$s" -o "$o" 2>&1); then
+    echo "FAIL compile core/$s"; echo "$log" | grep -E "error" | head -5; fail=1; continue
+  fi
+  w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+  [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+  lobjs+=("$o")
+  echo "ok   compile core/$s"
+done
+if log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -shared -static "$R/core/link/tests/fake_nvml.cpp" -o "$OUT/o2g_fake_nvml.dll" 2>&1) &&
+   log2=$(nice -n 19 "$CXX" "${FLAGS[@]}" -static -pthread "$R/core/link/tests/health_unit.cpp" "${lobjs[@]}" "${objs[@]}" \
+          -o "$OUT/o2g_link_health_unit.exe" 2>&1); then
+  w=$(printf '%s\n%s\n' "$log" "$log2" | grep -c "warning:"); warn=$((warn + w))
+  echo "ok   build o2g_fake_nvml.dll, o2g_link_health_unit.exe"
+else
+  echo "FAIL build the link health test"; printf '%s\n%s\n' "$log" "${log2:-}" | grep -E "error" | head -5; fail=1
+fi
 VKH=${VULKAN_INCLUDE:-/usr/include}
 if [ -f "$VKH/vulkan/vulkan.h" ]; then
   # Only the Vulkan headers, not the rest of the host's include folder.
@@ -94,6 +117,12 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
     if [ "$rc" = 0 ]; then echo "ok   run o2g_$t.exe: $(echo "$out" | grep -v '^\s*$' | tail -1)"
     else echo "FAIL run o2g_$t.exe (rc $rc)"; echo "$out" | grep -E "FAIL|error" | head -8; fail=1; fi
   done
+  # The link health test against the fake NVML DLL, named by a path (a bare
+  # name would be searched in the system folder only).
+  out=$(run "$OUT/o2g_link_health_unit.exe" "Z:$OUT/o2g_fake_nvml.dll" 2>&1); rc=$?
+  out=$(echo "$out" | tr -d '\r')
+  if [ "$rc" = 0 ]; then echo "ok   run o2g_link_health_unit.exe: $(echo "$out" | grep -v '^\s*$' | tail -1)"
+  else echo "FAIL run o2g_link_health_unit.exe (rc $rc)"; echo "$out" | grep -E "FAIL|error" | head -8; fail=1; fi
   # The Python ring reader (run here, on the host) against rings the Windows writer makes under Wine.
   if command -v python3 >/dev/null; then
     tool="$OUT/ring-tool-wine.sh"

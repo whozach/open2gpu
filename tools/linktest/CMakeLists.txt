@@ -29,7 +29,7 @@ endforeach()
 
 add_executable(linktest
   src/main.cpp src/import.cpp src/bw.cpp src/sync.cpp
-  src/p0/link_vk.cpp src/p0/host_shared.cpp ${CORE_DIR}/link/gpu_monitor.cpp
+  src/p0/link_vk.cpp src/p0/host_shared.cpp ${CORE_DIR}/link/gpu_monitor.cpp ${CORE_DIR}/platform/dynlib.cpp ${CORE_DIR}/platform/clock.cpp
   ${SHADER_INCS})
 target_include_directories(linktest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CORE_DIR} ${SHADER_OUT})
 target_link_libraries(linktest PRIVATE Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS})

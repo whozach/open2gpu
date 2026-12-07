@@ -18,7 +18,8 @@ set(O2G_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 find_package(Threads REQUIRED)
 add_library(VkLayer_open2gpu_afr SHARED src/afr_layer.cpp
   ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/link_device.cpp
-  ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp)
+  ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp
+  ${O2G_CORE_DIR}/platform/host_memory.cpp)
 target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
 target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LINK_NO_CORE)
 target_link_libraries(VkLayer_open2gpu_afr PRIVATE Threads::Threads)

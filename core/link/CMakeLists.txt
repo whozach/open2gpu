@@ -7,6 +7,7 @@ add_library(o2g_link STATIC
   frame_link.cpp
   gpu_monitor.cpp
   keep_alive.cpp
+  link_health.cpp
   link_device.cpp
   teardown.cpp
   present.cpp
@@ -49,10 +50,24 @@ endif()
 option(O2G_LINK_UNIT "Build the GPU-free link unit test" ON)
 if(O2G_LINK_UNIT)
   enable_testing()
-  add_executable(o2g_link_unit tests/teardown_unit.cpp frame_link.cpp link_device.cpp keep_alive.cpp teardown.cpp ../vk/check.cpp ../metrics/submit_trace.cpp ../platform/clock.cpp)
+  add_executable(o2g_link_unit tests/teardown_unit.cpp frame_link.cpp link_device.cpp keep_alive.cpp teardown.cpp ../vk/check.cpp ../metrics/submit_trace.cpp ../platform/clock.cpp ../platform/host_memory.cpp)
   target_compile_definitions(o2g_link_unit PRIVATE O2G_LINK_NO_CORE)
   target_include_directories(o2g_link_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS})
   target_link_libraries(o2g_link_unit PRIVATE Threads::Threads)
   target_compile_options(o2g_link_unit PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   add_test(NAME o2g_link_unit COMMAND o2g_link_unit)
+
+  # Link health sources, the NVML loader and the GPU monitor against a fake
+  # NVML library and a fake sysfs tree. Not linked to libvulkan or NVML; the
+  # test loads only the fake (never the system's NVML).
+  add_library(o2g_fake_nvml SHARED tests/fake_nvml.cpp)
+  set_target_properties(o2g_fake_nvml PROPERTIES CXX_VISIBILITY_PRESET hidden)
+  target_compile_options(o2g_fake_nvml PRIVATE -Wall -Wextra)
+  add_executable(o2g_link_health_unit tests/health_unit.cpp link_health.cpp gpu_monitor.cpp
+    ../platform/dynlib.cpp ../platform/clock.cpp)
+  target_include_directories(o2g_link_health_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+  target_link_libraries(o2g_link_health_unit PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  target_compile_options(o2g_link_health_unit PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_dependencies(o2g_link_health_unit o2g_fake_nvml)
+  add_test(NAME o2g_link_health_unit COMMAND o2g_link_health_unit $<TARGET_FILE:o2g_fake_nvml>)
 endif()

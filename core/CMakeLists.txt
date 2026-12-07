@@ -33,10 +33,12 @@ add_library(o2g_core STATIC
   metrics/frame_ring.cpp
   metrics/submit_trace.cpp
   platform/clock.cpp
-  platform/file_map.cpp)
+  platform/dynlib.cpp
+  platform/file_map.cpp
+  platform/host_memory.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads)
+target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_features(o2g_core PUBLIC cxx_std_17)
 target_compile_options(o2g_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 

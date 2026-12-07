@@ -1,0 +1,147 @@
+// Open2GPU core/link tests: a fake NVML library (CPU only, no GPU, no driver).
+// SPDX-License-Identifier: MIT
+//
+// Exports the NVML functions core/link/gpu_monitor.cpp loads, answering for
+// the devices a test sets up with o2gFakeNvmlSet(), and counts the calls per
+// device (o2gFakeNvmlCalls) so a test can check how often a GPU was queried.
+#include <map>
+#include <mutex>
+#include <string>
+
+#ifdef _WIN32
+#define FAKE_API extern "C" __declspec(dllexport)
+#else
+#define FAKE_API extern "C" __attribute__((visibility("default")))
+#endif
+
+namespace {
+struct Dev {
+    unsigned gen = 0, width = 0, maxGen = 0, maxWidth = 0, replays = 0;
+    unsigned util = 0, powerMw = 0;
+    unsigned long long memTotal = 0, memUsed = 0;
+    unsigned calls = 0;
+};
+struct State {
+    std::mutex mu;
+    std::map<std::string, Dev> devs;  // NVML bus id ("00000000:0a:00.0") -> device
+    bool failInit = false;
+    int inits = 0;
+};
+State& st() {
+    static State s;
+    return s;
+}
+constexpr int kOk = 0, kUninit = 1, kInvalid = 2, kNotFound = 6;
+Dev* dev(void* h) { return static_cast<Dev*>(h); }
+struct NvmlMemory {
+    unsigned long long total, free, used;
+};
+struct NvmlUtil {
+    unsigned int gpu, memory;
+};
+template <class F>
+int onDev(void* h, F f) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!h) return kInvalid;
+    ++dev(h)->calls;
+    f(*dev(h));
+    return kOk;
+}
+}  // namespace
+
+// ---- test control ----------------------------------------------------------
+FAKE_API void o2gFakeNvmlReset() {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.devs.clear();
+    s.failInit = false;
+}
+FAKE_API void o2gFakeNvmlFailInit(int fail) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.failInit = fail != 0;
+}
+// Adds or updates a device. busId in NVML's form ("00000000:0a:00.0").
+FAKE_API void o2gFakeNvmlSet(const char* busId, unsigned gen, unsigned width, unsigned maxGen, unsigned maxWidth,
+                             unsigned replays) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    Dev& d = s.devs[busId];
+    d.gen = gen;
+    d.width = width;
+    d.maxGen = maxGen;
+    d.maxWidth = maxWidth;
+    d.replays = replays;
+    d.util = 40;
+    d.powerMw = 123000;
+    d.memTotal = 16ull << 30;
+    d.memUsed = 1ull << 30;
+}
+FAKE_API void o2gFakeNvmlRemove(const char* busId) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.devs.erase(busId);
+}
+// Calls that reached the device (handle lookups included).
+FAKE_API unsigned o2gFakeNvmlCalls(const char* busId) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    auto it = s.devs.find(busId);
+    return it == s.devs.end() ? 0 : it->second.calls;
+}
+
+// ---- NVML ------------------------------------------------------------------
+FAKE_API int nvmlInit_v2() {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (s.failInit) return 9;  // NVML_ERROR_DRIVER_NOT_LOADED
+    ++s.inits;
+    return kOk;
+}
+FAKE_API int nvmlShutdown() {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    --s.inits;
+    return kOk;
+}
+FAKE_API int nvmlDeviceGetHandleByPciBusId_v2(const char* busId, void** out) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!busId || !out) return kInvalid;
+    auto it = s.devs.find(busId);
+    if (it == s.devs.end()) return kNotFound;
+    ++it->second.calls;
+    *out = &it->second;
+    return kOk;
+}
+FAKE_API int nvmlDeviceGetMemoryInfo(void* h, NvmlMemory* m) {
+    return onDev(h, [&](Dev& d) { *m = {d.memTotal, d.memTotal - d.memUsed, d.memUsed}; });
+}
+FAKE_API int nvmlDeviceGetUtilizationRates(void* h, NvmlUtil* u) {
+    return onDev(h, [&](Dev& d) { *u = {d.util, 0}; });
+}
+FAKE_API int nvmlDeviceGetPcieThroughput(void* h, int counter, unsigned* v) {
+    return onDev(h, [&](Dev&) { *v = counter == 0 ? 1000u : 2000u; });
+}
+FAKE_API int nvmlDeviceGetPowerUsage(void* h, unsigned* mw) {
+    return onDev(h, [&](Dev& d) { *mw = d.powerMw; });
+}
+FAKE_API int nvmlDeviceGetCurrPcieLinkGeneration(void* h, unsigned* v) {
+    return onDev(h, [&](Dev& d) { *v = d.gen; });
+}
+FAKE_API int nvmlDeviceGetCurrPcieLinkWidth(void* h, unsigned* v) {
+    return onDev(h, [&](Dev& d) { *v = d.width; });
+}
+FAKE_API int nvmlDeviceGetMaxPcieLinkGeneration(void* h, unsigned* v) {
+    return onDev(h, [&](Dev& d) { *v = d.maxGen; });
+}
+FAKE_API int nvmlDeviceGetMaxPcieLinkWidth(void* h, unsigned* v) {
+    return onDev(h, [&](Dev& d) { *v = d.maxWidth; });
+}
+FAKE_API int nvmlDeviceGetPcieReplayCounter(void* h, unsigned* v) {
+    return onDev(h, [&](Dev& d) { *v = d.replays; });
+}
