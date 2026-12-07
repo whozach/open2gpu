@@ -176,7 +176,11 @@ def plan(p, s, now=None, check=True, display_hz=0):
     shown.update(profiles.render_env(p, s, frames_csv or None, display_hz=display_hz))
     if p.kind == "test" and not p.enabled:
         shown["O2G_FRAMES_CSV"] = frames_csv     # the fork logs frames even with AFR off
-    lines = ["#!/bin/sh", f"# Open2GPU: the program part of profile '{p.name}' ({p.kind}); run.sh starts it.", "set -u"]
+    lines = ["#!/bin/sh", f"# Open2GPU: the program part of profile '{p.name}' ({p.kind}); run.sh starts it.", "set -u",
+             # Stop sends SIGTERM to the whole group. This shell outlives it and waits for its program, so run.sh
+             # (and the guard's post check) go on only once the program is gone, after a SIGKILL if it ignores
+             # SIGTERM. A handler, not '' (ignore): an ignored signal would stay ignored in the program.
+             "trap ':' TERM INT HUP"]
     prefix = wineserver = ""
     q = shlex.quote
     extra = shlex.split(p.args)

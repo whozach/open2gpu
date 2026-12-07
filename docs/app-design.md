@@ -191,6 +191,8 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 5. The game runs in its own process group with its output in `<run>/log.txt`. Closing the app does not
    stop it; the app finds the run again from the run record. Stop sends SIGTERM to that group, then
    SIGKILL after 5 s, and runs `wineserver -k` for the run's own prefix. Nothing is killed by name.
+   `game.sh` outlives the SIGTERM and waits for its program, so with a GPU guard the post check runs only
+   once the program is gone (after the SIGKILL when it ignores SIGTERM), not while it may still hold a GPU.
 
 ## 5. What the app must never do
 
@@ -263,7 +265,9 @@ record) in `$XDG_STATE_HOME/open2gpu/runs/`; Wine prefixes the app makes in
 | no data | NVML missing or cannot open | amber line | allowed |
 
   `run.sh` also checks the stop file itself when it starts, and the GPU guard wraps every run
-  (section 4 of the app README).
+  (section 4 of the app README). A run that is already going when `GPU_STOP` appears is not stopped by
+  the app (it never signals a process on its own): readings pause, no new run starts, and Stop still works
+  with the guard's post check (`test/test_e2e.py`, `test_gpu_stop_mid_run`).
 - Frames: the run's `frames.csv` (`frame,present_ns,gpu,...`, the format of `core/metrics/frame_log.h`) is read from
   where it was last read every 250 ms; FPS and frame times use the last 1 s and 5 s.
 - A run with Open2GPU off writes no frame CSV, so the Live screen shows GPU data only and says so.
@@ -325,7 +329,16 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
   `GPU_STOP`), every page at 1.5x and 2x scale in the smallest window, the command line, paths, install
   in a temporary home, packaging files, the error panel and fallback window, screen-reader names and
-  roles of every control, theme contrast, and the Windows folder layout (simulated).
+  roles of every control, theme contrast, the Windows folder layout (simulated), and the AppImage recipe
+  (AppDir layout, its starter offscreen with NVML blocked, no personal path inside).
+- `test/test_i18n.py`: every user-visible QML string inside `qsTr()`, and every page, dialog and panel in
+  the pseudo-locale (`OPEN2GPU_PSEUDO_LOCALE=1`: `[[ ]]`, 30 % longer) at 1040x620, scale 1 and 2, scrolled
+  top to bottom: no cut, elided or overlapping text, nothing untranslated, no QML warning (`test/pseudoshot.py`).
+- `test/test_e2e.py`: a profile of every launch kind (native, Wine, Proton's Wine, hidden through gamescope,
+  the smoke test) started through the Launch slot with stand-in Wine, wineserver, gamescope and guard and a
+  CPU-only game: run to the end, stopped, crashed (SIGSEGV), hung (ignores SIGTERM, with a child: only its
+  own processes end, an identical program outside the app keeps running), and `GPU_STOP` appearing
+  mid-run; the run folder, run record, toasts and report are checked each time.
 - `test/snap.py`: offscreen screenshots of any page and state for review (fake GPU data);
   `test/fakegame.py` is a CPU-only stand-in game that writes a frame log.
 

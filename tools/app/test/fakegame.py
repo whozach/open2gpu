@@ -5,8 +5,13 @@ Writes the frame CSV the render build would write ($O2G_FRAMES_CSV: frame,presen
 60 frames a second, alternating GPUs by $O2G_SPLIT (default 2:3), for the given number of seconds,
 then exits with the given code.
 
-    fakegame.py [seconds=5] [exit_code=0]
+    fakegame.py [seconds=5] [exit_code=0|segv|hang]
+
+segv: after the frames it crashes (SIGSEGV, as a game that segfaults). hang: after the frames it stops
+writing, ignores SIGTERM and waits forever with one child of its own that ignores SIGTERM too: a stuck game
+that only SIGKILL ends. The pids of both go to $FAKEGAME_PIDS when set.
 """
+import signal
 import os
 import sys
 import time
@@ -14,7 +19,8 @@ import time
 
 def main():
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 5.0
-    rc = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    mode = sys.argv[2] if len(sys.argv) > 2 else "0"
+    rc = int(mode) if mode.lstrip("-").isdigit() else 0
     path = os.environ.get("O2G_FRAMES_CSV", "")
     a, b = (int(x) for x in (os.environ.get("O2G_SPLIT", "2:3") or "2:3").split(":"))
     pattern = [0] * a + [1] * b
@@ -33,6 +39,21 @@ def main():
     if f:
         f.close()
     print(f"fakegame: {n} frames", flush=True)
+    if mode == "segv":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))     # no core file for a made-up crash
+        os.kill(os.getpid(), signal.SIGSEGV)
+    if mode == "hang":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, "
+                                  "signal.SIG_IGN); time.sleep(600)"])
+        if os.environ.get("FAKEGAME_PIDS"):
+            with open(os.environ["FAKEGAME_PIDS"], "w") as p:
+                p.write(f"{os.getpid()} {child.pid}\n")
+        print("fakegame: hanging", flush=True)
+        while True:
+            time.sleep(1)
     return rc
 
 
