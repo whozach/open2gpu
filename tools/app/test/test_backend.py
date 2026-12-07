@@ -55,10 +55,17 @@ class TestBackend(Base):
         self.b = Backend(reduced_motion=True)
 
     def tearDown(self):
-        self.b.shutdown()
+        self.drop_backend()
         from o2gapp import live
         live.Nvml = self._nvml
         super().tearDown()
+
+    def drop_backend(self):
+        """Shut the backend down and delete it here, in the main thread. Left to Python's garbage collector,
+        it can be deleted later from another thread (a GPU sampler's), and a Qt timer of a later test then
+        fires on a dead object: the app tests' rare segfault."""
+        from o2gapp import main
+        main.close_window(self.qapp, {"backend": self.b})
 
     def test_profile_slots_roundtrip(self):
         d = self.b.newProfile("native")
@@ -133,7 +140,7 @@ class TestBackend(Base):
 
     def test_gpu1_without_nvml_reaches_the_window_as_link_only(self):
         from fakegpu import FakeNvml
-        self.b.shutdown()
+        self.drop_backend()
         FakeNvml.mode = "sysfs1"
         try:
             from o2gapp.backend import Backend
@@ -153,6 +160,13 @@ class TestBackend(Base):
             self.assertEqual(self.b.gpuState["state"], "ok")
         finally:
             FakeNvml.mode = "ok"
+
+    def test_shutdown_stops_every_timer(self):
+        from PySide6.QtCore import QTimer
+        timers = self.b.findChildren(QTimer)
+        self.assertTrue(timers and any(tm.isActive() for tm in timers))
+        self.b.shutdown()
+        self.assertEqual([tm.interval() for tm in timers if tm.isActive()], [])
 
     def test_export_report_slot(self):
         from o2gapp import launcher, paths
@@ -362,7 +376,7 @@ class TestKeyboard(Base):
         chain = self.chain(ctrls[0])
         missing = [c for c in ctrls if c not in chain]
         self.assertEqual(missing, [], f"{name}: not reachable with Tab: " +
-                         ", ".join(f"{c.metaObject().className()} {c.property('text') or ''}" for c in missing))
+                         ", ".join(f"{class_name(c)} {c.property('text') or ''}" for c in missing))
         return ctrls, chain
 
     def test_every_page_every_control(self):
@@ -399,7 +413,7 @@ class TestKeyboard(Base):
         from PySide6.QtGui import QKeyEvent
         self.js(self.win, "go(0)")
         self.pump(400)
-        segs = [c for c in self.controls() if c.metaObject().className().startswith("Seg")]
+        segs = [c for c in self.controls() if class_name(c).startswith("Seg")]
         self.assertTrue(segs)
         seg = segs[0]                                # the launch kind: Windows | Linux | Smoke test
         before = seg.property("value")
@@ -556,7 +570,7 @@ class TestKeyboard(Base):
     def accessible(self, item):
         from PySide6.QtGui import QAccessible
         i = QAccessible.queryAccessibleInterface(item)
-        self.assertIsNotNone(i, item.metaObject().className())
+        self.assertIsNotNone(i, class_name(item))
         return i
 
     def check_names(self, where):
@@ -568,7 +582,7 @@ class TestKeyboard(Base):
             i = self.accessible(c)
             name = i.text(QAccessible.Text.Name).strip()
             if not name or name.endswith(":") or i.role() not in ok:
-                out.append(f"{c.metaObject().className()} role={i.role()} name={name!r}")
+                out.append(f"{class_name(c)} role={i.role()} name={name!r}")
         self.assertEqual(out, [], where)
         return len(self.controls())
 
@@ -651,6 +665,19 @@ class TestKeyboard(Base):
         self.pump(200)
         self.assertEqual(self.js(self.win, "page"), 3)
         self.assertEqual(self.warns, [])
+
+def class_name(obj):
+    """obj.metaObject().className() without keeping a Python wrapper of the meta-object. A QML item's
+    meta-object lives on the heap and dies with the item, but PySide keeps its wrapper in the address map:
+    a later item allocated at that address then comes back from childItems() as a stale QMetaObject (the
+    rare "'QMetaObject' object has no attribute 'isVisible'" error in TestKeyboard)."""
+    import shiboken6
+    mo = obj.metaObject()
+    try:
+        return mo.className()
+    finally:
+        shiboken6.invalidate(mo)
+
 
 def QObject_():
     from PySide6.QtCore import QObject

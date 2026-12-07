@@ -578,4 +578,8 @@ class Backend(QObject):
         return snap
 
     def shutdown(self):
+        """Stop the GPU sampler and this object's timers. A Backend that is shut down but not yet deleted
+        (shiboken6.delete, main.close_window) has no timer left that could fire on a dead object."""
         self.sampler.stop()
+        self._frame_timer.stop()
+        self._slow_timer.stop()

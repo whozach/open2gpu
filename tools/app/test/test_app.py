@@ -623,6 +623,22 @@ class TestGpuState(Base):
         self.Fake.release()
         super().tearDown()
 
+    def test_no_sample_reaches_a_receiver_after_stop(self):
+        from o2gapp import live
+
+        def gone(rows):                       # what a deleted backend's signal does
+            raise RuntimeError("Signal source has been deleted")
+        s = live.GpuSampler(gone, nvml_factory=self.Fake)
+        with self.assertRaises(RuntimeError):
+            s._emit([{"index": 0}])
+        s.stop()
+        s._emit([{"index": 0}])               # stopped: dropped, nothing raised
+        got = []
+        s2 = live.GpuSampler(got.append, nvml_factory=self.Fake)
+        s2.stop()
+        s2._emit([{"index": 0}])
+        self.assertEqual(got, [])
+
     def sampler(self, stop_file=""):
         from o2gapp import live
         s = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: stop_file,

@@ -96,6 +96,17 @@ class GpuSampler:
     def stop(self):
         self._stop.set()
 
+    def _emit(self, rows):
+        """Hand rows to on_sample, unless the sampler was stopped: its receiver (the app's backend) may be
+        deleted right after stop(), while this thread still finishes its last read."""
+        if self._stop.is_set():
+            return
+        try:
+            self.on_sample(rows)
+        except RuntimeError:
+            if not self._stop.is_set():
+                raise
+
     def _call(self, fn, *a):
         self._busy_since = time.monotonic()
         try:
@@ -116,7 +127,7 @@ class GpuSampler:
                                "max_gen": gen or 0, "max_width": width or 0,
                                "nvml": bool(has(i)) if has else True})
             self.static, self.error = static, ""
-            self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
+            self._emit([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
         except Exception as e:
             self.nv, self.error = None, t("gpu.no_nvml", reason=e)
 
@@ -130,7 +141,7 @@ class GpuSampler:
             if self.stop_set():
                 if not self.paused:
                     self.paused = True
-                    self.on_sample([dict(st, util_pct=-1, mem_used_mib=-1, paused=True) for st in self.static])
+                    self._emit([dict(st, util_pct=-1, mem_used_mib=-1, paused=True) for st in self.static])
                 self._stop.wait(self.interval)
                 continue
             self.paused = False
@@ -159,7 +170,7 @@ class GpuSampler:
                     failed.add(st["index"])
                     rows.append(dict(st, util_pct=-1, mem_used_mib=-1, down=True))
             self.failed = failed
-            self.on_sample(rows)
+            self._emit(rows)
             self._stop.wait(max(0.05, self.interval - (time.monotonic() - t0)))
 
 
