@@ -1805,6 +1805,176 @@ class TestErrorLog(Base):
         self.assertEqual(len(self.shown), 1)
 
 
+class TestProcessBackend(Base):
+    """The Runner through the process interface (o2gapp/procs.py), with the in-memory fake
+    (test/fakeprocs.py): no process is started, so stop, kill and leftover handling are exact."""
+
+    def setUp(self):
+        super().setUp()
+        from fakeprocs import FakeProcesses
+        from o2gapp import launcher, profiles
+        self.fake = FakeProcesses()
+        self.changes = []
+        self.r = launcher.Runner(on_change=self.changes.append, backend=self.fake)
+        self.p = profiles.Profile(id="game", name="Game", kind="native", command="true", enabled=False)
+        self.launcher, self.profiles = launcher, profiles
+
+    def start(self):
+        pl = self.launcher.plan(self.p, self.profiles.Settings())
+        self.assertEqual(pl.errors, [])
+        return pl, self.r.start(pl, self.p)
+
+    def settle(self, cond, t=3.0):
+        end = time.time() + t
+        while time.time() < end and not cond():
+            time.sleep(0.01)
+        return cond()
+
+    def test_start_and_end(self):
+        pl, rec = self.start()
+        argv, env, cwd, log = self.fake.spawned[0]
+        self.assertEqual(argv, ["sh", str(pl.run_dir / "run.sh")])
+        self.assertEqual((cwd, log), (str(pl.run_dir), str(pl.run_dir / "log.txt")))
+        self.assertEqual(env, pl.env)
+        for f in ("run.sh", "game.sh", "env.txt", "argv.txt", "run.json"):
+            self.assertTrue((pl.run_dir / f).is_file(), f)
+        self.assertEqual(rec["pid_start"], self.fake.start_time(rec["pid"]))
+        self.assertTrue(self.r.alive(rec))
+        self.fake.exit(rec["pid"], 3)
+        self.assertTrue(self.settle(lambda: not self.r.active()))
+        rec = self.launcher.read_record(pl.run_dir)
+        self.assertEqual((rec["state"], rec["exit_code"]), ("ended", 3))
+        self.assertEqual(self.changes[-1]["state"], "ended")
+
+    def test_stop_ends_the_group_then_kills_what_ignored_it(self):
+        pl, rec = self.start()
+        lead = rec["pid"]
+        game = self.fake.child(lead, "game")
+        reaper = self.fake.child(lead, "gamescope-reaper", ignores_term=True)
+        grand = self.fake.child(game, "helper")
+        self.assertTrue(self.r.stop(rec, grace=0.2))
+        self.assertTrue(self.settle(lambda: not self.r.active() and not self.fake.running(reaper)))
+        codes = {pid: self.fake.table[pid].code for pid in (lead, game, reaper, grand)}
+        self.assertEqual(codes, {lead: -15, game: -15, reaper: -9, grand: -15})
+        kinds = [e[0] if e[0] != "signal" else ("hard" if e[2] else "soft") for e in self.fake.log
+                 if e[0] != "signal" or e[1]]                    # signals that named a process
+        self.assertEqual(kinds, ["spawn", "end_group", "soft", "hard"])
+        self.assertEqual(self.launcher.read_record(pl.run_dir)["state"], "stopped")
+
+    def test_guard_post_check_is_not_killed(self):
+        pl, rec = self.start()
+        lead = rec["pid"]
+        rec["guard"] = str(self.root / "guard.sh")          # run.sh traps SIGTERM to run the guard's post check
+        self.fake.table[lead].ignores_term = True
+        game = self.fake.child(lead, "game", ignores_term=True)
+        self.r.stop(rec, grace=0.1)
+        self.assertTrue(self.settle(lambda: not self.fake.running(game)))
+        time.sleep(0.1)
+        self.assertTrue(self.fake.running(lead))            # left to finish the post check
+        self.fake.exit(lead, 0)
+        self.assertTrue(self.settle(lambda: not self.r.active()))
+
+    def test_wine_services_of_an_app_prefix_end_with_the_run(self):
+        from o2gapp import paths
+        pl, rec = self.start()
+        lead = rec["pid"]
+        rec["prefix"] = str(paths.prefixes_dir() / "game")
+        wine = [self.fake.service(lead, n) for n in ("winedevice.exe", "wineserver", "explorer.exe")]
+        other = self.fake.service(lead, "bash")                 # same session, not Wine: kept
+        self.fake.exit(lead, 0)
+        self.assertTrue(self.settle(lambda: not self.r.active()))
+        self.assertEqual([self.fake.running(w) for w in wine], [False, False, False])
+        self.assertTrue(self.fake.running(other))
+
+    def test_prefix_outside_the_app_folder_is_never_touched(self):
+        pl, rec = self.start()
+        rec["prefix"] = str(self.root / "someone-elses-prefix")
+        svc = self.fake.service(rec["pid"], "winedevice.exe")
+        self.fake.exit(rec["pid"], 0)
+        self.assertTrue(self.settle(lambda: not self.r.active()))
+        self.assertTrue(self.fake.running(svc))
+
+    def test_reused_pid_is_never_signalled(self):
+        pl, rec = self.start()
+        kid = self.fake.child(rec["pid"], "game")
+        old = self.fake.table[kid].start
+        self.fake.reuse(kid)                                     # the pid now belongs to another process
+        self.fake.signal_exact([(kid, old)], hard=True)
+        self.assertTrue(self.fake.running(kid))
+        self.fake.exit(kid)
+        self.fake.exit(rec["pid"])
+        self.settle(lambda: not self.r.active())
+
+    def test_stop_of_an_adopted_run(self):
+        from fakeprocs import FakeProcesses
+        from o2gapp import launcher
+        from o2gapp import paths
+        d = paths.runs_dir() / "20260101-000000-game"           # started by an earlier app instance
+        d.mkdir(parents=True)
+        h = self.fake.spawn(["sh", "run.sh"], {}, d, d / "log.txt")
+        rec = {"id": d.name, "dir": str(d), "profile_name": "Game", "kind": "native", "enabled": False,
+               "state": "running", "pid": h.pid, "pid_start": self.fake.start_time(h.pid), "started": 1.0}
+        launcher.write_record(rec)
+        other = launcher.Runner(on_change=self.changes.append, backend=self.fake)   # the app restarted
+        self.assertTrue(other.alive(rec))
+        self.assertTrue(other.stop(dict(rec), grace=0.1))
+        self.assertTrue(self.settle(lambda: self.launcher.read_record(d)["state"] == "stopped"))
+        self.assertFalse(self.fake.running(h.pid))
+        self.assertFalse(other.stop({"id": "x", "pid": 0}))
+        self.assertFalse(launcher.Runner(backend=FakeProcesses()).stop(dict(rec, state="running")))   # unknown pid
+
+    def test_spawn_failure_raises_and_leaves_no_running_record(self):
+        from fakeprocs import FakeProcesses
+        from o2gapp import launcher
+        r = launcher.Runner(backend=FakeProcesses(fail_spawn="no sh here"))
+        pl = launcher.plan(self.p, self.profiles.Settings())
+        with self.assertRaises(OSError):
+            r.start(pl, self.p)
+        self.assertEqual(r.active(), [])
+        self.assertIsNone(launcher.read_record(pl.run_dir))
+
+    def test_unsupported_system_refuses_every_start(self):
+        from unittest import mock
+        from o2gapp import launcher, paths, procs
+        old = procs.set_current(None)
+        try:
+            with mock.patch.object(paths, "is_windows", return_value=True):
+                self.assertIsInstance(procs.current(), procs.UnsupportedProcesses)
+                pl = launcher.plan(self.p, self.profiles.Settings())
+                self.assertIn(procs.NOT_ON_WINDOWS, pl.errors)
+                self.assertEqual(launcher.dry_run(self.p, self.profiles.Settings())["ok"], False)
+                with self.assertRaises(OSError):
+                    procs.current().spawn(["x"], {}, self.root, self.root / "log")
+                self.assertIsNone(procs.current().start_time(os.getpid()))
+            procs.set_current(None)
+            self.assertIsInstance(procs.current(), procs.LinuxProcesses)
+        finally:
+            procs.set_current(old)
+
+    def test_linux_backend_contract(self):
+        """The real backend on a CPU-only `sleep`: identity by start time, exact signals, group end."""
+        from o2gapp import procs
+        px = procs.LinuxProcesses()
+        h = px.spawn(["sh", "-c", "sleep 30 & sleep 30"], dict(os.environ), self.root, self.root / "log.txt")
+        try:
+            self.assertTrue(self.settle(lambda: len(px.descendants(h.pid)) >= 2))
+            st = px.start_time(h.pid)
+            self.assertIsNotNone(st)
+            px.signal_exact([(h.pid, st + 1)], hard=True)             # wrong start time: untouched
+            time.sleep(0.1)
+            self.assertEqual(px.start_time(h.pid), st)
+            self.assertIn((h.pid, st), px.session_procs(h.pid, 0, lambda n: n == "sh"))
+            kids = px.descendants(h.pid)
+            px.end_group(h.pid)
+            self.assertEqual(h.wait(timeout=5), -15)
+            self.assertTrue(self.settle(lambda: all(px.start_time(k) != s for k, s in kids)))
+        finally:
+            px.signal_exact([(h.pid, px.start_time(h.pid))] + px.descendants(h.pid), hard=True)
+            h.wait(timeout=5)
+        self.assertEqual(px.run_quiet(["sh", "-c", "exit 3"], dict(os.environ), 5), 3)
+        self.assertIsNone(px.run_quiet([str(self.root / "missing")], {}, 5))
+
+
 class TestHomeGuard(unittest.TestCase):
     """The guard that fails the run when a test writes into the real app folders."""
 

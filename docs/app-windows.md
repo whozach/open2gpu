@@ -42,9 +42,9 @@ is a candidate for later. None of the candidates has been checked on Windows.
 | Driver version | `/sys/module/nvidia/version` | "not loaded". Must be changed to "not measured". | Registry `DriverVersion` of the display adapter, or `nvmlSystemGetDriverVersion` from `nvml.dll` (see the NVML row below). |
 | PCIe link speed and width (Setup guide) | The upstream port's `current_link_speed` and `max_link_width` in sysfs | "not measured" (no sysfs tree) | SetupAPI device properties `DEVPKEY_PciDevice_CurrentLinkSpeed`, `CurrentLinkWidth`, `MaxLinkSpeed`, `MaxLinkWidth` |
 | Live GPU load, memory, temperature | NVML through `tools/bench/o2gbench/nvml.py`, which loads `libnvidia-ml.so.1` | "No NVIDIA GPU data" (the library name differs) | The same NVML calls from `nvml.dll`. It ships with the driver. Only the library name changes. GPU_STOP still pauses every NVML call. |
-| Leftover-process scan after a run | `/proc/<pid>/stat` only (never `cmdline` or `environ`) | Not available. The Stop button would only end the started process. | A Job Object: every process the game starts belongs to the job, and the app ends the job. This needs no scan. |
-| Starting a run | `sh run.sh`, which runs `sh game.sh` (Wine or a Linux command), in a new session | Fails: no `sh` | Start the game `.exe` directly, with the variables in its environment, inside a Job Object. Section 4 decides how the DLLs get to the game. |
-| Stopping a run | `killpg(SIGTERM)`, then `SIGKILL` for what is left | Not available | Ask the window to close first, then `TerminateJobObject`. |
+| Leftover-process scan after a run | `procs.LinuxProcesses`: `/proc/<pid>/stat` only (never `cmdline` or `environ`) | `procs.UnsupportedProcesses`: nothing is scanned or signalled | A Job Object: every process the game starts belongs to the job, and the app ends the job. This needs no scan. |
+| Starting a run | `procs.LinuxProcesses`: `sh run.sh`, which runs `sh game.sh` (Wine or a Linux command), in a new session | Refused with a plain reason before anything starts ("Starting games on Windows is not available yet …"); the dry run says the same | Start the game `.exe` directly, with the variables in its environment, inside a Job Object. Section 4 decides how the DLLs get to the game. |
+| Stopping a run | `procs.LinuxProcesses`: `killpg(SIGTERM)`, then `SIGKILL` for what is left | Nothing to stop (no run starts) | Ask the window to close first, then `TerminateJobObject`. |
 | Hidden runs (smoke test) | Headless gamescope | Not available. The toggle must be hidden on Windows. | No equivalent yet. The smoke test would show a small window, or run on a second desktop (to be designed). |
 | Kinds "Windows (Wine)" and "Linux" | Wine or Proton binary, a Linux command | Wine is not needed. A "Linux" profile makes no sense there. | One kind, "Windows game": the `.exe`, its arguments and its folder. |
 | Wine and Proton checks, prefixes | Settings → Wine; app-made prefixes in `data/prefixes` | Shown as missing | Hidden on Windows |
@@ -108,5 +108,8 @@ The app needs these answers or files before it can start games on Windows:
 - Extend `report.Scrubber` to `\` paths, drive letters and `%USERPROFILE%`, with the same leak
   tests as for Linux.
 - Hide Wine, prefix, gamescope and hidden-run controls on Windows. Add a "Windows game" kind.
-- Start runs through a small `launcher` interface: today's `sh` and process-group code on Linux,
-  and a Job Object on Windows once section 4 is answered.
+- Done: runs start and stop through one process interface (`o2gapp/procs.py`). The Linux backend
+  holds the `sh`, session, `killpg` and `/proc` code, and an in-memory fake (`test/fakeprocs.py`)
+  tests the Runner's start, stop, hard kill, guard post-check, Wine services and pid reuse. Windows
+  gets `UnsupportedProcesses` (every start refused) until a Job Object backend is written, once
+  section 4 is answered.

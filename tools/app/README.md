@@ -133,7 +133,7 @@ read is renamed to `<name>.broken-<time>` at start and listed in the Health chec
 ## Files
 
 `open2gpu` (launcher), `o2gapp/` (`brand.py` name, `paths.py` folders, `fileio.py` atomic writes,
-`errors.py` error log and hooks, `errorui.py` fallback window, `profiles.py` profiles and environment, `safety.py` launch refusals, `launcher.py` run folders and process groups, `live.py`
+`errors.py` error log and hooks, `errorui.py` fallback window, `procs.py` process backends, `profiles.py` profiles and environment, `safety.py` launch refusals, `launcher.py` run folders and process groups, `live.py`
 GPU sampler and frame log reader, `backend.py` QML bridge, `main.py` window and command line),
 `qml/` (`Main.qml` window and rail, `*Page.qml`, `ProfileEditor.qml`, parts, `Theme.qml`),
 `packaging/` (icon, desktop entry), `install.sh`, `test/`.

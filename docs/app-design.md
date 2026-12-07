@@ -297,6 +297,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Profile files | `o2gapp/profile_io.py` | Export one profile as JSON; strict, read-only check before import |
 | Safety | `o2gapp/safety.py` | Launch refusals per field: Steam, anti-cheat, missing files |
 | Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |
+| Processes | `o2gapp/procs.py` | One interface for starting, identifying and ending a run's processes: Linux (`sh`, own session, `killpg`, `/proc/<pid>/stat` only), a refusing backend for Windows, and an in-memory fake for tests (`test/fakeprocs.py`) |
 | Live data | `o2gapp/live.py` | GPU sampler (NVML on its own thread, paused by `GPU_STOP`), GPU state, frame log reader |
 | Settings checks | `o2gapp/checks.py` | One check per Settings field |
 | Health check | `o2gapp/doctor.py` | Machine check from files and sysfs (`$O2G_SYS_PCI` / `$O2G_SYS_MODULE` point tests at a made-up tree) |
@@ -315,7 +316,8 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   truncated or replaced file, missing file, broken lines), profile import with hostile files, the
   diagnostics bundle (planted home path, user, host, e-mail, Steam ID and secrets must not appear), the
   setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`), atomic
-  writes (a child killed mid-save), broken settings and profile files, and the error log. Every test
+  writes (a child killed mid-save), broken settings and profile files, the error log, the Runner on a fake process table (stop order,
+  hard kill, guard post-check, Wine services, pid reuse, adopted runs, refused on Windows). Every test
   uses a made-up sysfs tree (`test/fakegpu.py`), never the machine's.
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,

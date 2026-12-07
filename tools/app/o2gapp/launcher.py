@@ -9,13 +9,12 @@ import re
 import shlex
 import shutil
 import signal
-import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fileio, paths, profiles, safety
+from . import fileio, paths, procs, profiles, safety
 
 EXIT_TAG = "open2gpu: exit="
 GUARD_TAG = "open2gpu: guard rc="
@@ -158,6 +157,8 @@ def plan(p, s, now=None, check=True, display_hz=0):
     stopf = stop_file_for(guard)
     if check and stopf and os.path.exists(stopf):
         errs.append(f"{STOP_NAME} is set ({stopf}): no GPU run starts until it is removed.")
+    if check and not procs.current().supported:
+        errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):
         errs.append(gap_problem(p.kind, now))
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
@@ -259,78 +260,38 @@ def plan(p, s, now=None, check=True, display_hz=0):
                 f'[ $g -ge 3 ] && echo "open2gpu: GPU guard says STOP all GPU work and report (rc $g)"']
     out.append("exit $rc")
     script = "\n".join(out) + "\n"
-    return Plan(run_id, run_dir, ["sh", str(run_dir / "run.sh")], env, shown, script, frames_csv, prefix,
+    return Plan(run_id, run_dir, procs.current().script_argv(run_dir / "run.sh"), env, shown, script, frames_csv, prefix,
                 wineserver, inner=inner, guard=guard)
 
 
 # ---------- run records ----------
 
 def _proc_start(pid):
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return int(f.read().rsplit(")", 1)[1].split()[19])
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def _children_map():
-    kids = {}
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/stat") as f:
-                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        kids.setdefault(ppid, []).append(int(d))
-    return kids
+    return procs.current().start_time(pid)
 
 
 def descendants(pid):
     """(pid, start time) of every process below pid, so later signals hit only those exact processes."""
-    kids, out, todo = _children_map(), [], [pid]
-    while todo:
-        for c in kids.get(todo.pop(), []):
-            st = _proc_start(c)
-            if st is not None:
-                out.append((c, st))
-                todo.append(c)
-    return out
+    return procs.current().descendants(pid)
+
+
+def _wine_named(comm):
+    return comm.endswith(".exe") or comm.startswith("wine")
 
 
 def prefix_procs(prefix, since_ticks, sid):
     """Wine processes of a run that left its process group (wine services such as winedevice.exe
     outlive their parent): same session as the run (each run starts its own session, sid = run pid),
     Wine-named, started after the run. Only for prefixes inside the app's own folder.
-    Reads /proc/<pid>/stat only: reading another process's environ or cmdline can block forever
-    when that process is stuck in the GPU driver."""
+    The Linux backend reads /proc/<pid>/stat only: reading another process's environ or cmdline can
+    block forever when that process is stuck in the GPU driver."""
     if not prefix or not sid or paths.prefixes_dir() not in Path(prefix).parents:
         return []
-    out = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/stat") as f:
-                raw = f.read()
-            comm = raw[raw.index("(") + 1:raw.rindex(")")]
-            rest = raw.rsplit(")", 1)[1].split()
-            session, st = int(rest[3]), int(rest[19])
-        except (OSError, ValueError, IndexError):
-            continue
-        if session == sid and st >= since_ticks and (comm.endswith(".exe") or comm.startswith("wine")):
-            out.append((int(d), st))
-    return out
+    return procs.current().session_procs(sid, since_ticks, _wine_named)
 
 
-def _signal_exact(procs, sig):
-    for pid, st in procs:
-        if _proc_start(pid) == st:          # still the same process, not a reused pid
-            try:
-                os.kill(pid, sig)
-            except ProcessLookupError:
-                pass
+def _signal_exact(ps, sig):
+    procs.current().signal_exact(ps, hard=(sig == signal.SIGKILL))
 
 
 def alive(rec):
@@ -478,8 +439,9 @@ def list_runs(limit=60):
 class Runner:
     """Starts plans and watches the process it started (one waiter thread per run)."""
 
-    def __init__(self, on_change=None):
+    def __init__(self, on_change=None, backend=None):
         self.on_change = on_change or (lambda rec: None)
+        self.px = backend or procs.current()      # process backend (procs.py); tests pass a fake one
         self._procs = {}
         self._lock = threading.Lock()
 
@@ -491,17 +453,14 @@ class Runner:
         fileio.atomic_write(pl.run_dir / "game.sh", pl.inner)
         fileio.atomic_write(pl.run_dir / "env.txt", "".join(f"{k}={v}\n" for k, v in pl.shown_env.items()))
         fileio.atomic_write(pl.run_dir / "argv.txt", " ".join(shlex.quote(a) for a in pl.argv) + "\n")
-        log = open(pl.run_dir / "log.txt", "ab", buffering=0)
-        proc = subprocess.Popen(pl.argv, env=pl.env, cwd=str(pl.run_dir), stdin=subprocess.DEVNULL,
-                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        log.close()
+        proc = self.px.spawn(pl.argv, pl.env, pl.run_dir, pl.run_dir / "log.txt")
         rec = {
             "id": pl.run_id, "dir": str(pl.run_dir), "profile_id": profile.id, "profile_name": profile.name,
             "kind": profile.kind, "enabled": profile.enabled, "split": profile.split,
             "hidden": profile.hidden or profile.kind == "test",
             "frames_csv": pl.frames_csv, "prefix": pl.prefix, "wineserver": pl.wineserver,
             "guard": pl.guard, "guard_pre_rc": None, "guard_rc": None,
-            "pid": proc.pid, "pid_start": _proc_start(proc.pid), "started": time.time(),
+            "pid": proc.pid, "pid_start": self.px.start_time(proc.pid), "started": time.time(),
             "ended": None, "exit_code": None, "state": "running", "stopped_by_user": False,
         }
         write_record(rec)
@@ -514,7 +473,7 @@ class Runner:
     def _wait(self, proc, rec):
         rc = proc.wait()
         # wine services of an app-made prefix can outlive the run; end them too
-        _signal_exact(prefix_procs(rec.get("prefix"), rec.get("pid_start") or 0, rec.get("pid")), signal.SIGTERM)
+        self.px.signal_exact(self._prefix_procs(rec, rec.get("pid_start") or 0))
         logged = exit_from_log(Path(rec["dir"]) / "log.txt")
         rec["exit_code"] = logged if logged is not None else rc
         rec["outer_exit"] = rc
@@ -526,6 +485,17 @@ class Runner:
             self._procs.pop(rec["id"], None)
         self.on_change(rec)
 
+    def _prefix_procs(self, rec, since):
+        pfx, sid = rec.get("prefix"), rec.get("pid")
+        if not pfx or not sid or paths.prefixes_dir() not in Path(pfx).parents:
+            return []
+        return self.px.session_procs(sid, since, _wine_named)
+
+    def alive(self, rec):
+        pid = rec.get("pid")
+        st = self.px.start_time(pid) if pid and rec.get("state") == "running" else None
+        return st is not None and st == rec.get("pid_start")
+
     def stop(self, rec, grace=5.0):
         """SIGTERM the run's own process group, SIGKILL after grace, then stop its Wine prefix."""
         with self._lock:
@@ -533,37 +503,32 @@ class Runner:
         if mine:
             rec = mine[1]                 # the waiter thread's own record object
         pid = rec.get("pid")
-        if not pid or not (mine or alive(rec)):
+        if not pid or not (mine or self.alive(rec)):
             return False
         rec["stopped_by_user"] = True
         write_record(rec)
 
+        px = self.px
+
         def _do():
             start = rec.get("pid_start") or 0
-            ours = ([(pid, start)] if _proc_start(pid) == start else []) + descendants(pid) \
-                + prefix_procs(rec.get("prefix"), start, pid)
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            _signal_exact(ours, signal.SIGTERM)
+            ours = ([(pid, start)] if px.start_time(pid) == start else []) + px.descendants(pid) \
+                + self._prefix_procs(rec, start)
+            px.end_group(pid)
+            px.signal_exact(ours)
             t0 = time.time()
-            while time.time() - t0 < grace and any(_proc_start(p) == s for p, s in ours):
+            while time.time() - t0 < grace and any(px.start_time(p) == s for p, s in ours):
                 time.sleep(0.1)
             ws, pfx = rec.get("wineserver"), rec.get("prefix")
             if ws and pfx and Path(ws).is_file():
-                try:
-                    subprocess.run([ws, "-k"], env={**os.environ, "WINEPREFIX": pfx}, timeout=15,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                px.run_quiet([ws, "-k"], {**os.environ, "WINEPREFIX": pfx}, timeout=15)
             # whatever ignored SIGTERM (gamescope's reaper does), plus late wine services
-            left = [(p, s) for p, s in ours if _proc_start(p) == s] + prefix_procs(pfx, start, pid)
+            left = [(p, s) for p, s in ours if px.start_time(p) == s] + self._prefix_procs(rec, start)
             if rec.get("guard"):
                 # run.sh traps SIGTERM and still runs the guard's post check; let it finish
                 # (the guard call has its own timeout). Its program children are still killed.
                 left = [(p, s) for p, s in left if p != pid]
-            _signal_exact(left, signal.SIGKILL)
+            px.signal_exact(left, hard=True)
             if not mine:                          # adopted run (app restarted): no waiter thread
                 rec["state"], rec["ended"] = "stopped", time.time()
                 write_record(rec)
