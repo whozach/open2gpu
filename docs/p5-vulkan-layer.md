@@ -234,53 +234,61 @@ Details and test lists are in `layer/README.md`.
 4. AFR on our own headless test app, then on open-source Vulkan games without
    anti-cheat, in headless gamescope only.
 
-## Open items
+## Failed submits on GPU0 (was an open item; fixed)
 
-### A failed submit on GPU0 during routing leaves waits that never finish
+A submit on GPU0 that fails in the middle of a routed call used to leave the
+plan half made: lanes already submitted stayed, later ones were never made,
+the planner did not commit, so the game's signals never came and timeline
+values were used twice. Now (`emitPlan` in `layer/src/afr_layer.cpp`):
 
-Found while testing the present path (step 6); the cause is in submit routing
-(step 4), not in the link. Not fixed yet.
+- **Not out of memory** (in practice `VK_ERROR_DEVICE_LOST`): route state
+  "lost" (`routeState` 3). The layer waits for its order queue to go idle,
+  the error goes back to the game unchanged, and every later call goes down
+  unchanged.
+- **Out of memory** (`VK_ERROR_OUT_OF_HOST_MEMORY` or
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`; Vulkan guarantees the failed call changed
+  nothing), the device goes GPU0-only and the call is completed:
+  - nothing of the plan was submitted yet: the game's batches run unrouted
+    on the order queue;
+  - a GPU0 frame's game lane went and its relays failed: the layer waits for
+    the order queue to go idle (every earlier ticket's work is done), then
+    puts the relays (the game's signals and fence) on the game's queue, so
+    they come after this call's work and keep app order;
+  - a GPU1 frame's twin lane went and its relays failed: the game's batches
+    run on the order queue (GPU1's run wrote only the twin's copies); the
+    waits the bridges already took are not waited again.
+  A second failure there: route state "lost", that error goes back.
+- **GPU1 not finishing** after a failed hand-off to GPU0 (the host waits
+  for it, 5 s): GPU0-only and the frame runs on GPU0's order queue, instead
+  of returning `VK_ERROR_DEVICE_LOST` for a GPU0 that is fine.
+- The planner commits after a failure too (a value a lane took is never
+  used again; timelines only go up), and teardown waits for the values
+  submitted batches signal (`done0Submitted`, `twinSeenSubmitted`), not the
+  planner's counters.
+- The present path: a gate or ready batch, or the link's copy into GPU0,
+  failing with an error that is not out of memory also makes the route
+  "lost". If the ready batch fails after the gate took the acquires, the
+  layer waits for the order queue and presents without them (no semaphore is
+  waited twice).
+- core/link FrameLink: `drain()` waits for the copies submitted on each
+  device (a source copy counts after its submit, a destination copy after
+  its own), so a link whose copy-in failed still drains and is destroyed;
+  `failedOnDestination()` tells which device a failed `send()` was on.
 
-- **What happens.** `emitPlan` (`layer/src/afr_layer.cpp`) makes one
-  frame's plan as several submits, one per lane (twin queue, game queue,
-  order queue). If a submit on the game's device fails, it returns the
-  driver's error at once. Lanes submitted before it stay submitted (GPU1
-  work, signals of the layer's timelines), the lanes after it are never
-  made, and the planner does not commit the plan. The signals the game
-  expects from the missing lane never come, the next plan reuses timeline
-  values already submitted (a timeline would go backwards), and later
-  batches wait on semaphores nobody signals.
-- **How it shows.** The fake test driver failing one order-queue submit
-  once, at 10 of the first 12 (`layer_steps_test`, option
-  `failSubmitOnce` with `failSubmitOnQueue = 100`; the two clean ones are the
-  present path's gate and ready batches): stuck acquires, waits on
-  binary semaphores with no signal, timelines signalled out of order, pools
-  destroyed with pending command buffers. The same happens when the game
-  waits its acquires in its submits (no gate batch).
-- **How much it matters.** On a real GPU this submit fails with
-  `VK_ERROR_DEVICE_LOST` (GPU0 is gone and the game ends) or, rarely, with
-  `VK_ERROR_OUT_OF_HOST_MEMORY` / `VK_ERROR_OUT_OF_DEVICE_MEMORY`. Only the
-  second case can be survived, and then the layer must not leave the game
-  hanging.
-- **Proposed fix.**
-  1. Make the plan's lanes in this order: twin lane first, then the game and
-     order lanes, so a failure on GPU0 comes after everything on GPU1 is
-     known, and record the twin timeline values actually submitted
-     (`twinSubmitted`) before any GPU0 submit, so no value is used twice.
-  2. On a failed GPU0 submit with `VK_ERROR_DEVICE_LOST`: route state "lost"
-     (no more submits to the twin; every later call goes down unchanged),
-     wait with a timeout for the twin's queue, return the error unchanged.
-  3. On a failed GPU0 submit with an out-of-memory error: Vulkan guarantees
-     the failed call changed no semaphore, so wait on the host for the GPU1
-     work already submitted (as the hand-off failure does today), then
-     replay the game's batches unrouted on the order queue
-     (`replayOnOrder`) and go GPU0-only; if the replay fails too, return
-     its error.
-  4. Tests: the fake driver gets a choice of error for `failSubmitOnce`;
-     every one of the first 12 order-queue submits and of the game-queue
-     submits failing once, for both errors and 8 completion orders: no
-     misuse, no violation, every present returns, and with out-of-memory
-     every signal the game expects is made.
+Differs from the proposal: "twin lane first" is not possible, a GPU1 frame's
+bridges (order queue) must be submitted before the twin's lane that waits
+them; tracking what was submitted gives the same result.
+
+Tests (`layer_steps_test`, `testFailedGpu0Submit`): each of the first 12
+submits on the game's queue and on the order queue failing once, with
+`VK_ERROR_OUT_OF_DEVICE_MEMORY`, `VK_ERROR_OUT_OF_HOST_MEMORY` and
+`VK_ERROR_DEVICE_LOST`, the acquire waited by a submit or only by the
+present, 8 completion orders (1152 runs): no misuse and no violation in the
+fake driver; out of memory: GPU0-only, the game sees no error, every game
+signal made once and in order, every present returned, every layer
+semaphore destroyed; device lost: route lost, a failed game call gets the
+error unchanged. Also the two part-way paths by the driver's log, the gate's
+submit losing the device, and GPU1 not finishing after a failed hand-off.
 
 ## Not checked
 

@@ -303,6 +303,12 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   game waited on another queue is no longer the layer's to wait. A present
   returning `VK_ERROR_OUT_OF_DATE_KHR`, `VK_SUBOPTIMAL_KHR` or
   `VK_ERROR_DEVICE_LOST` is passed back as is.
+- **A submit on GPU0 failing** (routing, gate, ready batch or the link's
+  copy-in): out of memory puts the device GPU0-only and the layer completes
+  the call (the game sees no error, every signal it expects is made, in
+  order); any other error (device lost) makes the route "lost" (state 3):
+  the error goes back unchanged and every later call goes down unchanged.
+  Details in docs/p5-vulkan-layer.md, "Failed submits on GPU0".
 - **`vkDestroySwapchainKHR`**: the layer waits until the link landed this
   swapchain's last image (and its GPU1 barriers ran) and its last ready batch
   ran, the driver destroys the swapchain (retiring its presents), then the

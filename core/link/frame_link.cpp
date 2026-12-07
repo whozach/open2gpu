@@ -278,9 +278,19 @@ bool FrameLink::drain(uint64_t timeoutNs, std::string* why) {
         if (why) *why = m;
         return false;
     };
+    // The destination side: what was submitted there. With the CPU-wait worker
+    // still running, every source copy submitted gets its destination copy later.
+    bool workerOk = false;
+    if (cfg_.sync == SyncMode::CpuWait) {
+        std::lock_guard<std::mutex> lk(mu_);
+        workerOk = workerError_.empty() && !abort_;
+    }
+    const uint64_t lastDst = workerOk ? last : dstSubmitted_.load();
     for (LinkDevice* d : {&src_, &dst_}) {
         VkSemaphore tl = d == &src_ ? srcTl_ : dstTl_;
-        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &tl, &last};
+        const uint64_t v = d == &src_ ? last : lastDst;
+        if (!v) continue;
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &tl, &v};
         const VkResult r = d->fn().WaitSemaphores(d->handle(), &wi, left());
         if (r == VK_SUCCESS) continue;
         std::string werr;
@@ -439,6 +449,7 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
                                       core::traceKey(src_.transfer().queue));
         O2G_CHECK(src_.submitTransfer(si));
     }
+    lastSubmitted_ = id;  // after the submit: a failed one changed nothing, drain() does not wait for it
 
     if (cfg_.sync == SyncMode::SyncFd) {
         int fd = -1;
@@ -448,6 +459,7 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
             core::SubmitTrace::Call trace(core::SubmitCall::SemFdExport, core::traceKey(src_.handle()));
             O2G_CHECK(f.GetSemaphoreFdKHR(src_.handle(), &gi, &fd));
         }
+        dstStep_ = true;  // from here on the calls are on the destination device
         // fd == -1 means "already signaled"; importing -1 is valid for sync_fd.
         VkImportSemaphoreFdInfoKHR ii{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, s.dstBin,
                                       VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, fd};
@@ -463,6 +475,7 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
             O2G_CHECK(r);
         }
         submitDst(s, id);
+        dstStep_ = false;
     } else {
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -518,6 +531,7 @@ void FrameLink::submitDst(Slot& s, uint64_t id) {
     core::SubmitTrace::Call trace(core::SubmitCall::LinkSubmitDst, core::traceKey(dst_.handle()),
                                   core::traceKey(dst_.transfer().queue));
     O2G_CHECK(dst_.submitTransfer(si));
+    dstSubmitted_.store(id);  // a failed submit changed nothing: drain() does not wait for it
 }
 
 void FrameLink::workerLoop() {
@@ -575,7 +589,6 @@ Ticket FrameLink::send(VkImage srcImage, VkImageLayout srcLayout, VkSemaphore sr
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageExtent = {extent.width, extent.height, 1};
     f.CmdCopyImageToBuffer(cb, srcImage, srcLayout, srcHostBuf_, 1, &r);
-    lastSubmitted_ = id;  // counted before the submit: if it fails half-way, drain() errs on the safe side
     submitSrc(s, id, srcWait, srcWaitValue);
     return {id, dstTl_, id};
 }
@@ -600,7 +613,6 @@ Ticket FrameLink::sendBuffer(VkBuffer srcBuffer, VkDeviceSize srcOffset, VkSemap
     if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
     VkBufferCopy c{srcOffset, s.offset, bytes};
     f.CmdCopyBuffer(cb, srcBuffer, srcHostBuf_, 1, &c);
-    lastSubmitted_ = id;  // counted before the submit: if it fails half-way, drain() errs on the safe side
     submitSrc(s, id, srcWait, srcWaitValue);
     return {id, dstTl_, id};
 }

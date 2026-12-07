@@ -100,6 +100,7 @@ struct Env {
     int failImportAt = -1;        // the n-th vkImportSemaphoreFdKHR (from 0) fails
     int imports = 0;
     bool failSubmitOnce = false;  // ... only that one submit fails
+    VkResult failSubmitResult = VK_ERROR_DEVICE_LOST;  // ... with this error
     int failAllocOnDevice = -1;   // vkAllocateCommandBuffers on this device fails (from the game's first allocation on)
     bool failAllocArmedByTest = false;     // ... from when the test sets gameAllocated itself
     bool gameAllocated = false;
@@ -108,6 +109,8 @@ struct Env {
     int outOfDateAcquires = 0;    // the next n acquires return OUT_OF_DATE (a minimised window)
     bool slowPresents = false;    // the presentation engine moves only in acquires and device-idle waits
     std::vector<int> hostWaitStall;  // queues that do not move in vkWaitSemaphores (a hung GPU)
+    bool stallTwinAfterFailedImport = false;  // the next host wait after a failed import: GPU1 does not move
+    bool stallTwinOnce = false;
     // images and memory: handle -> device
     std::map<uint64_t, int> images, memory;
     std::map<uint64_t, uint64_t> boundTo;  // image -> memory
@@ -151,11 +154,13 @@ struct Env {
         failAllocArmedByTest = false;
         failSubmitSkip = 0;
         failSubmitOnce = false;
+        failSubmitResult = VK_ERROR_DEVICE_LOST;
         failImageOnDevice = -1;
         presentResult = VK_SUBOPTIMAL_KHR;
         outOfDateAcquires = 0;
         slowPresents = false;
         hostWaitStall.clear();
+        stallTwinAfterFailedImport = stallTwinOnce = false;
         buffers.clear();
         hostMemory.clear();
         cbCmds.clear();
@@ -477,7 +482,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue q, uint32_t n, const V
     logf(E.log, "QueueSubmit Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
     if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) {
         if (E.failSubmitOnce) E.failSubmitOnQueue = -1;
-        return VK_ERROR_DEVICE_LOST;
+        return E.failSubmitResult;
     }
     // a layer below finds its state through the dispatch pointer: one the loader never set is a crash there
     if (reinterpret_cast<Obj*>(q)->key == kIcdMagic) E.misuse.push_back("submit on a queue without a dispatch pointer");
@@ -513,7 +518,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue q, uint32_t n, const 
     logf(E.log, "QueueSubmit2 Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
     if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) {
         if (E.failSubmitOnce) E.failSubmitOnQueue = -1;
-        return VK_ERROR_DEVICE_LOST;
+        return E.failSubmitResult;
     }
     std::vector<sim::Batch> batches;
     for (uint32_t i = 0; i < n; ++i) {
@@ -570,7 +575,10 @@ inline VKAPI_ATTR VkResult VKAPI_CALL GetSemaphoreFdKHR(VkDevice, const VkSemaph
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL ImportSemaphoreFdKHR(VkDevice, const VkImportSemaphoreFdInfoKHR* info) {
     uint64_t s = hnd(info->semaphore);
-    if (E.imports++ == E.failImportAt) return VK_ERROR_INVALID_EXTERNAL_HANDLE;  // the caller keeps the fd
+    if (E.imports++ == E.failImportAt) {
+        E.stallTwinOnce = E.stallTwinAfterFailedImport;
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;  // the caller keeps the fd
+    }
     auto it = E.fds.find(info->fd);
     if (it == E.fds.end()) {
         E.misuse.push_back("import of an unknown fd");
@@ -595,11 +603,14 @@ inline VKAPI_ATTR VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice, VkSemap
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, uint64_t) {
     bool any = info->flags & VK_SEMAPHORE_WAIT_ANY_BIT;
+    std::vector<int> stall = E.hostWaitStall;
+    if (E.stallTwinOnce) stall.push_back(10);
+    E.stallTwinOnce = false;
     bool ok = E.runUntil([&] {
         uint32_t n = 0;
         for (uint32_t i = 0; i < info->semaphoreCount; ++i) n += E.sim.value(hnd(info->pSemaphores[i])) >= info->pValues[i];
         return any ? n > 0 : n == info->semaphoreCount;
-    }, false, E.hostWaitStall);
+    }, false, stall);
     return ok ? VK_SUCCESS : VK_TIMEOUT;
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
@@ -637,6 +648,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL GetFenceStatus(VkDevice, VkFence f) {
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue q) {
     int id = qid(q);
+    logf(E.log, "QueueWaitIdle Q%d", id);
     return E.runUntil([&] { return E.sim.pending(id) == 0; }) ? VK_SUCCESS : VK_TIMEOUT;
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice d) {

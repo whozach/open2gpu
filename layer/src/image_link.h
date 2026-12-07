@@ -38,6 +38,8 @@ public:
     virtual void shutdown(bool drained) = 0;
     virtual uint64_t lastSent() const = 0;
     virtual uint64_t hostBytes() const = 0;  // pinned host memory it holds
+    // After send() failed: the error, and whether it came from GPU0 (VK_SUCCESS: not a Vulkan error).
+    virtual VkResult lastError(bool& onGpu0) const = 0;
 };
 
 }  // namespace o2g::layer

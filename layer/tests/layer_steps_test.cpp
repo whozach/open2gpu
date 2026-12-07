@@ -61,6 +61,8 @@ struct Options {
     unsigned seed = 1;           // the simulated GPUs' completion order
     int failSubmitOnQueue = -1, failSubmitSkip = 0, failImportAt = -1, failAllocOnDevice = -1;  // fake driver failures
     bool failSubmitOnce = false;     // only that one submit fails
+    VkResult failSubmitResult = VK_ERROR_DEVICE_LOST;  // the failing submit's error
+    bool stallTwinAfterFailedImport = false;  // GPU1 does not finish in the host wait after a failed import
     bool failAllocInGameOnly = false;  // only the game's own allocations (in the frame loop) fail
     int unknownStructFrame = 3;  // with unknownSubmitStruct
     bool rudeEnd = false;        // rich: no wait at the end, the game's objects are left; vkDestroyDevice right away
@@ -97,6 +99,7 @@ struct RichGame {
     VkQueue transfer = VK_NULL_HANDLE;  // a second queue, other family: one empty submit per frame
     uint64_t afterQueueIdle = 0;  // the timeline's value right after vkQueueWaitIdle
     std::vector<VkResult> presentResults;
+    std::vector<VkResult> submitErrors;  // a game submit's error: the game stops there, as a game does
     int recreations = 0;
     bool fencesAfterQueueIdle = false;
 };
@@ -197,7 +200,10 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
         VkSemaphore sigsA[2] = {g.timeline, g.mid[k]};  // A also signals a binary semaphore B waits
         sa.signalSemaphoreCount = 2;
         sa.pSignalSemaphores = sigsA;
-        DPROC(vkQueueSubmit)(queue, 1, &sa, VK_NULL_HANDLE);
+        if (VkResult e = DPROC(vkQueueSubmit)(queue, 1, &sa, VK_NULL_HANDLE); e != VK_SUCCESS) {
+            g.submitErrors.push_back(e);
+            return;  // no waits: the device may be lost (the run ends as with rudeEnd)
+        }
         // B: wait timeline 2f+1, signal render-done and timeline 2f+2, fence
         if (gOpt.submit2) {
             VkSemaphoreSubmitInfo w[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
@@ -219,7 +225,10 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
             s2.pCommandBufferInfos = &cbi;
             s2.signalSemaphoreInfoCount = 2;
             s2.pSignalSemaphoreInfos = sg;
-            DPROC(vkQueueSubmit2)(queue, 1, &s2, g.fence[k]);
+            if (VkResult e = DPROC(vkQueueSubmit2)(queue, 1, &s2, g.fence[k]); e != VK_SUCCESS) {
+                g.submitErrors.push_back(e);
+                return;
+            }
         } else {
             uint64_t sigv[2] = {0, vb}, waitv[2] = {va, 0};
             VkTimelineSemaphoreSubmitInfo tlb{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
@@ -238,7 +247,10 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
             sb.pCommandBuffers = &g.cb[k][1];
             sb.signalSemaphoreCount = 2;
             sb.pSignalSemaphores = sigs;
-            DPROC(vkQueueSubmit)(queue, 1, &sb, g.fence[k]);
+            if (VkResult e = DPROC(vkQueueSubmit)(queue, 1, &sb, g.fence[k]); e != VK_SUCCESS) {
+                g.submitErrors.push_back(e);
+                return;
+            }
         }
         VkSubmitInfo empty{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         if (!gOpt.acquireViaTransfer) DPROC(vkQueueSubmit)(g.transfer, 1, &empty, VK_NULL_HANDLE);
@@ -285,7 +297,9 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     E.failSubmitOnQueue = gOpt.failSubmitOnQueue;
     E.failSubmitSkip = gOpt.failSubmitSkip;
     E.failSubmitOnce = gOpt.failSubmitOnce;
+    E.failSubmitResult = gOpt.failSubmitResult;
     E.failImportAt = gOpt.failImportAt;
+    E.stallTwinAfterFailedImport = gOpt.stallTwinAfterFailedImport;
     E.failAllocOnDevice = gOpt.failAllocOnDevice;
     E.failAllocArmedByTest = gOpt.failAllocInGameOnly;
     E.failImageOnDevice = gOpt.failImageOnDevice;
@@ -414,7 +428,7 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
         DPROC(vkQueuePresentKHR)(queue, &pi);
     }
     if (inspect) inspect(inst, dev, queue);
-    if (gOpt.rich && !gOpt.rudeEnd) destroyRich(gdpa, dev);
+    if (gOpt.rich && !gOpt.rudeEnd && gRich.submitErrors.empty()) destroyRich(gdpa, dev);
     if (gOpt.twinHangsAtEnd) E.hostWaitStall = {10};
     if (!gOpt.leaveSwapchain) DPROC(vkDestroySwapchainKHR)(dev, sc, nullptr);
     DPROC(vkDestroyDevice)(dev, nullptr);
@@ -852,6 +866,7 @@ struct RouteRun {
     bool routeHooks = false, driverHooks = false;  // the routing-only commands: all the layer's / all the driver's
     std::string lastTeardown;                      // the layer's record of the device teardown
     std::vector<VkResult> presentResults;
+    std::vector<VkResult> submitErrors;  // a game submit's error: the game stops there, as a game does
     int recreations = 0;
     GameView v;
     O2gAfrDeviceInfo info{};
@@ -898,6 +913,7 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
     L.counters(&lc);
     r.lastTeardown = lc.lastTeardown;
     r.presentResults = gRich.presentResults;
+    r.submitErrors = gRich.submitErrors;
     r.recreations = gRich.recreations;
     r.submits = E.submitLog;
     r.copies = E.copyLog;
@@ -1027,6 +1043,8 @@ void checkClean(const RouteRun& r) {
     CHECK(r.semCreated == r.semDestroyed);  // the layer's semaphores go with the device
 }
 
+void checkSignals(const RouteRun& r, int frames);
+
 void testRouting() {
     const int frames = 12;
     for (int submit2 = 0; submit2 < 2; ++submit2)
@@ -1150,6 +1168,17 @@ void testRouting() {
         checkClean(r);
         CHECK(r.info.routeState == 1 && contains(r.info.routeNote, "the host waited"));
         checkStrict(r, frames, frames / 2);
+
+        gTest = "routing: a hand-off to GPU0 fails and GPU1 does not finish -> GPU0 only, the frame on GPU0" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failImportAt = 0;
+        gOpt.stallTwinAfterFailedImport = true;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "GPU1 did not finish"));
+        CHECK(r.submitErrors.empty());
+        checkSignals(r, frames);
 
         gTest = "routing: the game destroys its device without waiting" + sd;
         gOpt = {};
@@ -1560,11 +1589,26 @@ void testPresentPath() {
     gOpt.failSubmitOnQueue = 100;
     gOpt.failSubmitSkip = 5;
     gOpt.failSubmitOnce = true;
+    gOpt.failSubmitResult = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     r = runRoute(frames);
     CHECK(contains(r.info.routeNote, "the wait for an acquire on the order queue failed") && r.info.routeState == 2);
     CHECK(r.misuse.empty() && r.violations.empty() && r.info.crossings == 0);
     for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
     CHECK(r.presentResults.size() == size_t(frames));
+
+    gTest = "present: no submit waits the acquire, the gate's submit loses the device -> routing lost";
+    gOpt.failSubmitResult = VK_ERROR_DEVICE_LOST;
+    r = runRoute(frames);
+    CHECK(r.info.routeState == 3 && contains(r.info.routeNote, "lost: the wait for an acquire"));
+    {
+        // lost: nothing more goes on the layer's order queue
+        const std::string log = r.v.driverLog;
+        size_t at = 0;
+        for (int i = 0; i < 6 && at != std::string::npos; ++i) at = log.find("QueueSubmit Q100", i ? at + 1 : 0);
+        CHECK(at != std::string::npos && log.find("QueueSubmit Q100", at + 1) == std::string::npos &&
+              log.find("QueueSubmit2 Q100", at + 1) == std::string::npos);
+    }
+    CHECK(r.misuse.empty() && r.violations.empty() && r.presentResults.size() == size_t(frames));
 
     gTest = "present: DXVK and vkd3d stay off with the gate's variables set";
     for (const char* engine : {"DXVK", "vkd3d"}) {
@@ -1577,6 +1621,118 @@ void testPresentPath() {
     gOpt = {};
 }
 
+// Every game signal made once, in app order: timeline values 1..2F in increasing
+// order, each render-done semaphore once per frame of its slot, one fence per frame.
+void checkSignals(const RouteRun& r, int frames) {
+    std::vector<uint64_t> tl;
+    std::map<uint64_t, int> done, fences;
+    for (const sim::Event& e : r.ev) {
+        if (e.kind == sim::Event::Signal && e.obj == r.timelineH) tl.push_back(e.value);
+        for (int k = 0; k < 3; ++k) {
+            if (e.kind == sim::Event::Signal && e.obj == r.doneH[k]) done[k]++;
+            if (e.kind == sim::Event::Fence && e.obj == r.fenceH[k]) fences[k]++;
+        }
+    }
+    for (int k = 0; k < 3; ++k) CHECK(fences[k] == (frames - k + 2) / 3);
+    bool inOrder = tl.size() == size_t(2 * frames);
+    for (size_t i = 0; inOrder && i < tl.size(); ++i) inOrder = tl[i] == i + 1;
+    CHECK(inOrder);
+    if (!inOrder) std::fprintf(stderr, "  timeline: %zu signals\n", tl.size());
+    for (int k = 0; k < 3; ++k) CHECK(done[k] == (frames - k + 2) / 3);
+    CHECK(r.presentResults.size() == size_t(frames));
+}
+
+// docs/p5-vulkan-layer.md, open items: one submit on GPU0 (the game's queue or the
+// order queue) fails once, at every position of the first 12, with either error, in
+// 8 completion orders, with the acquire waited by a submit or only by the present.
+void testFailedGpu0Submit() {
+    const int frames = 12;
+    int runs = 0, lostRuns = 0, oomRuns = 0;
+    for (int queue : {0, 100})
+        for (VkResult err : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_DEVICE_LOST})
+            for (int aip = 0; aip < 2; ++aip)
+                for (int skip = 0; skip < 12; ++skip)
+                    for (unsigned seed = 1; seed <= 8; ++seed) {
+                        gTest = "failed GPU0 submit: Q" + std::to_string(queue) + " submit " + std::to_string(skip) +
+                                " fails with " + std::to_string(err) + (aip ? ", acquire in the present" : "") +
+                                ", seed " + std::to_string(seed);
+                        gOpt = {};
+                        gOpt.seed = seed;
+                        gOpt.acquireInPresent = aip;
+                        gOpt.failSubmitOnQueue = queue;
+                        gOpt.failSubmitSkip = skip;
+                        gOpt.failSubmitOnce = true;
+                        gOpt.failSubmitResult = err;
+                        RouteRun r = runRoute(frames);
+                        runs++;
+                        // nothing misused or left waiting, whatever happened
+                        CHECK(r.v.createDevice == VK_SUCCESS && r.misuse.empty() && r.violations.empty());
+                        for (size_t i = 0; i < r.misuse.size() && i < 3; ++i) std::fprintf(stderr, "  misuse: %s\n", r.misuse[i].c_str());
+                        for (size_t i = 0; i < r.violations.size() && i < 3; ++i) std::fprintf(stderr, "  violation: %s\n", r.violations[i].c_str());
+                        if (err == VK_ERROR_DEVICE_LOST) {
+                            // routing is lost; a game submit that failed gets the driver's error unchanged
+                            CHECK(r.info.routeState == 3 && contains(r.info.routeNote, "lost: "));
+                            CHECK(r.submitErrors.empty() || (r.submitErrors.size() == 1 && r.submitErrors[0] == err));
+                            lostRuns++;
+                        } else {
+                            // out of memory: GPU0 only, the game never sees the error, every signal made in order
+                            CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "GPU0 only"));
+                            CHECK(r.submitErrors.empty());
+                            CHECK(r.semCreated == r.semDestroyed);
+                            checkSignals(r, frames);
+                            oomRuns++;
+                        }
+                        if (gFailed > 40) return;
+                    }
+    // the last game-lane submit of the run fails: no later batch signals a higher value of the
+    // layer's GPU0 timeline, so teardown must wait only for the values submitted batches signal
+    gTest = "failed GPU0 submit: the run's last game-queue submit runs out of memory";
+    gOpt = {};
+    gOpt.failSubmitOnQueue = 0;
+    gOpt.failSubmitSkip = 11;  // 11 frames: frames 0, 2, .., 10 on GPU0, two submits each
+    gOpt.failSubmitOnce = true;
+    gOpt.failSubmitResult = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    {
+        RouteRun r = runRoute(11);
+        CHECK(r.misuse.empty() && r.violations.empty() && r.info.routeState == 2);
+        CHECK(r.semCreated == r.semDestroyed && contains(r.lastTeardown, "routing") && !contains(r.info.routeNote, "not drained"));
+        checkSignals(r, 11);
+    }
+
+    gTest = "failed GPU0 submit: all positions ran";
+    CHECK(runs == 2 * 3 * 2 * 12 * 8 && lostRuns == runs / 3 && oomRuns == 2 * runs / 3);
+
+    // the two out-of-memory paths that complete a plan part-way, seen in the driver's log
+    gTest = "failed GPU0 submit: a GPU0 frame's relays fail -> they go on the game queue after the order lane";
+    gOpt = {};
+    gOpt.failSubmitOnQueue = 100;
+    gOpt.failSubmitSkip = 0;  // frame 0 (GPU0): game lane on Q0, then its relays on Q100: the first Q100 submit
+    gOpt.failSubmitOnce = true;
+    gOpt.failSubmitResult = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    RouteRun r = runRoute(frames);
+    CHECK(r.misuse.empty() && r.violations.empty() && r.info.routeState == 2);
+    {
+        // after the failed Q100 submit: the order queue went idle, then the relays went on Q0
+        const std::string log = r.v.driverLog;
+        const size_t failAt = log.find("QueueSubmit Q100");
+        const size_t idle = log.find("QueueWaitIdle Q100", failAt);
+        const size_t relay = log.find("QueueSubmit Q0", failAt);
+        CHECK(failAt != std::string::npos && idle != std::string::npos && relay != std::string::npos && idle < relay);
+    }
+    checkSignals(r, frames);
+
+    gTest = "failed GPU0 submit: a GPU1 frame's relays fail -> the frame runs again on GPU0's order queue";
+    gOpt = {};
+    gOpt.failSubmitOnQueue = 100;
+    gOpt.failSubmitSkip = 2;  // frame 1 (GPU1): its first order submit after the twin's
+    gOpt.failSubmitOnce = true;
+    gOpt.failSubmitResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+    r = runRoute(frames);
+    CHECK(r.misuse.empty() && r.violations.empty() && r.info.routeState == 2);
+    CHECK(r.info.routedGpu1 == 1 && r.info.crossings == 0);
+    checkSignals(r, frames);
+    gOpt = {};
+}
 }  // namespace
 
 int main() {
@@ -1592,6 +1748,7 @@ int main() {
     testLinkExtensions();
     testRouting();
     testPresentPath();
+    testFailedGpu0Submit();
     std::printf("layer_steps_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }

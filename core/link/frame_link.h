@@ -110,6 +110,9 @@ public:
     VkSemaphore dstTimeline() const { return dstTl_; }
     VkSemaphore srcTimeline() const { return srcTl_; }  // value id = copy-out done
     SyncMode syncMode() const { return cfg_.sync; }
+    // After send() threw: true if the failing call was on the destination device
+    // (the hand-off import or the copy-in submit), false if on the source device.
+    bool failedOnDestination() const { return dstStep_; }
     const FrameLinkConfig& config() const { return cfg_; }
     // Bytes of pinned host memory in the ring.
     size_t hostBytes() const { return hostBytes_; }
@@ -130,7 +133,9 @@ private:
     VkQueryPool srcQp_ = VK_NULL_HANDLE, dstQp_ = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Slot>> slots_;
     uint64_t nextId_ = 1;
-    uint64_t lastSubmitted_ = 0;  // highest id whose source copy was submitted
+    uint64_t lastSubmitted_ = 0;            // highest id whose source copy was submitted
+    std::atomic<uint64_t> dstSubmitted_{0};  // highest id whose destination copy was submitted
+    bool dstStep_ = false;                   // send() is in its destination-device part
     bool down_ = false;
     TeardownReport downReport_;
     std::vector<Timing> history_;

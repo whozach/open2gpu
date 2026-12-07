@@ -53,7 +53,7 @@ typedef struct O2gAfrDeviceInfo {
     uint64_t acquires;
     uint64_t presentedImages;
     uint64_t swapchainAnomalies;    // odd acquire/present sequences (counted, never changed)
-    uint32_t routeState;            // 0 off (pass-through), 1 on (frames split), 2 GPU0 only (twin failed)
+    uint32_t routeState;            // 0 off (pass-through), 1 on (frames split), 2 GPU0 only (twin failed), 3 lost (GPU0 failed)
     uint32_t routeReserved;
     uint64_t routedGpu0;            // game submit calls planned for GPU0 (strict path)
     uint64_t routedGpu1;            // game submit calls sent to the twin

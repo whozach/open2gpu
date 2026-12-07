@@ -23,6 +23,7 @@
 #include "gate.h"
 #include "image_link.h"
 #include "link/frame_link.h"
+#include "vk/check.h"
 #include "routing.h"
 #include "submit_plan.h"
 #include "swapchain_book.h"
@@ -107,7 +108,9 @@ struct SemPool {
     std::vector<VkSemaphore> all;                       // every semaphore made, for teardown
 };
 
-enum class RouteState : uint32_t { Off = 0, On = 1, Gpu0Only = 2 };
+// Lost: a submit on GPU0 failed with an error that is not out-of-memory (in practice
+// VK_ERROR_DEVICE_LOST): no more routing, every later call goes down unchanged.
+enum class RouteState : uint32_t { Off = 0, On = 1, Gpu0Only = 2, Lost = 3 };
 
 // AFR submission routing for one game device (src/submit_plan.h). Only with
 // the gate on, a live twin, the link's extensions on both devices, timeline
@@ -136,6 +139,8 @@ struct Route {
     std::unordered_map<uint64_t, TwinCmd> twinCmds;  // game command buffer -> twin
     std::unordered_set<uint64_t> acquired;            // acquire semaphores not waited yet
     uint64_t twinSubmitted = 0;  // last GPU1 batch number the twin's queue took
+    uint64_t done0Submitted = 0;     // highest done0 value a submitted batch signals (teardown waits it)
+    uint64_t twinSeenSubmitted = 0;  // highest twinSeen value a submitted relay signals
     // present path (under `submit`)
     struct SwapTwin {
         std::unique_ptr<ImageLink> link;    // GPU1 -> GPU0 for this swapchain's images (core/link FrameLink)
@@ -868,6 +873,11 @@ public:
         try {
             t = fl_->send(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcReady, srcValue, dst,
                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, extent, format, dstFree, dstValue);
+        } catch (const o2g::core::VulkanError& e) {
+            broken_ = true;
+            err_ = e.result;
+            errGpu0_ = fl_->failedOnDestination();
+            return false;
         } catch (const std::exception&) {
             broken_ = true;
             return false;
@@ -918,6 +928,10 @@ public:
 
     uint64_t lastSent() const override { return last_; }
     uint64_t hostBytes() const override { return fl_ ? fl_->hostBytes() : 0; }
+    VkResult lastError(bool& onGpu0) const override {
+        onGpu0 = errGpu0_;
+        return err_;
+    }
 
 private:
     struct Barriers {
@@ -1029,6 +1043,8 @@ private:
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkSemaphore timeline_ = VK_NULL_HANDLE;  // GPU1: the layout batches done
     uint64_t twinSubmitted_ = 0;
+    VkResult err_ = VK_SUCCESS;  // the link's last Vulkan error, and whether GPU0 gave it
+    bool errGpu0_ = false;
     std::unordered_map<uint64_t, Barriers> barriers_;  // twin image -> its two layout batches
     uint64_t last_ = 0;
     bool broken_ = false;
@@ -1232,7 +1248,6 @@ void setupRoute(DeviceState& d) {
 void teardownRoute(DeviceState& d) {
     Route& rt = d.route;
     const uint64_t kTimeout = 5'000'000'000ull;
-    const PlanCounters c = rt.planner.counters();
     bool drained = true;
     auto waitFor = [&](const DeviceDispatch& dd, VkDevice dev, VkSemaphore s, uint64_t v) {
         if (!s || !v) return;
@@ -1243,10 +1258,11 @@ void teardownRoute(DeviceState& d) {
         wi.pValues = &v;
         if (dd.WaitSemaphores(dev, &wi, kTimeout) != VK_SUCCESS) drained = false;
     };
-    waitFor(d.next, d.device, rt.done0, c.done0);
+    // the values submitted batches signal (a plan that failed part-way skips values)
+    waitFor(d.next, d.device, rt.done0, rt.done0Submitted);
     // GPU1 batches the twin's queue took; their relays on the order lane follow them
     waitFor(rt.twin, d.twinDev.device, rt.twinDone, rt.twinSubmitted);
-    waitFor(d.next, d.device, rt.twinSeen, rt.twinSubmitted);
+    waitFor(d.next, d.device, rt.twinSeen, rt.twinSeenSubmitted);
     if (rt.orderQueue && drained && rt.state != RouteState::Off) d.next.QueueWaitIdle(rt.orderQueue);
     if (!drained) {
         rt.note += "; teardown: not drained, the layer's semaphores and twin pools are left in place";
@@ -1549,7 +1565,43 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                 for (const SemOp& w : b.waits)
                     if (w.sem == kHandIn1) bridgeUser[w.value] = x;
             }
-    bool twinSubmitted = false;
+    // A lane that cannot be made or submitted (docs/p5-vulkan-layer.md, open items):
+    // - the twin's lane, or GPU1 not finishing: GPU0 only, the game's batches run on the order lane;
+    // - a GPU0 lane, not out of memory (device lost): routing is lost, the error goes back unchanged;
+    // - a GPU0 lane, out of memory (the failed call changed nothing): GPU0 only, and
+    //   - nothing of the plan was submitted yet: the game's batches run unrouted on the order lane;
+    //   - the game lane was (a GPU0 frame): its relays go on the game queue once the order lane is
+    //     idle (so they still come after every earlier ticket's work);
+    //   - the twin's lane was (a GPU1 frame): the game's batches run on the order lane (GPU1's run
+    //     wrote only the twin's copies); waits the bridges already took are not waited again.
+    // A second failure there: routing is lost and that error goes back.
+    bool twinSubmitted = false, gameLaneSubmitted = false, anySubmitted = false;
+    auto lost = [&](VkResult r, const std::string& what) {
+        // what the order lane holds runs first (later calls go down on the game's queue unchanged)
+        d.next.QueueWaitIdle(rt.orderQueue);
+        rt.state = RouteState::Lost;
+        rt.note = "lost: " + what + " (VkResult " + std::to_string(r) + "); every call goes down unchanged";
+        return r;
+    };
+    auto replay = [&](bool bridged) {
+        VkResult r = replayOnOrder(d, game, fence, bridged);
+        return r == VK_SUCCESS ? r : lost(r, "the game's batches failed on the order queue too");
+    };
+    auto gpu0Failed = [&](const LaneSubmit& ls, VkResult r, SubmitStore& st, VkFence f) -> VkResult {
+        if (r != VK_ERROR_OUT_OF_HOST_MEMORY && r != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+            return lost(r, "a submit on GPU0 failed");
+        rt.state = RouteState::Gpu0Only;
+        rt.note = "GPU0 only: a submit on GPU0 ran out of memory (VkResult " + std::to_string(r) + ")";
+        if (!anySubmitted) return replay(false);
+        if (gameLaneSubmitted && ls.lane == Lane::Order) {
+            if (d.next.QueueWaitIdle(rt.orderQueue) != VK_SUCCESS)
+                return lost(VK_ERROR_DEVICE_LOST, "the order queue did not go idle");
+            const VkResult r2 = d.next.QueueSubmit(rt.gameQueue, static_cast<uint32_t>(st.infos.size()),
+                                                   st.infos.data(), f);
+            return r2 == VK_SUCCESS ? r2 : lost(r2, "the game's signals failed on the game queue too");
+        }
+        return replay(true);
+    };
     for (const LaneSubmit& ls : p.submits) {
         SubmitStore st;
         std::vector<std::pair<uint64_t, VkSemaphore>> exportsHere;  // (marker number, src) to hand off after the submit
@@ -1581,7 +1633,16 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                     exportsHere.push_back({sg.value, s});
                     handOut1Here = true;
                 }
-                if (!s) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                if (!s) {
+                    for (auto& [x, e] : exportsHere) (ls.lane == Lane::Twin ? rt.handSrc : rt.bridgeSrc).free.push_back(e);
+                    if (ls.lane == Lane::Twin) {
+                        rt.state = RouteState::Gpu0Only;
+                        rt.note = "GPU0 only: no hand-off semaphore on GPU1";
+                        return replay(true);
+                    }
+                    SubmitStore none;
+                    return gpu0Failed(ls, VK_ERROR_OUT_OF_DEVICE_MEMORY, none, VK_NULL_HANDLE);
+                }
                 o.sigSems.push_back(s);
                 o.sigVals.push_back(sg.sem == kHandOut0 || sg.sem == kHandOut1 ? 0 : sg.value);
             }
@@ -1596,16 +1657,26 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                 for (auto& [x, s] : exportsHere) rt.handSrc.free.push_back(s);  // never signalled
                 rt.state = RouteState::Gpu0Only;
                 rt.note = "GPU0 only: the twin's submit failed (VkResult " + std::to_string(r) + ")";
-                return replayOnOrder(d, game, fence, true);
+                return replay(true);
             }
-            twinSubmitted = true;
+            twinSubmitted = anySubmitted = true;
             for (const PlanBatch& b : ls.batches)
                 for (const SemOp& sg : b.signals)
                     if (sg.sem == h64(rt.twinDone)) rt.twinSubmitted = sg.value;
         } else {
             VkQueue q = ls.lane == Lane::Game ? rt.gameQueue : rt.orderQueue;
             VkResult r = d.next.QueueSubmit(q, n, st.infos.data(), f);
-            if (r != VK_SUCCESS) return r;
+            if (r != VK_SUCCESS) {
+                for (auto& [x, s] : exportsHere) rt.bridgeSrc.free.push_back(s);  // never signalled
+                return gpu0Failed(ls, r, st, f);
+            }
+            anySubmitted = true;
+            gameLaneSubmitted |= ls.lane == Lane::Game;
+            for (const PlanBatch& b : ls.batches)
+                for (const SemOp& sg : b.signals) {
+                    if (sg.sem == h64(rt.done0)) rt.done0Submitted = std::max(rt.done0Submitted, sg.value);
+                    if (sg.sem == h64(rt.twinSeen)) rt.twinSeenSubmitted = std::max(rt.twinSeenSubmitted, sg.value);
+                }
         }
         // hand-offs signalled by this submit
         for (auto& [num, src] : exportsHere) {
@@ -1614,7 +1685,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                 if (!dst || !handOff(d.next, d.device, src, rt.twin, twinDev, dst)) {
                     rt.state = RouteState::Gpu0Only;
                     rt.note = "GPU0 only: a hand-off to GPU1 failed";
-                    return replayOnOrder(d, game, fence, true);
+                    return replay(true);
                 }
                 rt.bridgeSrc.free.push_back(src);  // the export unsignalled it
                 rt.bridgeDst.busy.push_back({dst, bridgeUser[num]});
@@ -1628,7 +1699,12 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                     wi.semaphoreCount = 1;
                     wi.pSemaphores = &rt.twinDone;
                     wi.pValues = &num;
-                    if (rt.twin.WaitSemaphores(twinDev, &wi, 5'000'000'000ull) != VK_SUCCESS) return VK_ERROR_DEVICE_LOST;
+                    if (rt.twin.WaitSemaphores(twinDev, &wi, 5'000'000'000ull) != VK_SUCCESS) {
+                        // GPU1 does not finish: the frame runs on GPU0 instead
+                        rt.state = RouteState::Gpu0Only;
+                        rt.note = "GPU0 only: GPU1 did not finish a batch after a failed hand-off";
+                        return replay(true);
+                    }
                     rt.note = "on (a hand-off to GPU0 failed once; the host waited)";
                     continue;  // src keeps a pending signal: not reused
                 }
@@ -1651,7 +1727,7 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
     Route& rt = d->route;
     std::unique_lock sl(rt.submit, std::defer_lock);
     if (rt.state != RouteState::Off) sl.lock();
-    if (rt.state == RouteState::Off) {  // also when it went off while this call waited for the lock
+    if (rt.state == RouteState::Off || rt.state == RouteState::Lost) {  // also when it changed while this call waited
         recordSubmit(*d, count);
         return down();
     }
@@ -1702,8 +1778,8 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
         p = rt.planner.plan(0, *game, fence != VK_NULL_HANDLE, twinCmd, isAcquire);
     }
     VkResult r = emitPlan(*d, p, *game, fence);
-    if (r != VK_SUCCESS && rt.state != RouteState::Gpu0Only) return r;
-    rt.planner.commit(p);
+    rt.planner.commit(p);  // also after a failure: a value a lane took is never used again (timelines only go up)
+    if (r != VK_SUCCESS) return r;  // routing is lost; the driver's error, unchanged
     (gpu ? rt.routedGpu1 : rt.routedGpu0)++;
     rt.bridges += p.bridges;
     rt.acquireMoved += p.acquireWaitsMoved;
@@ -2062,7 +2138,19 @@ VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage2KHR(VkDevice device, const VkAcq
 // A GPU1 frame's images go to GPU0 over the link; the present then waits
 // for them (and the game's semaphores) through one semaphore of the layer's.
 // False: present as the game asked (the image GPU0 has is shown).
-bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi, VkSemaphore& ready) {
+// A present-path submit on GPU0 failed: out of memory -> GPU0 only; otherwise routing is lost.
+void presentFailed(DeviceState& d, VkResult r, const char* what) {
+    Route& rt = d.route;
+    const bool oom = r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!oom) d.next.QueueWaitIdle(rt.orderQueue);  // as at any loss: the order lane's work first
+    rt.state = oom ? RouteState::Gpu0Only : RouteState::Lost;
+    rt.note = std::string(oom ? "GPU0 only: " : "lost: ") + what + " (VkResult " + std::to_string(r) + ")";
+}
+
+// `taken`: when the frame does not cross after all, semaphores of the game's present
+// the layer already waited (the present goes down without them).
+bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi, VkSemaphore& ready,
+                std::vector<VkSemaphore>& taken) {
     Route& rt = d.route;
     if (!pi.swapchainCount || !pi.pSwapchains || !pi.pImageIndices) return false;
     {
@@ -2124,9 +2212,8 @@ bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi
         g.sigVals.push_back(rt.gates + 1);
         gs.ones.push_back(std::move(g));
         gs.finish();
-        if (d.next.QueueSubmit(rt.orderQueue, 1, gs.infos.data(), VK_NULL_HANDLE) != VK_SUCCESS) {
-            rt.state = RouteState::Gpu0Only;
-            rt.note = "GPU0 only: the wait for an acquire on the order queue failed";
+        if (const VkResult gr = d.next.QueueSubmit(rt.orderQueue, 1, gs.infos.data(), VK_NULL_HANDLE); gr != VK_SUCCESS) {
+            presentFailed(d, gr, "the wait for an acquire on the order queue failed");
             putBack();
             return false;
         }
@@ -2143,8 +2230,16 @@ bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi
         // GPU1's frame is done at twinDone >= its last batch
         if (!st.link->send(st.twins[idx], rt.twinDone, rt.twinSubmitted, st.images[idx], freeSem, freeVal, st.extent,
                            st.format, t, gpu1)) {
-            rt.state = RouteState::Gpu0Only;
-            rt.note = "GPU0 only: the link failed";
+            bool onGpu0 = false;
+            const VkResult le = st.link->lastError(onGpu0);
+            if (onGpu0 && le != VK_ERROR_OUT_OF_HOST_MEMORY && le != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                presentFailed(d, le, "the link's copy into GPU0 failed");  // lost; the order lane is idle
+                taken = acq;  // the gate's acquires (if any) were waited: the present goes without them
+                return false;
+            } else {
+                rt.state = RouteState::Gpu0Only;
+                rt.note = "GPU0 only: the link failed";
+            }
             if (tickets.empty() && acq.empty()) return false;
             // an earlier swapchain's image is on its way, or the gate took the acquires: the
             // present waits the ready batch (an image not copied shows what GPU0 left in it)
@@ -2175,10 +2270,12 @@ bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi
     o.sigVals.push_back(rt.presentsCrossed + 1);
     store.ones.push_back(std::move(o));
     store.finish();
-    if (d.next.QueueSubmit(rt.orderQueue, 1, store.infos.data(), VK_NULL_HANDLE) != VK_SUCCESS) {
-        // the game's semaphores were not consumed: present as the game asked
-        rt.state = RouteState::Gpu0Only;
-        rt.note = "GPU0 only: the present's wait on the order queue failed";
+    if (const VkResult pr = d.next.QueueSubmit(rt.orderQueue, 1, store.infos.data(), VK_NULL_HANDLE); pr != VK_SUCCESS) {
+        // the game's own present semaphores were not consumed; the acquires the gate took were:
+        // once the order lane is idle (the gate and the copies ran), present without them
+        presentFailed(d, pr, "the present's wait on the order queue failed");
+        d.next.QueueWaitIdle(rt.orderQueue);
+        taken = acq;
         return false;
     }
     rt.presentsCrossed++;
@@ -2195,9 +2292,10 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         std::lock_guard sl(rt.submit);
         VkSemaphore ready = VK_NULL_HANDLE;
         bool crossed = false;
+        std::vector<VkSemaphore> taken;
         if (rt.frameGpu1) {
             if (rt.state == RouteState::On)
-                crossed = crossFrame(*d, queue, *pPresentInfo, ready);
+                crossed = crossFrame(*d, queue, *pPresentInfo, ready, taken);
             if (!crossed) rt.crossSkipped++;
         }
         rt.frameGpu1 = false;
@@ -2206,6 +2304,15 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
             mine.waitSemaphoreCount = 1;
             mine.pWaitSemaphores = &ready;
             r = d->next.QueuePresentKHR(queue, &mine);  // GPU0 only: the game's queue and swapchain
+        } else if (!taken.empty()) {
+            std::vector<VkSemaphore> waits;
+            for (uint32_t i = 0; i < pPresentInfo->waitSemaphoreCount; ++i)
+                if (std::find(taken.begin(), taken.end(), pPresentInfo->pWaitSemaphores[i]) == taken.end())
+                    waits.push_back(pPresentInfo->pWaitSemaphores[i]);
+            VkPresentInfoKHR mine = *pPresentInfo;
+            mine.waitSemaphoreCount = static_cast<uint32_t>(waits.size());
+            mine.pWaitSemaphores = waits.data();
+            r = d->next.QueuePresentKHR(queue, &mine);
         } else {
             r = d->next.QueuePresentKHR(queue, pPresentInfo);
         }
