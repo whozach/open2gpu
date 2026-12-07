@@ -4,7 +4,7 @@ A review of the link code (`core/link/`, the layer's present path, the link
 test tools) for things that could provoke PCIe errors (AER) or a stalled GPU
 firmware call on the second GPU, with a proposed safe default for each. CPU
 review only: no GPU was used, nothing here is measured, and none of the
-proposals is built yet unless the table says so. Items 1, 2, 3 and 7 are
+proposals is built yet unless the table says so. Items 1, 2, 3, 7 and 12 are
 built and tested on fakes (fake NVML library, fake sysfs trees, the layer's
 fake driver); none has run on a GPU.
 
@@ -43,7 +43,7 @@ So the risks below are of three kinds: **NVML calls to GPU1** (firmware),
 | 9 | Host waits on GPU work: driver waits with timeouts (5 s in the layer and the link, 2 s for the keep-alive, the CPU-wait worker in 100 ms slices) | `frame_link.cpp`, `afr_layer.cpp`, `keep_alive.cpp` | none found that polls GPU state in a tight loop; a hung GPU makes each wait last its full timeout | keep. After a lost device the layer and the link stop calling the GPU (layer state "lost"; the link abandons its objects instead of destroying them); keep that |
 | 10 | Status polls: `vkGetFenceStatus` every 2 ms (keep-alive), the counter of a timeline semaphore per present (layer) | `keep_alive.cpp`, `afr_layer.cpp` | a CPU read of a value the driver keeps; whether it crosses PCIe is not known; 500/s at most | keep; the keep-alive one goes with item 5 |
 | 11 | Sync_fd hand-offs: export on GPU1, import on GPU0, one per crossing | `frame_link.cpp`, the layer | kernel objects only, no device access | keep |
-| 12 | A GPU monitor in the app: NVML every 1 s on both GPUs | `tools/app/o2gapp/live.py` (outside the link code) | the same rate as the fan tool's polling | the same rule as item 1 for GPU1 (no NVML until cleared, then the cleared rate); the bench runner already has `--no-nvml` and a GPU1 interval |
+| 12 | A GPU monitor in the app: NVML every 1 s on both GPUs | `tools/app/o2gapp/live.py` (outside the link code) | the same rate as the fan tool's polling | the same rule as item 1 for GPU1 (no NVML until cleared, then the cleared rate); the bench runner already has `--no-nvml` and a GPU1 interval. **Built:** [nvml-policy.md](nvml-policy.md) is the one rule for every tool; `o2gbench.nvml` asks NVML only about GPU0 by default (GPUs listed from sysfs, handles by PCI address), GPU1's rows come from sysfs (link from the port above, at most 1/s); `--gpu1-interval-ms` defaults to 0, below `--nvml-min-ms` (5000) refused; the app's Live page follows the same default (`gpu1_nvml_ms`); tests in both tools against the fake NVML library fail on any default call to GPU1 |
 
 ## Order to adopt them
 

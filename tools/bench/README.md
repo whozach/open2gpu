@@ -55,7 +55,9 @@ Each run writes `bench-runs/<time>-<label>/` (or `--out DIR`):
 | `--hz N` | sample rate (default 10) |
 | `--idle-seconds N` | sample N s before launch (default 1) to record background load as `idle_util_avg` |
 | `--mode single\|afr`, `--scene`, `--resolution` | stored in `config`; mode defaults to `afr` when frames come from 2+ GPUs |
-| `--gpu1-interval-ms N` | NVML sampling period of every GPU except GPU0 (default 5000; GPU0 keeps `--hz`). Limits NVML calls to the second GPU (after-reboot sequence) |
+| `--gpu1-interval-ms N` | NVML sampling period of every GPU except GPU0. Default 0: **no NVML call to GPU1** (no handle, no query); its rows come from sysfs at `--hz` (PCIe link from the port above GPU1, read at most once a second; AER), and `summary.json` marks it `not_measured` (`run.gpu_nvml`). Below `--nvml-min-ms` (default 5000) refused before NVML loads. GPU0 keeps `--hz`. Rule: [docs/nvml-policy.md](../../docs/nvml-policy.md); `run.nvml_calls` counts NVML calls per GPU |
+| `--nvml-min-ms N` | the shortest `--gpu1-interval-ms` allowed (default 5000; lower it only to a rate the after-reboot sequence cleared) |
+| `--gpu1-pcie-counters` | with `--gpu1-interval-ms`: also NVML's PCIe traffic counters for GPU1 (off by default) |
 | `--no-nvml` | NVML is never loaded: no `nvidia-smi`, no memory read at start, no process list. GPU data from sysfs only, every GPU at `--hz`: PCIe link gen/width (`pcie_gen`, `pcie_width`) and AER counters of the GPU and its root port (`aer_*` columns in `gpu.csv`). `summary.json`: `run.gpu_data = "sysfs"`, `gpus.<i>.not_measured`, and the note "util/VRAM/power NOT MEASURED". Frame stats come from the program's own frame file; `--frames mangohud` is refused (MangoHud loads NVML itself). |
 | `--guard PATH` / `--no-guard` | GPU guard around the run (see below); default `$O2G_GPU_GUARD`. Without a guard, `run` refuses unless `--no-guard` (or `O2G_GPU_GUARD=none`) is given on purpose |
 | placeholders | `{RUNDIR}` `{APPDIR}` `{FRAMES}` `{GPUIDX}` `{PCI}` in the command are filled in; `O2G_FRAMES_CSV` and (when pinned) `O2G_GPU` are set in its environment |
@@ -132,8 +134,9 @@ forever while a process is stuck in the driver): check it before publishing a re
 tools/bench/run-afr-compare.sh                      # from the repo root, after building afrtest
 tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
 ```
-0. `GPU_SAMPLING=none|5|2|1` (default 5) becomes `--no-nvml` or `--gpu1-interval-ms N000` for every
-   run (same names as the testers' sampling policy); `tools/afrtest/run_f5.sh` does the same.
+0. `GPU_SAMPLING=gpu0|none|5|2|1` (default `gpu0`: NVML for GPU0 only, GPU1 from sysfs) becomes nothing,
+   `--no-nvml` or `--gpu1-interval-ms N000` (2 and 1 with `--nvml-min-ms N000`) for every run (same names
+   as the testers' sampling policy); `tools/afrtest/run_p1b_common.sh` does the same (default `none`).
    Needs a guard: `--guard PATH` or `$O2G_GPU_GUARD`; `--no-guard` only on purpose. The calibration
    run and every measured run are wrapped in `pre`/`post`; post rc >= 3 stops the series (exit 6).
    `--gap-seconds N` (default 10) of idle time separates GPU runs.

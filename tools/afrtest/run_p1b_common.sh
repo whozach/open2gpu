@@ -27,7 +27,7 @@ export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
 GPU_SAMPLING=${GPU_SAMPLING:-none}
 case $GPU_SAMPLING in
   none) SAMPLING_ARGS=(--no-nvml) ;;
-  5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))") ;;
+  5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))" --nvml-min-ms "$((GPU_SAMPLING * 1000))") ;;
   *) echo "GPU_SAMPLING must be none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
 esac
 # Guard NVML queries follow the sampling rate (see GUARD_NVML above).

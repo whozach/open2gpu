@@ -4,6 +4,8 @@
 // Exports the NVML functions core/link/gpu_monitor.cpp loads, answering for
 // the devices a test sets up with o2gFakeNvmlSet(), and counts the calls per
 // device (o2gFakeNvmlCalls) so a test can check how often a GPU was queried.
+#include <cstdio>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
@@ -165,4 +167,54 @@ FAKE_API int nvmlDeviceGetMaxPcieLinkWidth(void* h, unsigned* v) {
 }
 FAKE_API int nvmlDeviceGetPcieReplayCounter(void* h, unsigned* v) {
     return onDev(h, [&](Dev& d) { *v = d.replays; });
+}
+
+// ---- the rest of what tools/bench's ctypes NVML wrapper may call (Python tests
+// of the NVML policy, docs/nvml-policy.md): each one that names a device is
+// counted on it, so a test sees any call that reaches a GPU it must not ask.
+FAKE_API int nvmlSystemGetDriverVersion(char* buf, unsigned size) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!buf || size < 8) return kInvalid;
+    std::snprintf(buf, size, "%s", "0.0.fake");
+    return kOk;
+}
+FAKE_API int nvmlDeviceGetCount_v2(unsigned* n) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!n) return kInvalid;
+    *n = unsigned(s.devs.size());
+    return kOk;
+}
+// By index in bus-id order (NVML's default order): counted on that device.
+FAKE_API int nvmlDeviceGetHandleByIndex_v2(unsigned index, void** out) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!out || index >= s.devs.size()) return kInvalid;
+    auto it = std::next(s.devs.begin(), long(index));
+    ++it->second.calls;
+    *out = &it->second;
+    return kOk;
+}
+FAKE_API int nvmlDeviceGetName(void* h, char* buf, unsigned size) {
+    return onDev(h, [&](Dev&) { if (buf && size) std::snprintf(buf, size, "%s", "Fake GPU"); });
+}
+FAKE_API int nvmlDeviceGetClockInfo(void* h, int, unsigned* v) {
+    return onDev(h, [&](Dev&) { *v = 1200; });
+}
+FAKE_API int nvmlDeviceGetTemperature(void* h, int, unsigned* v) {
+    return onDev(h, [&](Dev&) { *v = 45; });
+}
+// The PCIe byte counters (field values) are not offered: the wrapper falls
+// back to nvmlDeviceGetPcieThroughput. The call still reaches the device.
+FAKE_API int nvmlDeviceGetFieldValues(void* h, int, void*) {
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.inits) return kUninit;
+    if (!h) return kInvalid;
+    ++dev(h)->calls;
+    return 3;  // NVML_ERROR_NOT_SUPPORTED
 }

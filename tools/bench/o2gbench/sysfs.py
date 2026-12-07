@@ -1,8 +1,12 @@
-"""GPU data from sysfs only, for `o2g-bench run --no-nvml`: NVML is never loaded, no driver call is made.
+"""GPU data from sysfs only: NVML is never loaded, no driver call is made. Used for every GPU with
+`o2g-bench run --no-nvml`, and for every GPU that NVML may not ask (GPU1 by default; docs/nvml-policy.md).
 
-Reads PCIe link speed/width and the AER counters of each NVIDIA display device and of its root port
-(PCI config space and AER files; no GPU firmware call). Same interface as nvml.Nvml for what the
-runner uses; util, VRAM, power, clocks, temperature and PCIe traffic are not measured (None).
+Reads the PCIe link state and the AER counters of each NVIDIA display device and of the port above it
+(no GPU firmware call). The current link speed/width come from the PORT above the GPU (the same link seen
+from the upstream side, so the kernel's config read never crosses the link), at most once a second per
+GPU; the maximum is the GPU's max_link_* capped by the port's, read once. The GPU's own current_link_*
+are never read. Same interface as nvml.Nvml for what the runner uses; util, VRAM, power, clocks,
+temperature and PCIe traffic are not measured (None).
 GPU order: PCI address order, which is NVML's default order (same rule as the baseline harness).
 """
 import glob
@@ -43,11 +47,52 @@ def _int(v):
         return None
 
 
+LINK_EVERY_S = 1.0    # at most one read of a port's current link state per GPU per second
+
+
+def default_root():
+    """The PCI device folder: $O2G_SYS_PCI (tests use a made-up tree), else sysfs."""
+    return os.environ.get("O2G_SYS_PCI") or "/sys/bus/pci/devices"
+
+
+def port_above(dev):
+    """The sysfs folder of the port above a device, or None (a device on the root bus has none)."""
+    port = os.path.dirname(os.path.realpath(dev))
+    return port if _rd(port + "/current_link_speed") else None
+
+
 class SysfsGpus:
-    def __init__(self, root="/sys/bus/pci/devices"):
+    def __init__(self, root=None, clock=time.monotonic):
+        root = root or default_root()
         self.devs = sorted(d for d in glob.glob(os.path.join(root, "*"))
                            if _rd(d + "/vendor") == "0x10de" and _rd(d + "/class").startswith("0x03"))
         self.pcie_source = ["none"] * len(self.devs)
+        self.clock = clock
+        self._ports = {}      # i -> port folder or None, found once
+        self._max = {}        # i -> (gen, width), read once
+        self._link = {}       # i -> (time, gen, width), the last port reading
+        self.link_reads = 0   # current-link reads of a port (2 files each)
+
+    def port(self, i):
+        if i not in self._ports:
+            self._ports[i] = port_above(self.devs[i])
+        return self._ports[i]
+
+    def link_now(self, i):
+        """(gen, width) of GPU i's link from the port above, at most once per LINK_EVERY_S; (None, None)
+        without a port."""
+        now = self.clock()
+        last = self._link.get(i)
+        if last and now - last[0] < LINK_EVERY_S:
+            return last[1], last[2]
+        p = self.port(i)
+        if p is None:
+            gen = width = None
+        else:
+            self.link_reads += 1
+            gen, width = _gen(_rd(p + "/current_link_speed")), _int(_rd(p + "/current_link_width"))
+        self._link[i] = (now, gen, width)
+        return gen, width
 
     def count(self):
         return len(self.devs)
@@ -62,8 +107,16 @@ class SysfsGpus:
         return None
 
     def link_max(self, i):
-        d = self.devs[i]
-        return _gen(_rd(d + "/max_link_speed")), _int(_rd(d + "/max_link_width"))
+        """The link's maximum: the GPU's max_link_* capped by the port's (read once per GPU)."""
+        if i not in self._max:
+            d, p = self.devs[i], self.port(i)
+            gen, width = _gen(_rd(d + "/max_link_speed")), _int(_rd(d + "/max_link_width"))
+            if p:
+                pg, pw = _gen(_rd(p + "/max_link_speed")), _int(_rd(p + "/max_link_width"))
+                gen = min(x for x in (gen, pg) if x) if (gen or pg) else None
+                width = min(x for x in (width, pw) if x) if (width or pw) else None
+            self._max[i] = (gen, width)
+        return self._max[i]
 
     def driver_version(self):
         return _rd("/sys/module/nvidia/version") or None
@@ -77,10 +130,9 @@ class SysfsGpus:
                 "aer_fatal_port": _aer(port + "/aer_dev_fatal", "TOTAL_ERR_FATAL")}
 
     def sample(self, i):
-        d = self.devs[i]
+        gen, width = self.link_now(i)
         row = {"t_ns": time.monotonic_ns(), "gpu": i, "util_pct": None, "mem_used_mib": None,
-               "pcie_tx_kbs": None, "pcie_rx_kbs": None,
-               "pcie_gen": _gen(_rd(d + "/current_link_speed")), "pcie_width": _int(_rd(d + "/current_link_width")),
+               "pcie_tx_kbs": None, "pcie_rx_kbs": None, "pcie_gen": gen, "pcie_width": width,
                "power_w": None, "clk_gr_mhz": None, "temp_c": None}
         row.update(self.aer(i))
         return row

@@ -40,6 +40,9 @@ if [ -n "$bad" ]; then
 fi
 echo "app-tests: $(grep -c '^skipped: ' "$TMP/app.log") skipped (allowed: $ALLOWED_SKIPS)"
 echo "== bench tests"
-(cd "$ROOT/tools/bench" && "$PY" -m unittest discover -s tests) || fail=1
+(cd "$ROOT/tools/bench" && "$PY" -m unittest discover -s tests) 2>&1 | tee "$TMP/bench.log"
+[ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
+# no skip allowed: the NVML policy tests need a C++ compiler for the fake NVML library
+if grep -q 'skipped=' "$TMP/bench.log"; then echo "bench tests: unexpected skips"; fail=1; fi
 [ $fail -eq 0 ] && echo "app-tests: PASS" || echo "app-tests: FAIL"
 exit $fail

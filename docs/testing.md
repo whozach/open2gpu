@@ -70,6 +70,12 @@ every Qt test and still pass. Any skip other than the render build's source
 (`O2G_FORK_SRC` not set) or `desktop-file-validate` fails it too.
 `O2G_REQUIRE_QT=0` is for a machine without Qt.
 
+The NVML policy tests of both tools ([nvml-policy.md](nvml-policy.md):
+`test_bench.py` `NvmlPolicy`, `test_app.py` `TestGpuNvmlPolicy`) compile the
+fake NVML library (`core/link/tests/fake_nvml.cpp`) with the system C++
+compiler and load it through `$O2G_NVML_LIBRARY`; without a compiler they
+skip, which fails `app-tests.sh` (no skip is allowed in the bench tests).
+
 ## Compilers and sanitizers
 
 `tools/ci/cpu-matrix.sh [variant ...]` builds core + afrtest into

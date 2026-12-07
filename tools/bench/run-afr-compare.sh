@@ -55,14 +55,17 @@ OUT=${OUT:-bench-runs/afr-compare-$(date +%Y%m%d-%H%M%S)}
 [[ -n $GUARD ]] || { echo "no GPU guard: pass --guard PATH or set O2G_GPU_GUARD (or --no-guard)" >&2; exit 2; }
 [[ $GUARD == none || -x $GUARD ]] || { echo "GPU guard not executable: $GUARD" >&2; exit 2; }
 if [[ $GUARD == none ]]; then BENCH_GUARD=(--no-guard); else BENCH_GUARD=(--guard "$GUARD"); fi
-# GPU sampling policy (after a GPU1 hang, NVML calls to GPU1 are limited):
+# GPU sampling policy (docs/nvml-policy.md: no NVML call to GPU1 unless asked):
+#   GPU_SAMPLING=gpu0   NVML for GPU0 only; GPU1 from sysfs (link from the port above, AER) (default)
 #   GPU_SAMPLING=none   no NVML at all: `--no-nvml` (sysfs link/AER only; util/VRAM/power not measured)
-#   GPU_SAMPLING=5|2|1  seconds between NVML samples of GPU1: `--gpu1-interval-ms N000` (default 5)
-GPU_SAMPLING=${GPU_SAMPLING:-5}
+#   GPU_SAMPLING=5|2|1  seconds between NVML samples of GPU1: `--gpu1-interval-ms N000`; 2 and 1 also
+#                       lower the minimum (`--nvml-min-ms`): only once the bring-up has cleared that rate
+GPU_SAMPLING=${GPU_SAMPLING:-gpu0}
 case $GPU_SAMPLING in
+    gpu0) SAMPLING_ARGS=() ;;
     none) SAMPLING_ARGS=(--no-nvml) ;;
-    5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))") ;;
-    *) echo "GPU_SAMPLING must be none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
+    5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))" --nvml-min-ms "$((GPU_SAMPLING * 1000))") ;;
+    *) echo "GPU_SAMPLING must be gpu0|none|5|2|1 (got '$GPU_SAMPLING')" >&2; exit 2 ;;
 esac
 STOPF=${O2G_GPU_STOP_FILE:-}
 [[ -z $STOPF && $GUARD != none ]] && STOPF="$(cd "$(dirname "$GUARD")/.." && pwd)/GPU_STOP"

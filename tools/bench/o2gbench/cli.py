@@ -188,8 +188,9 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
         d["idle_mem_used_mib"] = (idle.get(k) or {}).get("mem_used_avg_mib")
         d["vram_free_before_mib"] = info.get("free_mib")
         d["pcie_link_max"] = info.get("link_max")
-    if meta.get("gpu_data") == "sysfs":
-        for d in g.values():
+    gnv = meta.get("gpu_nvml") or {}
+    for k, d in g.items():
+        if meta.get("gpu_data") == "sysfs" or gnv.get(k) is False:   # no NVML for this GPU
             d["not_measured"] = list(sf.NOT_MEASURED)
     s["gpus"] = g
     pinned = meta.get("pinned")
@@ -201,7 +202,8 @@ def build_summary(label, rundir, gpu_rows, frames, meta, args):
     s["driver"] = meta.get("driver")
     s["run"] = {k: meta.get(k) for k in ("command", "exit_code", "timed_out", "wall_s", "frame_source",
                                           "frames_kept", "sampler_hz_target", "sampler_cpu_pct",
-                                          "sampler_overruns", "pcie_source", "gpu_data", "gpu1_interval_ms",
+                                          "sampler_overruns", "pcie_source", "gpu_data", "gpu_nvml",
+                                          "gpu1_interval_ms", "nvml_min_interval_ms", "nvml_calls",
                                           "created_utc")}
     s["run"]["skip_s"] = skip
     gmeta = meta.get("guard") or {}
@@ -242,7 +244,15 @@ def cmd_run(a, quiet=False):
     if no_nvml and a.frames == "mangohud":
         raise SystemExit("--no-nvml with --frames mangohud refused: MangoHud loads NVML itself for its GPU "
                          "stats. Use the program's own frame file (--frames o2g/auto).")
-    gpu1_s = max(0.1, float(getattr(a, "gpu1_interval_ms", 5000) or 5000) / 1000.0)
+    # NVML for GPU1 only when asked, at the cleared rate or slower (docs/nvml-policy.md); refused here,
+    # before the guard and before NVML is loaded
+    gpu1_ms = float(getattr(a, "gpu1_interval_ms", 0) or 0)
+    nvml_min_ms = float(getattr(a, "nvml_min_ms", nv.MIN_NVML_INTERVAL_MS) or nv.MIN_NVML_INTERVAL_MS)
+    why = nv.check_gpu1_interval(gpu1_ms, nvml_min_ms)
+    if why:
+        raise SystemExit(f"--gpu1-interval-ms refused: {why}")
+    gpu1_nvml = gpu1_ms > 0 and not no_nvml
+    gpu1_s = gpu1_ms / 1000.0
     label = a.label or re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(cmd[0]))[:40]
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     rundir = os.path.abspath(a.out or os.path.join("bench-runs", f"{stamp}-{label}"))
@@ -253,7 +263,8 @@ def cmd_run(a, quiet=False):
         guard_pre, out = gd.call(guard, "pre", rundir)
         if guard_pre != 0:
             raise gd.GuardError(f"GPU guard refused the run (pre rc={guard_pre}): {out}")
-    nvml = sf.SysfsGpus() if no_nvml else nv.Nvml()   # --no-nvml: NVML is never loaded
+    # --no-nvml: NVML is never loaded; otherwise NVML for GPU0, for GPU1 only with --gpu1-interval-ms
+    nvml = sf.SysfsGpus() if no_nvml else nv.Nvml(gpu1_nvml=gpu1_nvml, pcie_gpu1=gpu1_nvml and a.gpu1_pcie_counters)
     gpu_info = {}
     for i in range(nvml.count()):
         m = nvml.mem(i)                                   # sysfs: None, no memory read
@@ -282,8 +293,12 @@ def cmd_run(a, quiet=False):
     procs = gpu_processes(nvml) if (proc_list_enabled() and not no_nvml) else None
     if no_nvml:
         notes.append("util/VRAM/power NOT MEASURED (--no-nvml: sysfs only, PCIe link and AER)")
-    # sysfs reads make no driver call: every GPU at --hz. NVML: GPU0 at --hz, the others every --gpu1-interval-ms
-    sampler = nv.Sampler(nvml, hz=a.hz, other_period_s=None if no_nvml else gpu1_s)
+    elif not gpu1_nvml and nvml.count() > 1:
+        notes.append("GPU1: util/VRAM/power NOT MEASURED (no NVML to GPU1 unless --gpu1-interval-ms; "
+                     "PCIe link and AER from sysfs)")
+    # sysfs reads make no driver call: every GPU without NVML at --hz (its link state from the port above,
+    # at most once a second). NVML: GPU0 at --hz, the others every --gpu1-interval-ms when asked
+    sampler = nv.Sampler(nvml, hz=a.hz, other_period_s=gpu1_s if gpu1_nvml else None)
     sampler.start()
     t_idle = time.monotonic_ns()
     time.sleep(max(0.0, a.idle_seconds))
@@ -338,7 +353,10 @@ def cmd_run(a, quiet=False):
             "wall_s": round(wall, 3), "frame_source": source, "sampler_hz_target": a.hz,
             "sampler_cpu_pct": round(cpu_pct, 2), "sampler_overruns": sum(sampler.overruns),
             "pcie_source": {str(i): v for i, v in enumerate(nvml.pcie_source)},
-            "gpu_data": "sysfs" if no_nvml else "nvml", "gpu1_interval_ms": None if no_nvml else round(gpu1_s * 1000),
+            "gpu_data": "sysfs" if no_nvml else "nvml",
+            "gpu_nvml": {str(i): (not no_nvml) and nvml.has_nvml(i) for i in range(nvml.count())},
+            "gpu1_interval_ms": round(gpu1_ms) if gpu1_nvml else 0, "nvml_min_interval_ms": round(nvml_min_ms),
+            "nvml_calls": None if no_nvml else nvml.nvml_calls(),
             "gpu_processes": procs, "guard": {"path": redact(guard) if guard else None, "pre_rc": guard_pre,
                                               "post_rc": guard_post},
             "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
@@ -405,14 +423,17 @@ def cmd_table(a):
 
 
 def cmd_gpus(a):
-    nvml = nv.Nvml()
+    nvml = nv.Nvml(gpu1_nvml=a.gpu1_nvml)   # GPU1 from sysfs only, unless --gpu1-nvml
     print(f"driver {nvml.driver_version()}")
     for i in range(nvml.count()):
         m = nvml.mem(i) or {}
         r = nvml.sample(i)
         gm, wm = nvml.link_max(i)
-        print(f"GPU{i}  {nvml.name(i)}  pci {nvml.pci(i)}  free {m.get('free_mib', 0):.0f}/{m.get('total_mib', 0):.0f} MiB"
-              f"  util {r['util_pct']}%  link Gen{r['pcie_gen']} x{r['pcie_width']} (max Gen{gm} x{wm})")
+        vram = f"free {m['free_mib']:.0f}/{m['total_mib']:.0f} MiB" if m else "VRAM not measured (no NVML)"
+        util = f"util {r['util_pct']}%" if r["util_pct"] is not None else "util not measured"
+        print(f"GPU{i}  {nvml.name(i)}  pci {nvml.pci(i)}  {vram}  {util}"
+              f"  link Gen{r['pcie_gen']} x{r['pcie_width']} (max Gen{gm} x{wm})")
+    print(f"NVML calls: {nvml.nvml_calls()}")
     if not proc_list_enabled():
         print("  (GPU process list off; O2G_PROC_LIST=1 turns it on)")
     for p in gpu_processes(nvml):
@@ -431,8 +452,13 @@ def add_run_opts(ap):
     ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")
     ap.add_argument("--timeout", type=float, default=300, help="kill the command after N s (default 300)")
     ap.add_argument("--hz", type=float, default=10.0, help="GPU0 sample rate (default 10); every GPU with --no-nvml")
-    ap.add_argument("--gpu1-interval-ms", type=float, default=5000,
-                    help="NVML sampling period of every GPU except GPU0 (default 5000; after-reboot sequence)")
+    ap.add_argument("--gpu1-interval-ms", type=float, default=0,
+                    help="NVML sampling period of every GPU except GPU0; default 0 = no NVML call to them (sysfs "
+                         "only: PCIe link from the port above, AER); below --nvml-min-ms refused (docs/nvml-policy.md)")
+    ap.add_argument("--nvml-min-ms", type=float, default=5000,
+                    help="the shortest GPU1 NVML interval allowed (default 5000, the rate the bring-up has cleared)")
+    ap.add_argument("--gpu1-pcie-counters", action="store_true",
+                    help="with --gpu1-interval-ms: also NVML's PCIe traffic counters for GPU1 (off by default)")
     ap.add_argument("--no-nvml", action="store_true",
                     help="never load NVML, no nvidia-smi, no process list: GPU data from sysfs only (PCIe link, "
                          "AER); util/VRAM/power NOT MEASURED; not with --frames mangohud")
@@ -448,7 +474,8 @@ def add_run_opts(ap):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="o2g-bench", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("gpus", help="list GPUs")
+    gp = sub.add_parser("gpus", help="list GPUs (GPU1 from sysfs only unless --gpu1-nvml)")
+    gp.add_argument("--gpu1-nvml", action="store_true", help="also ask NVML about GPU1 (one read)")
     r = sub.add_parser("run", help="run a command and measure it")
     add_run_opts(r)
     r.add_argument("command", nargs=argparse.REMAINDER)

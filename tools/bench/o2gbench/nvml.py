@@ -1,5 +1,12 @@
 """NVML access through ctypes (stdlib only) and a 10 Hz two-GPU sampler.
 
+NVML policy (docs/nvml-policy.md, the same rule as core/link's GpuMonitor): GPUs are listed from sysfs in
+PCI order (GPU0 = lowest address), never from NVML handles by index. NVML handles are looked up by PCI
+address, only for the GPUs NVML may ask: GPU0, and the other GPUs only when asked (gpu1_nvml=True), at an
+interval of at least MIN_NVML_INTERVAL_MS (the caller's sampler enforces the interval). Every other
+reading of those GPUs (link state, AER) comes from sysfs (sysfs.SysfsGpus: the port above the GPU, at most
+once a second). Every NVML function called for a GPU is counted per GPU (`calls`).
+
 Writes the METRICS.md GPU sample format:
     t_ns,gpu,util_pct,mem_used_mib,pcie_tx_kbs,pcie_rx_kbs,pcie_gen,pcie_width,power_w
 plus two extra columns at the end (clk_gr_mhz, temp_c). Readers must use column names, not positions.
@@ -19,6 +26,19 @@ import os
 import threading
 import time
 
+from . import sysfs
+
+MIN_NVML_INTERVAL_MS = 5000   # GPU1's NVML interval until the bring-up clears a shorter one (docs/nvml-policy.md)
+
+
+def check_gpu1_interval(ms, minimum=MIN_NVML_INTERVAL_MS):
+    """None if `ms` (0 = no NVML for GPU1) is allowed, else the reason it is refused."""
+    if ms is None or ms == 0:
+        return None
+    if ms < 0 or ms < minimum:
+        return f"GPU1 NVML interval {ms:g} ms is below the minimum of {minimum:g} ms (docs/nvml-policy.md)"
+    return None
+
 METRICS_GPU_COLS = ["t_ns", "gpu", "util_pct", "mem_used_mib", "pcie_tx_kbs", "pcie_rx_kbs",
                     "pcie_gen", "pcie_width", "power_w"]
 EXTRA_GPU_COLS = ["clk_gr_mhz", "temp_c", "aer_cor_dev", "aer_cor_port", "aer_nonfatal_port", "aer_fatal_port"]
@@ -31,12 +51,6 @@ class _Util(ctypes.Structure):
 
 class _Mem(ctypes.Structure):
     _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
-
-
-class _PciInfo(ctypes.Structure):
-    _fields_ = [("busIdLegacy", ctypes.c_char * 16), ("domain", ctypes.c_uint), ("bus", ctypes.c_uint),
-                ("device", ctypes.c_uint), ("pciDeviceId", ctypes.c_uint), ("pciSubSystemId", ctypes.c_uint),
-                ("busId", ctypes.c_char * 32)]
 
 
 class _FieldValue(ctypes.Structure):
@@ -67,30 +81,58 @@ class NvmlError(RuntimeError):
 
 
 class Nvml:
-    def __init__(self, libname="libnvidia-ml.so.1"):
-        try:
-            self.lib = ctypes.CDLL(libname)
-        except OSError as e:
-            raise NvmlError(f"cannot load {libname}: {e}") from e
-        self._call("nvmlInit_v2")
-        n = ctypes.c_uint()
-        self._call("nvmlDeviceGetCount_v2", ctypes.byref(n))
-        self.handles = []
-        for i in range(n.value):
-            h = ctypes.c_void_p()
-            self._call("nvmlDeviceGetHandleByIndex_v2", i, ctypes.byref(h))
-            self.handles.append(h)
-        self._prev_ctr = [None] * len(self.handles)
-        self.pcie_source = ["counter" if self._read_counters(i) else "window" for i in range(len(self.handles))]
+    """NVML for the GPUs it may ask; sysfs for the rest (and for every GPU's link state).
+
+    gpu1_nvml: NVML also for every GPU except GPU0 (only when asked; the caller keeps those GPUs at an
+    interval of at least MIN_NVML_INTERVAL_MS). pcie_gpu1: also NVML's PCIe traffic counters for them.
+    No GPU allowed (no NVIDIA GPU in sysfs): NVML is not loaded. libname: default $O2G_NVML_LIBRARY (a
+    test's fake) or libnvidia-ml.so.1."""
+
+    def __init__(self, libname=None, gpu1_nvml=False, sys_pci=None, pcie_gpu1=False):
+        self.sys = sysfs.SysfsGpus(sys_pci)
+        n = self.sys.count()
+        self.allowed = [i == 0 or gpu1_nvml for i in range(n)]
+        self.pcie_allowed = [i == 0 or pcie_gpu1 for i in range(n)]
+        self.calls = [0] * n          # NVML functions called for each GPU (handle lookups included)
+        self.system_calls = 0         # NVML functions that name no GPU (init, driver version)
+        self.handles = [None] * n
+        self.lib = None
+        if any(self.allowed):
+            libname = libname or os.environ.get("O2G_NVML_LIBRARY") or "libnvidia-ml.so.1"
+            try:
+                self.lib = ctypes.CDLL(libname)
+            except OSError as e:
+                raise NvmlError(f"cannot load {libname}: {e}") from e
+            self.system_calls += 1
+            self._call("nvmlInit_v2")
+            for i in range(n):
+                if self.allowed[i]:
+                    h = ctypes.c_void_p()
+                    self.calls[i] += 1
+                    self._call("nvmlDeviceGetHandleByPciBusId_v2", ("0000" + self.sys.pci(i)).encode(),
+                               ctypes.byref(h))
+                    self.handles[i] = h
+        self._prev_ctr = [None] * n
+        self.pcie_source = []
+        for i in range(n):
+            if not self.has_nvml(i) or not self.pcie_allowed[i]:
+                self.pcie_source.append("none")
+            else:
+                self.pcie_source.append("counter" if self._read_counters(i) else "window")
+
+    def has_nvml(self, i):
+        return self.handles[i] is not None
 
     def _read_counters(self, i):
         """((tx_bytes, ts_us), (rx_bytes, ts_us), bits) or None if the driver lacks the fields."""
         arr = (_FieldValue * 2)()
         arr[0].fieldId, arr[1].fieldId = FI_PCIE_TX_BYTES, FI_PCIE_RX_BYTES
         try:
-            if self.lib.nvmlDeviceGetFieldValues(self.handles[i], 2, arr) != 0:
-                return None
+            f = self.lib.nvmlDeviceGetFieldValues
         except AttributeError:
+            return None
+        self.calls[i] += 1
+        if f(self.handles[i], 2, arr) != 0:
             return None
         out = []
         for a in arr:
@@ -109,86 +151,113 @@ class Nvml:
         if rc != 0:
             raise NvmlError(f"{name} returned {rc}")
 
-    def _uint(self, name, h, *extra):
+    def _dev(self, name, i, *args):
+        """An NVML call for GPU i (counted); only for a GPU NVML may ask."""
+        if not self.has_nvml(i):
+            raise NvmlError(f"GPU{i}: no NVML for this GPU (docs/nvml-policy.md)")
+        self.calls[i] += 1
+        self._call(name, self.handles[i], *args)
+
+    def _uint(self, name, i, *extra):
         v = ctypes.c_uint()
         try:
-            self._call(name, h, *extra, ctypes.byref(v))
+            self._dev(name, i, *extra, ctypes.byref(v))
             return v.value
         except Exception:
             return None
 
+    def nvml_calls(self):
+        """{"0": n, "1": n, ..., "system": n}: what NVML was asked, per GPU."""
+        d = {str(i): c for i, c in enumerate(self.calls)}
+        d["system"] = self.system_calls
+        return d
+
     def count(self):
-        return len(self.handles)
+        return self.sys.count()
 
     def driver_version(self):
+        if self.lib is None:
+            return self.sys.driver_version() or ""
         buf = ctypes.create_string_buffer(96)
         try:
+            self.system_calls += 1
             self._call("nvmlSystemGetDriverVersion", buf, ctypes.c_uint(96))
             return buf.value.decode()
         except Exception:
             return ""
 
     def name(self, i):
+        if not self.has_nvml(i):
+            return self.sys.name(i)
         buf = ctypes.create_string_buffer(96)
         try:
-            self._call("nvmlDeviceGetName", self.handles[i], buf, ctypes.c_uint(96))
+            self._dev("nvmlDeviceGetName", i, buf, ctypes.c_uint(96))
             return buf.value.decode()
         except Exception:
             return ""
 
     def pci(self, i):
-        """PCI address like 0000:07:00.0 (domain shortened to 4 digits)."""
-        p = _PciInfo()
-        try:
-            self._call("nvmlDeviceGetPciInfo_v3", self.handles[i], ctypes.byref(p))
-        except Exception:
-            return ""
-        return normalize_pci(p.busId.decode())
+        """PCI address like 0000:07:00.0, from sysfs (the GPU list's own order)."""
+        return self.sys.pci(i)
 
     def mem(self, i):
+        if not self.has_nvml(i):
+            return None
         m = _Mem()
         try:
-            self._call("nvmlDeviceGetMemoryInfo", self.handles[i], ctypes.byref(m))
+            self._dev("nvmlDeviceGetMemoryInfo", i, ctypes.byref(m))
             return {"total_mib": m.total / 1048576, "free_mib": m.free / 1048576, "used_mib": m.used / 1048576}
         except Exception:
             return None
 
     def link_max(self, i):
-        h = self.handles[i]
-        return (self._uint("nvmlDeviceGetMaxPcieLinkGeneration", h), self._uint("nvmlDeviceGetMaxPcieLinkWidth", h))
+        """From sysfs (the GPU's maximum capped by the port's, read once); NVML only where sysfs has none."""
+        gen, width = self.sys.link_max(i)
+        if (gen is None or width is None) and self.has_nvml(i):
+            gen = gen or self._uint("nvmlDeviceGetMaxPcieLinkGeneration", i)
+            width = width or self._uint("nvmlDeviceGetMaxPcieLinkWidth", i)
+        return gen, width
 
     def sample(self, i):
-        """One METRICS row for GPU i (t_ns is taken in the middle of the reads)."""
-        h = self.handles[i]
+        """One METRICS row for GPU i (t_ns is taken in the middle of the reads). The link state and AER
+        come from sysfs for every GPU; NVML adds util, memory, power, clock, temperature (and PCIe
+        traffic where allowed) for the GPUs it may ask."""
+        row = self.sys.sample(i)
+        if not self.has_nvml(i):
+            return row
         u = _Util()
         try:
-            self._call("nvmlDeviceGetUtilizationRates", h, ctypes.byref(u))
+            self._dev("nvmlDeviceGetUtilizationRates", i, ctypes.byref(u))
             util = u.gpu
         except Exception:
             util = None
         m = self.mem(i)
         t_ns = time.monotonic_ns()
+        tx = rx = None
         if self.pcie_source[i] == "counter":
             c = self._read_counters(i)
             p = self._prev_ctr[i]
             self._prev_ctr[i] = c
             tx = counter_rate_kbs(p[0], c[0], c[2]) if (p and c) else None
             rx = counter_rate_kbs(p[1], c[1], c[2]) if (p and c) else None
-        else:
-            tx = self._uint("nvmlDeviceGetPcieThroughput", h, ctypes.c_int(0))  # KB/s, ~20 ms window
-            rx = self._uint("nvmlDeviceGetPcieThroughput", h, ctypes.c_int(1))
-        gen = self._uint("nvmlDeviceGetCurrPcieLinkGeneration", h)
-        width = self._uint("nvmlDeviceGetCurrPcieLinkWidth", h)
-        pw = self._uint("nvmlDeviceGetPowerUsage", h)
-        clk = self._uint("nvmlDeviceGetClockInfo", h, ctypes.c_int(0))
-        temp = self._uint("nvmlDeviceGetTemperature", h, ctypes.c_int(0))
-        return {
-            "t_ns": t_ns, "gpu": i, "util_pct": util,
+        elif self.pcie_source[i] == "window":
+            tx = self._uint("nvmlDeviceGetPcieThroughput", i, ctypes.c_int(0))  # KB/s, ~20 ms window
+            rx = self._uint("nvmlDeviceGetPcieThroughput", i, ctypes.c_int(1))
+        gen, width = row["pcie_gen"], row["pcie_width"]
+        if gen is None or width is None:          # no sysfs answer: NVML's view of the link
+            gen = self._uint("nvmlDeviceGetCurrPcieLinkGeneration", i)
+            width = self._uint("nvmlDeviceGetCurrPcieLinkWidth", i)
+        pw = self._uint("nvmlDeviceGetPowerUsage", i)
+        clk = self._uint("nvmlDeviceGetClockInfo", i, ctypes.c_int(0))
+        temp = self._uint("nvmlDeviceGetTemperature", i, ctypes.c_int(0))
+        row.update({
+            "t_ns": t_ns, "util_pct": util,
             "mem_used_mib": round(m["used_mib"], 1) if m else None,
             "pcie_tx_kbs": tx, "pcie_rx_kbs": rx, "pcie_gen": gen, "pcie_width": width,
             "power_w": round(pw / 1000.0, 2) if pw is not None else None,
             "clk_gr_mhz": clk, "temp_c": temp,
-        }
+        })
+        return row
 
 
 def normalize_pci(bus_id):
