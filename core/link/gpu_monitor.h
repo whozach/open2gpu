@@ -46,13 +46,16 @@ bool readLinkAt(const std::string& root, const std::string& pci, LinkState& out)
 // Repeated link reads: the maximum read once per GPU and kept; the current
 // state read from the port above at most once per `minIntervalMs` per GPU
 // (in between: the last reading). minIntervalMs 0 = every call (a study that
-// asked for per-frame reads). files() counts the sysfs files opened.
+// asked for per-frame reads); a negative interval counts as 0. files() counts
+// the sysfs files opened; minIntervalNs() is the interval in use. On Windows
+// (no sysfs) read() is always false.
 class LinkReader {
 public:
     explicit LinkReader(int minIntervalMs = 1000, std::string root = "/sys/bus/pci/devices",
                         std::function<int64_t()> nowNs = {});
     bool read(const std::string& pci, LinkState& out);
     uint64_t files() const { return files_; }
+    int64_t minIntervalNs() const { return minIntervalNs_; }
 private:
     struct Entry {
         bool haveMax = false, ok = false;

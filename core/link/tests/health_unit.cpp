@@ -242,6 +242,18 @@ void testSysfs(const fs::path& tmp) {
 }
 #endif
 
+// LinkReader's interval on every platform (Windows: read() is always false).
+void testLinkReaderInterval() {
+    CHECK(LinkReader(1000).minIntervalNs() == 1'000'000'000);
+    CHECK(LinkReader(0).minIntervalNs() == 0);
+    CHECK(LinkReader(-5).minIntervalNs() == 0);  // negative counts as 0
+    CHECK(LinkReader().minIntervalNs() == 1'000'000'000);  // default: once a second
+#ifdef _WIN32
+    LinkState l;
+    CHECK(!LinkReader(0).read("0000:01:00.0", l));
+#endif
+}
+
 void testDynamicLibrary(const std::string& fake) {
     core::platform::DynamicLibrary lib;
     std::string err;
@@ -505,6 +517,7 @@ int main(int argc, char** argv) {
     fs::create_directories(tmp, ec);
     testAerParse(tmp);
     testVerdict();
+    testLinkReaderInterval();
 #ifndef _WIN32
     testSysfs(tmp);
 #endif
