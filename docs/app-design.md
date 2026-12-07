@@ -281,7 +281,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
   present. Not a separate Vulkan layer.
 - Steam games: only through a wrapper the user adds to a game's launch options by hand
   (`open2gpu run <profile> -- %command%`); the app would never edit Steam's config.
-- Windows build of the app (readiness: `docs/app-windows.md`); Direct3D 12 / Vulkan profiles when those paths exist.
+- Windows build of the app (readiness: `docs/app-windows.md`); messages and what to do: `docs/app-faq.md`; Direct3D 12 / Vulkan profiles when those paths exist.
 
 ## 8. Code map and tests
 
@@ -317,7 +317,8 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
   diagnostics bundle (planted home path, user, host, e-mail, Steam ID and secrets must not appear), the
   setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`), atomic
   writes (a child killed mid-save), broken settings and profile files, the error log, the Runner on a fake process table (stop order,
-  hard kill, guard post-check, Wine services, pid reuse, adopted runs, refused on Windows). Every test
+  hard kill, guard post-check, Wine services, pid reuse, adopted runs, refused on Windows), and that
+  every message quoted in `docs/app-faq.md` is still in the code. Every test
   uses a made-up sysfs tree (`test/fakegpu.py`), never the machine's.
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,

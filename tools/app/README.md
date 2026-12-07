@@ -128,7 +128,8 @@ Reduced motion: `OPEN2GPU_REDUCED_MOTION=1`, or the desktop's "animations off" s
 Errors: uncaught errors are logged to `~/.local/state/open2gpu/errors.log` and shown in an error
 panel (Save diagnostics, Copy details, Keep using, Quit). A settings or profile file that cannot be
 read is renamed to `<name>.broken-<time>` at start and listed in the Health check. Details:
-`docs/app-design.md` section 5. Windows readiness: `docs/app-windows.md`.
+`docs/app-design.md` section 5. Every message and what to do: `docs/app-faq.md`. Windows
+readiness: `docs/app-windows.md`.
 
 ## Files
 

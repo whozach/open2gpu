@@ -284,8 +284,8 @@ def repair(stamp=None):
             kept = dest.name
         except OSError:
             kept = ""                      # left in place; loading skips it
-        kind = "Settings" if f == paths.settings_file() else "Profile"
-        found.append({"file": f"{kind} file {f.name}", "why": why, "kept_as": kept})
+        kind = "Settings file" if f == paths.settings_file() else "Profile file"
+        found.append({"file": f"{kind} {f.name}", "why": why, "kept_as": kept})
     for folder in (paths.config_dir(), d):
         fileio.clean_temp(folder)
     return found

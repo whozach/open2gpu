@@ -156,7 +156,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
         errs.append(f"GPU guard not found or not executable: {guard}")
     stopf = stop_file_for(guard)
     if check and stopf and os.path.exists(stopf):
-        errs.append(f"{STOP_NAME} is set ({stopf}): no GPU run starts until it is removed.")
+        errs.append(f"GPU_STOP is set ({stopf}): no GPU run starts until it is removed.")
     if check and not procs.current().supported:
         errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):

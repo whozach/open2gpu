@@ -1975,6 +1975,27 @@ class TestProcessBackend(Base):
         self.assertIsNone(px.run_quiet([str(self.root / "missing")], {}, 5))
 
 
+class TestFaq(unittest.TestCase):
+    """docs/app-faq.md quotes the app's messages: each one must still be in the code."""
+
+    def test_every_faq_message_is_in_the_code(self):
+        import re
+        app = Path(__file__).resolve().parent.parent
+        src = ""
+        for f in sorted(app.glob("o2gapp/*.py")) + sorted(app.glob("qml/*.qml")):
+            src += re.sub(r'"\s*\n\s*(?:f?")', "", f.read_text())    # join "a " "b" split over lines
+        faq = (app.parent.parent / "docs" / "app-faq.md").read_text()
+        heads = re.findall(r'^### "(.+)"$', faq, re.M)
+        self.assertGreater(len(heads), 30)
+        self.assertEqual(len(heads), len(set(heads)))
+        missing = []
+        for h in heads:
+            for part in re.split(r"<[^>]+>", h):
+                part = part.strip()
+                if len(part) >= 4 and part not in src:
+                    missing.append(f"{h!r}: {part!r}")
+        self.assertEqual(missing, [])
+
 class TestHomeGuard(unittest.TestCase):
     """The guard that fails the run when a test writes into the real app folders."""
 
