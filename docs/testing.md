@@ -55,6 +55,19 @@ step that needs a GPU (there is none). Options: `--ref`, `--out`, `--steps`
 (see `--help`). Its own tests, with planted leaks:
 `python3 tools/ci/test_release_check.py`.
 
+## App and bench tests in CI
+
+`tools/ci/app-tests.sh` runs the app tests (`python3 -m test.run`) and the
+bench tests with Qt offscreen, temporary home folders and the Vulkan loader
+pointed at no driver; `PYTHON=<venv>/bin/python` picks the interpreter.
+`.github/workflows/app-tests.yml` runs it on Ubuntu 24.04 with PySide6 6.12
+from pip in a fresh venv, with the network cut off for the tests. With
+`O2G_REQUIRE_QT=1` (the default in the script) a Qt library that cannot load
+fails the run: without it, a missing `libEGL` or `libxkbcommon` would skip
+every Qt test and still pass. Any skip other than the render build's source
+(`O2G_FORK_SRC` not set) or `desktop-file-validate` fails it too.
+`O2G_REQUIRE_QT=0` is for a machine without Qt.
+
 ## Compilers and sanitizers
 
 `tools/ci/cpu-matrix.sh [variant ...]` builds core + afrtest into

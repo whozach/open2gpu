@@ -15,7 +15,10 @@ def main(argv=None):
     names = (argv if argv else ["test.test_app", "test.test_backend"])
     before = homeguard.snapshot()
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-    ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful()
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    ok = result.wasSuccessful()
+    for test, why in result.skipped:                           # what did not run here, and why (CI logs)
+        print(f"skipped: {test.id()}: {why}", file=sys.stderr)
     msg = homeguard.report(before, homeguard.snapshot())
     if msg:
         print(msg, file=sys.stderr)

@@ -25,12 +25,16 @@ from test_app import Base          # noqa: E402  (temp XDG folders, fake build)
 
 try:
     from PySide6.QtGui import QGuiApplication
-    HAVE_QT = True
-except ImportError:                # PySide6 missing: the Qt tests skip, the rest still run
-    HAVE_QT = False
+    from PySide6.QtQml import QQmlApplicationEngine  # noqa: F401
+    HAVE_QT, QT_ERROR = True, ""
+except ImportError as e:           # PySide6 missing, or a library it needs (libEGL, libxkbcommon...): Qt tests skip
+    HAVE_QT, QT_ERROR = False, str(e)
 
+if not HAVE_QT and os.environ.get("O2G_REQUIRE_QT") == "1":
+    # CI sets this: a runner without a Qt library must fail, not pass with every Qt test skipped
+    raise ImportError(f"O2G_REQUIRE_QT=1 but PySide6 cannot load: {QT_ERROR}")
 
-needs_qt = unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+needs_qt = unittest.skipUnless(HAVE_QT, f"PySide6 cannot load: {QT_ERROR}")
 
 
 def qt_app():

@@ -1,0 +1,55 @@
+# Open2GPU: desktop app and bench tests, CPU only (no GPU, no window, no Vulkan driver).
+# PySide6 from pip into a fresh venv, Qt offscreen with the software renderer, the tests run with the
+# network cut off (their own network namespace). Same script as a local run: tools/ci/app-tests.sh.
+# A Qt library missing on the runner fails the job (O2G_REQUIRE_QT=1) instead of skipping every Qt
+# test. Expected skips: the render build's source is not checked out (O2G_FORK_SRC).
+# SPDX-License-Identifier: MIT
+name: app-tests
+
+on:
+  push:
+    paths:
+      - "tools/app/**"
+      - "tools/bench/**"
+      - "tools/ci/app-tests.sh"
+      - ".github/workflows/app-tests.yml"
+  pull_request:
+    paths:
+      - "tools/app/**"
+      - "tools/bench/**"
+      - "tools/ci/app-tests.sh"
+      - ".github/workflows/app-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the libraries Qt needs (from ldd of the PySide6 wheel)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-venv libegl1 libgl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
+            libglib2.0-0t64 libx11-6 libxcb1 libgssapi-krb5-2 libpng16-16t64 desktop-file-utils
+      - name: Install PySide6 into a venv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: \
+            "PySide6>=6.12,<6.13"
+      - name: App and bench tests (network off)
+        run: |
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            env -i PATH="/usr/bin:/bin" LANG=C.UTF-8 TMPDIR="$RUNNER_TEMP" \
+              PYTHON="$RUNNER_TEMP/venv/bin/python" O2G_REQUIRE_QT=1 \
+              bash tools/ci/app-tests.sh
