@@ -16,8 +16,9 @@ def _exe(path):
     return p.is_file() and os.access(p, os.X_OK)
 
 
-def check_settings(s, sys_pci="/sys/bus/pci/devices"):
+def check_settings(s, sys_pci=None):
     """{key: {"state": ok|warn|error|info, "text": ...}} for each setting."""
+    sys_pci = sys_pci or os.environ.get("O2G_SYS_PCI") or "/sys/bus/pci/devices"
     out = {}
     d = (s.dxvk_dlls or "").strip()
     if not d:

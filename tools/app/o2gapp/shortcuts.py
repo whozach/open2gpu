@@ -6,7 +6,7 @@ table in docs/app-design.md is the one `markdown()` makes, so the app, its Help 
 
 # (group, keys, what it does). `keys` is shown as written; " or " separates alternatives.
 SHORTCUTS = [
-    ("Anywhere", "Ctrl+1 … Ctrl+5", "Go to Games, Live, Runs, Settings, Health check"),
+    ("Anywhere", "Ctrl+1 … Ctrl+6", "Go to Games, Live, Runs, Settings, Health check, Setup guide"),
     ("Anywhere", "F1 or Ctrl+/", "Show or hide Help (keyboard shortcuts, Save diagnostics)"),
     ("Anywhere", "Tab or Shift+Tab", "Next or previous control (a blue outline shows keyboard focus)"),
     ("Anywhere", "Escape", "Close a dialog, Help or the Add menu"),
@@ -21,8 +21,8 @@ SHORTCUTS = [
 
 # The sequences the QML Shortcut items use, mapped to the row that documents them.
 SEQUENCES = {
-    "Ctrl+1": "Ctrl+1 … Ctrl+5", "Ctrl+2": "Ctrl+1 … Ctrl+5", "Ctrl+3": "Ctrl+1 … Ctrl+5",
-    "Ctrl+4": "Ctrl+1 … Ctrl+5", "Ctrl+5": "Ctrl+1 … Ctrl+5",
+    "Ctrl+1": "Ctrl+1 … Ctrl+6", "Ctrl+2": "Ctrl+1 … Ctrl+6", "Ctrl+3": "Ctrl+1 … Ctrl+6",
+    "Ctrl+4": "Ctrl+1 … Ctrl+6", "Ctrl+5": "Ctrl+1 … Ctrl+6", "Ctrl+6": "Ctrl+1 … Ctrl+6",
     "F1": "F1 or Ctrl+/", "Ctrl+/": "F1 or Ctrl+/",
     "Escape": "Escape", "Ctrl+S": "Ctrl+S",
 }

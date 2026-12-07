@@ -19,7 +19,7 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
 
 ## 2. Screens
 
-A narrow rail on the left switches between five screens.
+A narrow rail on the left switches between six screens.
 
 | Screen | Shows | Actions |
 |---|---|---|
@@ -27,7 +27,8 @@ A narrow rail on the left switches between five screens.
 | **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). Below, the overlay view: the compact out-of-game panel (docs/overlay-design.md) fed by the run's growing frame log; it says "No new frames" when the log stops growing and "GPU readings paused" under `GPU_STOP`. | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live, Export report |
 | **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
-| **Health check** | Is this machine ready? One row per check with a green, amber, red or grey dot, and for every warning or failure a plain "What to do". Checks: render build DLLs, Wine, gamescope, smoke test program, two display GPUs (sysfs PCI class files only, no NVML), a driver bound to each, the second-GPU address, GPU guard, `GPU_STOP`, free space for run folders (warn under 2 GiB, fail under 200 MiB), PySide6. Read-only (`doctor.py`): nothing is started and no GPU or driver call is made. Opens by itself on first start (no settings file yet). Same from the command line: `open2gpu doctor [--json]` (exit 1 = something to fix). | Check again, Open Settings |
+| **Health check** | Is this machine ready? One row per check with a green, amber, red or grey dot, and for every warning or failure a plain "What to do". Checks: render build DLLs, Wine, gamescope, smoke test program, two display GPUs (sysfs PCI class files only, no NVML), a driver bound to each, the second-GPU address, GPU guard, `GPU_STOP`, free space for run folders (warn under 2 GiB, fail under 200 MiB), PySide6. Read-only (`doctor.py`): nothing is started and no GPU or driver call is made. Same from the command line: `open2gpu doctor [--json]` (exit 1 = something to fix). | Check again, Open Settings |
+| **Setup guide** | Opens by itself on first start (no settings file yet). The steps to get going, each with what the app sees now and a "What to do": GPU driver (`/sys/module/nvidia/version` and each card's driver link), two GPUs seen (PCI class files), each card's PCIe link ("slot up to GenX xN, now GenY xM", read from the PCI port the card hangs off, never from the card; cards slow the link when idle; a link narrower than x8 gets a note), the render build, Wine or Proton, the GPU guard, a "Not measured here" step (frame copy speed between the cards, two-GPU speed in a game and whether a game works need a run on the GPUs) and the first game profile. With `GPU_STOP` set an amber "GPU work paused" card shows, the link step and the guard step say "Paused", and no link file is read. Read-only (`guide.py`): files and sysfs, nothing started, no NVML. | Check again, Health check, Open Settings, Go to Games |
 
 The profile editor also shows the exact environment variables a launch will set, so nothing is hidden.
 
@@ -78,7 +79,7 @@ editor). Buttons press with Enter or Space, switches flip with Space, segmented 
 arrow keys (Home and End jump to the ends), steppers change with the arrow keys or + and -. List rows
 (games, runs) and rail items select with Enter. A blue outline marks keyboard focus only (mouse clicks
 do not take focus), and a focused control scrolls into view. An open dialog (dry run, unsaved changes,
-delete, shortcuts) takes focus on its safe button, keeps Tab inside itself and closes with Escape. A test
+delete, import, Help) takes focus on its safe button, keeps Tab inside itself and closes with Escape. A test
 walks the focus chain of every page offscreen and fails if a visible control cannot be reached.
 
 Keyboard shortcuts, also in the app's Help (F1, Ctrl+/ or "Help and shortcuts" at the foot of the rail). The list lives in
@@ -86,7 +87,7 @@ Keyboard shortcuts, also in the app's Help (F1, Ctrl+/ or "Help and shortcuts" a
 
 | Where | Keys | What it does |
 |---|---|---|
-| Anywhere | Ctrl+1 … Ctrl+5 | Go to Games, Live, Runs, Settings, Health check |
+| Anywhere | Ctrl+1 … Ctrl+6 | Go to Games, Live, Runs, Settings, Health check, Setup guide |
 | Anywhere | F1 or Ctrl+/ | Show or hide Help (keyboard shortcuts, Save diagnostics) |
 | Anywhere | Tab or Shift+Tab | Next or previous control (a blue outline shows keyboard focus) |
 | Anywhere | Escape | Close a dialog, Help or the Add menu |
@@ -243,7 +244,7 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 
 | Part | File | What it does |
 |---|---|---|
-| Entry point | `o2gapp/main.py` | Window (single instance, first start opens Health check) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor` |
+| Entry point | `o2gapp/main.py` | Window (single instance, first start opens the Setup guide) and the command line: `run`, `list`, `env`, `dry-run`, `report`, `doctor`, `diagnostics`, `export`, `import` |
 | Window bridge | `o2gapp/backend.py` | Properties and slots the QML pages use |
 | Profiles | `o2gapp/profiles.py` | Profile and settings files (TOML), validation per field, the variables a launch sets |
 | Diagnostics | `o2gapp/diagnostics.py` | The redacted bundle for issue reports, with a final leak check |
@@ -252,11 +253,12 @@ line), `frame_summary` (`frames`, `avg_fps`, `low1_fps` from the 99th-percentile
 | Launches | `o2gapp/launcher.py` | Plan (run.sh, game.sh), dry run, start and stop, run records, guard results |
 | Live data | `o2gapp/live.py` | GPU sampler (NVML on its own thread, paused by `GPU_STOP`), GPU state, frame log reader |
 | Settings checks | `o2gapp/checks.py` | One check per Settings field |
-| Health check | `o2gapp/doctor.py` | Machine check from files and sysfs |
+| Health check | `o2gapp/doctor.py` | Machine check from files and sysfs (`$O2G_SYS_PCI` / `$O2G_SYS_MODULE` point tests at a made-up tree) |
+| Setup guide | `o2gapp/guide.py` | First-start steps from files and sysfs; PCIe links from the ports, none under `GPU_STOP` |
 | Run report | `o2gapp/report.py` | report.md without personal paths |
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
-| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, the shortcut list (`HelpDialog`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Pages | `qml/*.qml` | Games, Live, Runs, Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:
@@ -264,7 +266,10 @@ Tests run on the CPU only, with no window on any screen and no GPU call:
 - `test/test_app.py`: profiles, variables, safety, plans and dry run, runner and guard (fake guard
   scripts), GPU states (fake NVML), frame figures, health check (synthetic sysfs), run reports (synthetic
   run folders), overlay model (synthetic frames), following a growing frame log (half-written last line,
-  truncated or replaced file, missing file, broken lines).
+  truncated or replaced file, missing file, broken lines), profile import with hostile files, the
+  diagnostics bundle (planted home path, user, host, e-mail, Steam ID and secrets must not appear), the
+  setup guide (made-up sysfs: links, narrow link, no ports, one GPU, no driver, `GPU_STOP`). Every test
+  uses a made-up sysfs tree (`test/fakegpu.py`), never the machine's.
 - `test/test_backend.py`: backend slots, the main window loading without QML warnings, keyboard reach on
   every page, the overlay panel drawn offscreen, the Live overlay fed by a growing log (stale, ended,
   `GPU_STOP`), every page at 1.5x and 2x scale in the smallest window, the command line, paths, install

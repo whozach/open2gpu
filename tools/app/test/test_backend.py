@@ -333,7 +333,7 @@ class TestKeyboard(Base):
         self.js(self.win, f"go({i})")
         self.pump(500)
         ctrls = self.controls()
-        self.assertGreaterEqual(len(ctrls), 5, name)        # the rail at least (Live has no buttons before a run)
+        self.assertGreaterEqual(len(ctrls), 6, name)        # the rail at least (Live has no buttons before a run)
         chain = self.chain(ctrls[0])
         missing = [c for c in ctrls if c not in chain]
         self.assertEqual(missing, [], f"{name}: not reachable with Tab: " +
@@ -341,12 +341,12 @@ class TestKeyboard(Base):
         return ctrls, chain
 
     def test_every_page_every_control(self):
-        for i, name in enumerate(("games", "live", "runs", "settings", "health")):
+        for i, name in enumerate(("games", "live", "runs", "settings", "health", "guide")):
             ctrls, chain = self.check_page(i, name)
             rail = [c for c in ctrls if c.property("modelData") and "label" in (c.property("modelData") or {})]
-            self.assertEqual(len(rail), 5, name)
+            self.assertEqual(len(rail), 6, name)
             # Tab order: the rail first, then the page
-            first = [c for c in chain if c in ctrls][:5]
+            first = [c for c in chain if c in ctrls][:6]
             self.assertEqual(first, rail, name)
         self.assertEqual(self.warns, [])
 
@@ -719,14 +719,14 @@ class TestScaling(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "O2G_", "OPEN2GPU_", "SNAP_"))}
                 env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=scale, OPEN2GPU_REDUCED_MOTION="1",
                            XDG_CONFIG_HOME=f"{t}/c", XDG_STATE_HOME=f"{t}/s", XDG_DATA_HOME=f"{t}/d",
-                           SNAP_STEPS="games,live,runs,settings,health", PYTHONDONTWRITEBYTECODE="1")
+                           SNAP_STEPS="games,live,runs,settings,health,guide", PYTHONDONTWRITEBYTECODE="1")
                 r = subprocess.run([sys.executable, str(HERE / "snap.py"), f"{t}/out", "1040x620"], env=env,
                                    capture_output=True, text=True, timeout=120)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 out = r.stdout + r.stderr
                 self.assertNotIn(".qml:", out)                 # QML warnings name the file and line
                 shots = sorted(Path(t, "out").glob("*.png"))
-                self.assertEqual(len(shots), 5, [p.name for p in shots])
+                self.assertEqual(len(shots), 6, [p.name for p in shots])
                 for p in shots:
                     img = QImage(str(p))
                     self.assertEqual((img.width(), img.height()),

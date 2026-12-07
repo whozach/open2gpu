@@ -13,6 +13,16 @@ from . import checks, paths, profiles
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
 SYS_PCI = "/sys/bus/pci/devices"
+SYS_MODULE = "/sys/module"
+
+
+def sys_pci():
+    """The PCI device folder: $O2G_SYS_PCI (tests and screenshots use a made-up tree), else sysfs."""
+    return os.environ.get("O2G_SYS_PCI") or SYS_PCI
+
+
+def sys_module():
+    return os.environ.get("O2G_SYS_MODULE") or SYS_MODULE
 DISPLAY_CLASSES = ("0x0300", "0x0302")     # VGA controller, 3D controller
 VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
 EXPECTED_GPUS = 2
@@ -28,9 +38,10 @@ def _rd(path):
         return ""
 
 
-def display_gpus(sys_pci=SYS_PCI):
+def display_gpus(sys_pci=None):
     """[{pci, vendor, driver}] for every display-class PCI device, in PCI address order.
     Reads only the class, vendor and driver link of each device: cached by the kernel, no device access."""
+    sys_pci = sys_pci or globals()["sys_pci"]()
     out = []
     try:
         names = sorted(os.listdir(sys_pci))
@@ -67,9 +78,10 @@ def _row(cid, title, state, text, fix=""):
     return {"id": cid, "title": title, "state": state, "text": text, "fix": fix if state in (WARN, ERROR) else ""}
 
 
-def run(s=None, sys_pci=SYS_PCI, free_bytes=None):
+def run(s=None, sys_pci=None, free_bytes=None):
     """List of checks: {id, title, state: ok|warn|error|info, text, fix}."""
     s = s if s is not None else profiles.load_settings()
+    sys_pci = sys_pci or globals()["sys_pci"]()
     sc = checks.check_settings(s, sys_pci=sys_pci)
     rows = []
 

@@ -8,9 +8,9 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, overlay, paths, profile_io, profiles, safety, shortcuts
+from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, safety, shortcuts
 
-PAGES = ("games", "live", "runs", "settings", "health")
+PAGES = ("games", "live", "runs", "settings", "health", "guide")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -289,6 +289,12 @@ class Backend(QObject):
         rows = doctor.run(self._settings)
         state, text = doctor.summary(rows)
         return {"state": state, "summary": text, "checks": rows}
+
+    @Slot(result="QVariantMap")
+    def setupGuide(self):
+        """Steps of the Setup guide page (read-only: files and sysfs; no GPU call; link speeds are read
+        from the PCI ports, and not at all while GPU_STOP is set)."""
+        return guide.steps(self._settings)
 
     @Slot("QVariantMap", result="QVariantMap")
     def stopFileState(self, d):

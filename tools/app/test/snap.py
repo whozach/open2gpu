@@ -1,5 +1,5 @@
 """Offscreen screenshots of every page (no window on any screen: Qt's offscreen platform).
-SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings), wait:<ms>,
+SNAP_STEPS: comma list of pages (games, games:<profile>, live, runs, settings, health, guide), wait:<ms>,
 launch:<profile> and stop (the backend calls behind the Launch and Stop buttons),
 js:<object>:<expr> (evaluate QML JS on the item with that objectName, e.g. js:editor:dryOpen=true)
 tab:<n> (press Tab n times, for focus screenshots) and shot:<name> (a screenshot without moving). SNAP_SEP changes the step separator (default ",").
@@ -8,7 +8,8 @@ tab:<n> (press Tab n times, for focus screenshots) and shot:<name> (a screenshot
 
 Use a throwaway XDG_CONFIG_HOME / XDG_STATE_HOME / XDG_DATA_HOME so real profiles stay untouched.
 GPU data is fake unless SNAP_REAL_GPUS=1 (reading NVML is GPU work): SNAP_FAKE_GPUS=ok|one|down|stall
-(default ok); SNAP_GPU_STOP=1 makes a throwaway GPU_STOP file so the "work stopped" state shows.
+(default ok), and the PCI devices come from a made-up sysfs tree (fakegpu.make_sysfs) unless SNAP_REAL_GPUS=1;
+SNAP_GPU_STOP=1 makes a throwaway GPU_STOP file so the "work stopped" state shows.
 """
 import os
 import sys
@@ -34,6 +35,11 @@ if os.environ.get("SNAP_REAL_GPUS") != "1":
     live.Nvml = FakeNvml
     if FakeNvml.mode == "stall":
         live.STALL_S = 1.0
+    # made-up sysfs too: the health check and the setup guide read no real device file
+    import tempfile
+    from fakegpu import make_sysfs                            # noqa: E402
+    _pci, _mod = make_sysfs(tempfile.mkdtemp(), gpus=1 if FakeNvml.mode == "one" else 2)
+    os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = _pci, _mod
 if os.environ.get("SNAP_GPU_STOP") == "1":
     import tempfile
     _stop = Path(tempfile.mkdtemp()) / "GPU_STOP"

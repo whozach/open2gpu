@@ -34,7 +34,12 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-                                                     "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE")}
+                                                     "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE",
+                                                     "O2G_SYS_PCI", "O2G_SYS_MODULE")}
+        # a made-up sysfs: no test reads the machine's PCI devices
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from fakegpu import make_sysfs
+        os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = make_sysfs(Path(self.tmp.name) / "sysfs")
         os.environ.pop("O2G_GPU_GUARD", None)
         os.environ.pop("O2G_GPU_STOP_FILE", None)
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")
@@ -1468,6 +1473,85 @@ class TestDiagnostics(Base):
         folder = Path(out.getvalue().strip())
         self.assertTrue((folder / "README.txt").is_file())
         self.assertEqual(folder.parent, self.root / "cli")
+
+
+class TestGuide(Base):
+    """Setup guide: read-only steps from files and a made-up sysfs; nothing GPU-related under GPU_STOP."""
+
+    def sysfs(self, name, **kw):
+        from fakegpu import make_sysfs
+        return make_sysfs(self.root / name, **kw)
+
+    def steps(self, pci=None, mod=None):
+        from o2gapp import guide
+        r = guide.steps(sys_pci=pci, sys_module=mod)
+        return r, {x["id"]: x for x in r["steps"]}
+
+    def test_ready_machine(self):
+        from o2gapp import profiles
+        profiles.save_settings(self.fake_build())
+        r, st = self.steps()
+        self.assertFalse(r["paused"])
+        self.assertEqual([x["id"] for x in r["steps"]],
+                         ["driver", "gpus", "link", "fork", "wine", "stop", "unknown", "games"])
+        self.assertEqual(st["driver"]["state"], "ok")
+        self.assertIn("NVIDIA driver 590.48.01", st["driver"]["text"])
+        self.assertEqual(st["gpus"]["state"], "ok")
+        self.assertIn("GPU0: slot up to Gen5 x16, now Gen1 x16", st["link"]["text"])
+        self.assertIn("GPU1: slot up to Gen4 x4, now Gen1 x4", st["link"]["text"])
+        self.assertIn("GPU1 (x4) sits on a narrow link", st["link"]["text"])
+        self.assertEqual(st["fork"]["state"], "ok")
+        self.assertIn("not measured", st["unknown"]["text"])
+        self.assertEqual(st["games"]["state"], "info")             # no profiles yet
+        self.assertEqual(st["games"]["action"], "games")
+
+    def test_gpu_stop_pauses_and_reads_no_link(self):
+        from o2gapp import guide
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x\n")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        orig = guide.link_of
+        guide.link_of = lambda *a: self.fail("a link was read under GPU_STOP")
+        try:
+            r, st = self.steps()
+        finally:
+            guide.link_of = orig
+        self.assertTrue(r["paused"])
+        self.assertEqual(r["state"], "paused")
+        self.assertEqual(st["link"]["state"], "paused")
+        self.assertIn("Not read while GPU_STOP is set", st["link"]["text"])
+        self.assertEqual(st["stop"]["state"], "paused")
+        self.assertEqual(st["driver"]["state"], "ok")              # file-only steps still show
+
+    def test_link_not_measured_without_ports(self):
+        pci, mod = self.sysfs("noports", ports=False)
+        r, st = self.steps(pci, mod)
+        self.assertEqual(st["link"]["state"], "info")
+        self.assertIn("GPU0: not measured", st["link"]["text"])
+
+    def test_one_gpu_and_no_driver(self):
+        pci, mod = self.sysfs("one", gpus=1)
+        r, st = self.steps(pci, mod)
+        self.assertEqual(st["gpus"]["state"], "error")
+        self.assertIn("1 card seen", st["gpus"]["text"])
+        self.assertEqual(r["state"], "error")
+        pci, mod = self.sysfs("nodrv", driver="", module_version="")
+        r, st = self.steps(pci, mod)
+        self.assertEqual(st["driver"]["state"], "error")
+        self.assertIn("No driver bound", st["driver"]["text"])
+        pci, mod = self.sysfs("none", gpus=0)
+        r, st = self.steps(pci, mod)
+        self.assertIn("No graphics card", st["driver"]["text"])
+        self.assertEqual(st["link"]["id"] if "link" in st else None, None)   # nothing to read
+
+    def test_speed_parsing(self):
+        from o2gapp import guide
+        self.assertEqual(guide._gen("16.0 GT/s PCIe"), 4)
+        self.assertEqual(guide._gen("2.5 GT/s"), 1)
+        self.assertIsNone(guide._gen("Unknown"))
+        self.assertIsNone(guide._gen(""))
+        self.assertEqual(guide._width("16"), 16)
+        self.assertIsNone(guide._width(""))
 
 
 if __name__ == "__main__":

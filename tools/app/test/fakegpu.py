@@ -41,3 +41,44 @@ class FakeNvml:
         return {"t_ns": 0, "gpu": i, "util_pct": 41 if i == 0 else 0, "mem_used_mib": 900 + 300 * i,
                 "pcie_tx_kbs": 1200, "pcie_rx_kbs": 800, "pcie_gen": 4, "pcie_width": 16 if i == 0 else 4,
                 "power_w": 60.0, "clk_gr_mhz": 1200, "temp_c": 45, "counter": True}
+
+
+# ---------- a made-up sysfs tree (PCI devices and the nvidia module), for the health check and the guide ----------
+SYSFS_GPUS = (
+    # card, its upstream port, port link now (speed, width), port link max (speed, width)
+    ("0000:01:00.0", "0000:00:01.1", ("2.5 GT/s PCIe", "16"), ("32.0 GT/s PCIe", "16")),
+    ("0000:07:00.0", "0000:00:02.2", ("2.5 GT/s PCIe", "4"), ("16.0 GT/s PCIe", "4")),
+)
+
+
+def make_sysfs(root, gpus=2, driver="nvidia", ports=True, module_version="590.48.01"):
+    """Build <root>/bus/pci/devices -> <root>/devices/... and <root>/module; returns (sys_pci, sys_module).
+    Nothing real is read: tests and screenshots point O2G_SYS_PCI / O2G_SYS_MODULE here."""
+    import os
+    from pathlib import Path
+    root = Path(root)
+    bus = root / "bus" / "pci" / "devices"
+    bus.mkdir(parents=True, exist_ok=True)
+    (root / "bus" / "pci" / "drivers" / driver).mkdir(parents=True, exist_ok=True)
+    for card, port, now, mx in SYSFS_GPUS[:gpus]:
+        pdir = root / "devices" / "pci0000:00" / port
+        cdir = pdir / card
+        cdir.mkdir(parents=True, exist_ok=True)
+        if ports:
+            (pdir / "class").write_text("0x060400\n")
+            (pdir / "vendor").write_text("0x1022\n")
+            (pdir / "current_link_speed").write_text(now[0] + "\n")
+            (pdir / "current_link_width").write_text(now[1] + "\n")
+            (pdir / "max_link_speed").write_text(mx[0] + "\n")
+            (pdir / "max_link_width").write_text(mx[1] + "\n")
+            os.symlink(pdir, bus / port)
+        (cdir / "class").write_text("0x030000\n")
+        (cdir / "vendor").write_text("0x10de\n")
+        if driver:
+            os.symlink(root / "bus" / "pci" / "drivers" / driver, cdir / "driver")
+        os.symlink(cdir, bus / card)
+    mod = root / "module" / "nvidia"
+    mod.mkdir(parents=True, exist_ok=True)
+    if module_version:
+        (mod / "version").write_text(module_version + "\n")
+    return str(bus), str(root / "module")

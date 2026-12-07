@@ -1,7 +1,7 @@
 """Entry point: the window (single instance) and a small command line.
 
     open2gpu                     open the window (or bring the open one to the front)
-    open2gpu --page live         open on a page: games | live | runs | settings | health
+    open2gpu --page live         open on a page: games | live | runs | settings | health | guide
     open2gpu run <profile-id>    start a profile without the window; the window shows it if open
     open2gpu list                list profiles
     open2gpu env <profile-id>    print the variables a launch would set
@@ -194,7 +194,7 @@ def run_window(page=None, select=None):
     app.setWindowIcon(QIcon(str(icon_path)))
 
     if not page and not paths.settings_file().exists():
-        page = "health"                                         # first run: show what is missing
+        page = "guide"                                          # first run: the setup guide
     from .backend import Backend
     backend = Backend(reduced_motion=_reduced_motion())
 
@@ -267,7 +267,7 @@ def _save_geometry(win):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=brand.APP_ID, description=f"{brand.NAME}: {brand.TAGLINE}")
-    ap.add_argument("--page", choices=("games", "live", "runs", "settings", "health"))
+    ap.add_argument("--page", choices=("games", "live", "runs", "settings", "health", "guide"))
     ap.add_argument("--select", help="profile id to select on the Games page")
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run", help="start a profile without the window")

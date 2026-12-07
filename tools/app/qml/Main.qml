@@ -17,7 +17,8 @@ Window {
         { key: "live", label: "Live" },
         { key: "runs", label: "Runs" },
         { key: "settings", label: "Settings" },
-        { key: "health", label: "Health check" }
+        { key: "health", label: "Health check" },
+        { key: "guide", label: "Setup guide" }
     ]
     property int page: Math.max(0, pages.findIndex(p => p.key === startPage))
     property int replay: 0
@@ -31,12 +32,13 @@ Window {
     }
     function goKey(k) { const i = pages.findIndex(p => p.key === k); if (i >= 0) go(i) }
 
-    // Ctrl+1 … Ctrl+5: pages, in rail order
+    // Ctrl+1 … Ctrl+6: pages, in rail order
     Shortcut { sequence: "Ctrl+1"; onActivated: win.go(0) }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.go(1) }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.go(2) }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.go(3) }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.go(4) }
+    Shortcut { sequence: "Ctrl+6"; onActivated: win.go(5) }
     // F1 or Ctrl+/: keyboard shortcuts (HelpDialog.qml; the list is o2gapp/shortcuts.py)
     Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: help.open = !help.open }
 
@@ -203,6 +205,7 @@ Window {
         RunsPage { anchors.fill: parent; visible: stage.shown === 2; replay: win.replay; onOpenLive: win.goKey("live") }
         SettingsPage { anchors.fill: parent; visible: stage.shown === 3; replay: win.replay }
         HealthPage { anchors.fill: parent; visible: stage.shown === 4; replay: win.replay; active: stage.shown === 4 }
+        GuidePage { anchors.fill: parent; visible: stage.shown === 5; replay: win.replay; active: stage.shown === 5 }
     }
 
     HelpDialog { id: help; anchors.fill: parent }

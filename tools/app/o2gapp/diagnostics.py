@@ -59,7 +59,8 @@ def _qt_versions():
         return "not installed", "not installed"
 
 
-def versions(sys_module="/sys/module"):
+def versions(sys_module=None):
+    sys_module = sys_module or doctor.sys_module()
     pyside, qt = _qt_versions()
     nv = _rd(Path(sys_module, "nvidia", "version")) or "not loaded (or not an NVIDIA system)"
     return [
@@ -191,7 +192,7 @@ def leaks(folder, home=None, user=None, host=None):
 
 
 def make(out_root=None, zip_it=True, home=None, user=None, host=None,
-         sys_pci=doctor.SYS_PCI, sys_module="/sys/module", free_bytes=None):
+         sys_pci=None, sys_module=None, free_bytes=None):
     """Write the bundle; returns the zip path (or the folder when zip_it is False). Raises Leak."""
     root = Path(out_root) if out_root else paths.state_dir() / "diagnostics"
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -210,6 +211,7 @@ def make(out_root=None, zip_it=True, home=None, user=None, host=None,
             user = ""
     host = host if host is not None else socket.gethostname()
     sc = report.Scrubber(None, home=home, user=user, host=host, keep_system=True)
+    sys_pci, sys_module = sys_pci or doctor.sys_pci(), sys_module or doctor.sys_module()
     try:
         Bundle(folder, sc, sys_pci, sys_module, free_bytes).build()
         found = leaks(folder, home, user, host)
