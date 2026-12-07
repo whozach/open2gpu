@@ -16,10 +16,11 @@ find_path(VULKAN_HEADERS_DIR vulkan/vk_layer.h REQUIRED)
 # pointers the layer hands it, nothing is linked to a loader.
 set(O2G_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 find_package(Threads REQUIRED)
-add_library(VkLayer_open2gpu_afr SHARED src/afr_layer.cpp
+set(O2G_LAYER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/afr_layer.cpp
   ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/link_device.cpp
   ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp
   ${O2G_CORE_DIR}/platform/host_memory.cpp)
+add_library(VkLayer_open2gpu_afr SHARED ${O2G_LAYER_SOURCES})
 target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
 target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LINK_NO_CORE)
 target_link_libraries(VkLayer_open2gpu_afr PRIVATE Threads::Threads)
@@ -68,6 +69,24 @@ if(BUILD_TESTING)
   add_dependencies(layer_steps_test VkLayer_open2gpu_afr)
   add_test(NAME layer_steps COMMAND layer_steps_test)
 
+  # Test only: the layer built with O2G_LAYER_ALLOW_REAL_TWIN, for the run-time
+  # switches of real_twin_gate.h on the fake loader and driver. No manifest,
+  # not installed, not a layer name the loader looks for.
+  add_library(o2g_layer_realtwin_test SHARED ${O2G_LAYER_SOURCES})
+  target_include_directories(o2g_layer_realtwin_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
+  target_compile_definitions(o2g_layer_realtwin_test PRIVATE O2G_LINK_NO_CORE O2G_LAYER_ALLOW_REAL_TWIN)
+  target_link_libraries(o2g_layer_realtwin_test PRIVATE Threads::Threads)
+  set_target_properties(o2g_layer_realtwin_test PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_compile_options(o2g_layer_realtwin_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_executable(layer_steps_realtwin_test tests/layer_steps_test.cpp)
+  target_include_directories(layer_steps_realtwin_test PRIVATE src tests ${VULKAN_HEADERS_DIR})
+  target_compile_definitions(layer_steps_realtwin_test PRIVATE O2G_STEPS_REAL_TWIN
+    O2G_LAYER_PATH="$<TARGET_FILE:o2g_layer_realtwin_test>")
+  target_compile_options(layer_steps_realtwin_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_libraries(layer_steps_realtwin_test PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(layer_steps_realtwin_test o2g_layer_realtwin_test)
+  add_test(NAME layer_steps_realtwin COMMAND layer_steps_realtwin_test)
+
   # Pure logic (gate, routing, swapchain book, twin plan): no Vulkan at all.
   add_executable(layer_logic_test tests/layer_logic_test.cpp)
   target_include_directories(layer_logic_test PRIVATE src ${VULKAN_HEADERS_DIR})
@@ -87,7 +106,8 @@ if(BUILD_TESTING)
             $<TARGET_FILE:VkLayer_open2gpu_afr> $<TARGET_FILE:layer_unit>
             $<TARGET_FILE:loader_load_test> $<TARGET_FILE:o2g_fake_icd> $<TARGET_FILE:layer_logic_test>
             $<TARGET_FILE:layer_steps_test> $<TARGET_FILE:submit_plan_test> $<TARGET_FILE:o2g_layer_probe>
-            $<TARGET_FILE:probe_logic_test> $<TARGET_FILE:layer_probe_test>)
+            $<TARGET_FILE:probe_logic_test> $<TARGET_FILE:layer_probe_test>
+            $<TARGET_FILE:o2g_layer_realtwin_test> $<TARGET_FILE:layer_steps_realtwin_test>)
 
   # The system Vulkan loader with a fake driver and this layer only, in a
   # sandbox without GPU device nodes (tests/run_loader_test.sh).

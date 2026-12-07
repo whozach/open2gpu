@@ -181,10 +181,16 @@ device on the second GPU, after the game's device:
 
 **Locked to the test driver.** The twin is created only when both GPUs report
 the fake driver's vendor ID (`kTestDriverVendorID`); on real GPUs it stays
-planned. Only a build with `O2G_LAYER_ALLOW_REAL_TWIN` lifts that, and that
-waits for the second GPU to be back and the DXVK fork's step F gate. Any
-failure leaves the game's device as it is, with no twin; the reason is in the
-device info note.
+planned. Lifting that takes a build with `O2G_LAYER_ALLOW_REAL_TWIN` **and**,
+checked again at every `vkCreateDevice` (`src/real_twin_gate.h`):
+`O2G_LAYER_REAL_OK_FILE` naming an existing file by absolute path, no
+`GPU_STOP` file in that file's folder, and, if `O2G_LAYER_STOP_FILE` is set,
+no file there. The variables alone never unlock a default build. Such a build
+waits for the second GPU to be back and the DXVK fork's step F gate; the
+present path stays limited to the test driver even then. Tested on the fake
+driver with a test-only build of the layer (`o2g_layer_realtwin_test`, no
+manifest, loaded only by `layer_steps_realtwin_test`). Any failure leaves the
+game's device as it is, with no twin; the reason is in the device info note.
 
 ### Submit routing (step 4)
 
@@ -379,7 +385,8 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   with a feature chain, swapchain, frames). With the gate off (7 ways) the
   driver's call log equals the log of the same game without the layer, byte
   for byte, and no loader callback is used. With it on: the twin device (its
-  create info, queue, teardown order, and every way it is not created), and
+  create info, queue, teardown order, and every way it is not created,
+  including a real GPU with the OK-file switch set on the default build), and
   the GPU list the game sees (same model, different models, one GPU, counts,
   `VK_INCOMPLETE`, the caller's `pNext`), and the link's extensions on the
   game's device (checked against the list the fake driver reports; the game
@@ -466,6 +473,13 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
 - `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
   programs (the probe's too) shows no Vulkan loader or GPU driver library;
   the layer exports exactly its five symbols and imports no `vk*` symbol.
+- `layer_steps_realtwin_test` (the same source, built with
+  `O2G_STEPS_REAL_TWIN` against the test-only `o2g_layer_realtwin_test`
+  library): on a real-vendor fake GPU every switch of `src/real_twin_gate.h`
+  in turn (no, empty, relative or missing OK file, a folder, `GPU_STOP` next
+  to it, the stop file, `GPU_STOP` appearing between two devices), the twin
+  made once all hold, and the test driver needing none of them.
+  `layer_logic_test` checks the rule itself on a made-up file system.
 - `../tools/layerprobe/`: the bring-up probe and its tests (`layer_probe_logic`,
   and `layer_probe`, which runs the probe on the system loader with the fake
   driver above and this layer, in the same sandbox); see its README. The fake

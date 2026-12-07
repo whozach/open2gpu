@@ -17,7 +17,7 @@ for san in thread address,undefined; do
         -DCMAKE_CXX_FLAGS="-fsanitize=$san -fno-omit-frame-pointer" \
         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=$san" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=$san" >/dev/null || exit 1
     cmake --build "$dir" >/dev/null || { echo "build failed: $san"; exit 1; }
-    for t in layer_unit layer_logic_test layer_steps_test submit_plan_test probe_logic_test; do
+    for t in layer_unit layer_logic_test layer_steps_test layer_steps_realtwin_test submit_plan_test probe_logic_test; do
         i=0
         while [ "$i" -lt "$runs" ]; do
             out=$(TSAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

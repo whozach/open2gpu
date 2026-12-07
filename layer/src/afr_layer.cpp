@@ -23,6 +23,7 @@
 #include "gate.h"
 #include "image_link.h"
 #include "json_dump.h"
+#include "real_twin_gate.h"
 #include "link/frame_link.h"
 #include "vk/check.h"
 #include "routing.h"
@@ -35,6 +36,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -44,6 +46,7 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <type_traits>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -89,7 +92,8 @@ struct InstanceState {
 };
 
 // The layer's own device on the second GPU (only with the gate on, only on
-// the test driver unless built with O2G_LAYER_ALLOW_REAL_TWIN).
+// the test driver unless built with O2G_LAYER_ALLOW_REAL_TWIN and allowed at
+// run time, see real_twin_gate.h).
 struct TwinDevice {
     VkDevice device = VK_NULL_HANDLE;
     PFN_vkGetDeviceProcAddr gdpa = nullptr;
@@ -186,6 +190,8 @@ struct DeviceState {
     uint32_t physicalDeviceCount = 0;
     std::vector<VkPhysicalDevice> physicalDevices;  // as the layer below lists them
     bool twinOnTestDriver = false;                  // both GPUs report the test driver's vendor ID
+    bool twinPermitted = false;                     // twinAllowed() at this vkCreateDevice
+    std::string twinPermitNote;                     // why not (real GPU), see real_twin_gate.h
     GpuDesc gameGpu;                                // the game's GPU as the layer below reports it
     std::vector<std::string> gameExtAdded;          // link extensions added to the game's device
     bool linkExtOnGame = false;                     // the game's device has every link extension
@@ -459,15 +465,28 @@ void planTwinFor(const InstanceState& inst, VkPhysicalDevice gamePd, const VkDev
                          gpus[d.twin.twinIndex].vendorID == kTestDriverVendorID;
 }
 
-// Twin device and link extensions only on the test driver, unless the build
-// lifts the lock.
-bool twinAllowed(const DeviceState& d) {
+// Twin device and link extensions: always on the test driver; on a real GPU
+// only when the build lifts the lock and the run-time switches allow it
+// (real_twin_gate.h: an OK file, no stop flag). Decided once per
+// vkCreateDevice; `note` says why not.
 #ifdef O2G_LAYER_ALLOW_REAL_TWIN
-    (void)d;
-    return true;
+constexpr bool kBuildAllowsRealTwin = true;
 #else
-    return d.twinOnTestDriver;
+constexpr bool kBuildAllowsRealTwin = false;
 #endif
+
+PathKind pathKind(const std::string& p) {
+    struct stat st {};
+    if (stat(p.c_str(), &st) != 0) return errno == ENOENT || errno == ENOTDIR ? PathKind::Missing : PathKind::Other;
+    return S_ISREG(st.st_mode) ? PathKind::File : PathKind::Other;
+}
+
+bool twinAllowed(const DeviceState& d, std::string& note) {
+    if (d.twinOnTestDriver) return true;
+    RealTwinVerdict v = realTwinGate(kBuildAllowsRealTwin, std::getenv(kRealOkFileEnv), std::getenv(kRealStopFileEnv),
+                                     pathKind);
+    note = v.note;
+    return v.allowed;
 }
 
 // Create the twin through the loader's layer-device callback: the loader
@@ -478,8 +497,8 @@ bool twinAllowed(const DeviceState& d) {
 void createTwin(const InstanceState& inst, const VkDeviceCreateInfo* gameCi, DeviceState& d) {
     TwinDevice& t = d.twinDev;
     if (!d.twin.planned) return;
-    if (!twinAllowed(d)) {
-        t.note = "not created: real GPU, creation is limited to the test driver";
+    if (!d.twinPermitted) {
+        t.note = d.twinPermitNote;
         return;
     }
     if (!d.linkExtOnGame) {
@@ -1394,7 +1413,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
     const VkDeviceCreateInfo* ci = pCreateInfo;
     if (d->active) {
         planTwinFor(*inst, physicalDevice, pCreateInfo, *d);
-        if (d->twin.planned && twinAllowed(*d)) {
+        d->twinPermitted = d->twin.planned && twinAllowed(*d, d->twinPermitNote);
+        if (d->twinPermitted) {
             std::vector<std::string> gameExt;
             for (uint32_t e = 0; e < pCreateInfo->enabledExtensionCount; ++e)
                 if (pCreateInfo->ppEnabledExtensionNames[e]) gameExt.emplace_back(pCreateInfo->ppEnabledExtensionNames[e]);

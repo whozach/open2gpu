@@ -4,11 +4,15 @@
 #include "fake_env.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <deque>
 #include <map>
 #include <set>
+#include <string>
+
+#include <unistd.h>
 
 #ifndef O2G_LAYER_PATH
 #error "O2G_LAYER_PATH must name the built layer library"
@@ -600,10 +604,40 @@ void expectNoTwin(const char* name, const char* noteHas, const std::vector<std::
     CHECK(contains(v.driverLog, "QueuePresentKHR Q0"));  // the game ran its frames
 }
 
+// A folder with an OK file for the real-twin switches (real_twin_gate.h).
+struct OkDir {
+    std::string dir, ok;
+    OkDir() {
+        char tmpl[] = "/tmp/o2g-realtwin-XXXXXX";
+        if (mkdtemp(tmpl)) dir = tmpl;
+        ok = dir + "/ok";
+        touch(ok);
+    }
+    ~OkDir() {
+        unlink((dir + "/GPU_STOP").c_str());
+        unlink((dir + "/stop").c_str());
+        unlink(ok.c_str());
+        rmdir(dir.c_str());
+    }
+    static void touch(const std::string& p) {
+        if (FILE* f = std::fopen(p.c_str(), "w")) std::fclose(f);
+    }
+};
+void setRealEnv(const char* okFile, const char* stopFile) {
+    if (okFile) setenv("O2G_LAYER_REAL_OK_FILE", okFile, 1); else unsetenv("O2G_LAYER_REAL_OK_FILE");
+    if (stopFile) setenv("O2G_LAYER_STOP_FILE", stopFile, 1); else unsetenv("O2G_LAYER_STOP_FILE");
+}
+
 void testTwinNotCreated() {
     gOpt = {};
     E.vendor = fake::kNvidiaVendor;
-    expectNoTwin("real GPU vendor (locked)", "not created: real GPU");
+    expectNoTwin("real GPU vendor (locked)", "not created: real GPU, creation is limited to the test driver");
+    {  // the run-time switches never unlock a default build
+        OkDir okd;
+        setRealEnv(okd.ok.c_str(), (okd.dir + "/stop").c_str());
+        expectNoTwin("real GPU vendor (locked, OK file set)", "not created: real GPU, creation is limited to the test driver");
+        setRealEnv(nullptr, nullptr);
+    }
     E.vendor = fake::kTestVendor;
 
     gOpt = {};
@@ -1876,11 +1910,71 @@ void testFormats() {
     gOpt = {};
 }
 
+// The layer built with O2G_LAYER_ALLOW_REAL_TWIN (test-only library): a real
+// GPU's twin needs the OK file, no GPU_STOP next to it and no stop file; the
+// test driver needs none of them.
+[[maybe_unused]] void testRealTwinGate() {
+    gOpt = {};
+    gOpt.timeline = false;
+    OkDir okd;
+    E.vendor = fake::kNvidiaVendor;
+    setRealEnv(nullptr, nullptr);
+    expectNoTwin("real build, no OK file", "not created: real GPU and O2G_LAYER_REAL_OK_FILE is not set");
+    setRealEnv("", nullptr);
+    expectNoTwin("real build, empty OK file", "O2G_LAYER_REAL_OK_FILE is not set");
+    setRealEnv("ok", nullptr);
+    expectNoTwin("real build, relative OK file", "O2G_LAYER_REAL_OK_FILE is not an absolute path");
+    setRealEnv((okd.dir + "/missing").c_str(), nullptr);
+    expectNoTwin("real build, missing OK file", "O2G_LAYER_REAL_OK_FILE names no file");
+    setRealEnv(okd.dir.c_str(), nullptr);
+    expectNoTwin("real build, OK file is a folder", "O2G_LAYER_REAL_OK_FILE names no file");
+    OkDir::touch(okd.dir + "/GPU_STOP");
+    setRealEnv(okd.ok.c_str(), nullptr);
+    expectNoTwin("real build, GPU_STOP next to the OK file", "GPU_STOP exists next to the OK file");
+    unlink((okd.dir + "/GPU_STOP").c_str());
+    OkDir::touch(okd.dir + "/stop");
+    setRealEnv(okd.ok.c_str(), (okd.dir + "/stop").c_str());
+    expectNoTwin("real build, stop file exists", "the stop file (O2G_LAYER_STOP_FILE) exists");
+    unlink((okd.dir + "/stop").c_str());
+
+    // every switch right: the twin is made on the real-vendor fake GPU (the
+    // present path stays limited to the test driver)
+    gTest = "twin: real build, OK file, no stop flag";
+    setRealEnv(okd.ok.c_str(), (okd.dir + "/stop").c_str());
+    setEnv("1", "1");
+    O2gAfrDeviceInfo info{};
+    GameView v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    CHECK(v.createDevice == VK_SUCCESS && info.twinCreated == 1 && info.twinLive == 1);
+    CHECK(contains(info.twinNote, "twin created on GPU index 1"));
+    if (!contains(info.twinNote, "twin created")) std::fprintf(stderr, "  note: %s\n", info.twinNote);
+    CHECK(contains(v.driverLog, "QueuePresentKHR Q0"));
+    // checked again at the next vkCreateDevice: GPU_STOP appears, no twin
+    OkDir::touch(okd.dir + "/GPU_STOP");
+    expectNoTwin("real build, GPU_STOP after a run", "GPU_STOP exists next to the OK file");
+    unlink((okd.dir + "/GPU_STOP").c_str());
+
+    // the test driver: no switch needed
+    E.vendor = fake::kTestVendor;
+    setRealEnv(nullptr, nullptr);
+    gTest = "twin: real build, test driver";
+    setEnv("1", "1");
+    info = {};
+    v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    CHECK(info.twinCreated == 1);
+    setEnv(nullptr, nullptr);
+    gOpt = {};
+}
+
 int main() {
     if (!L.open(O2G_LAYER_PATH)) {
         std::fprintf(stderr, "cannot open the layer: %s\n", dlerror());
         return 1;
     }
+#ifdef O2G_STEPS_REAL_TWIN
+    testRealTwinGate();
+    std::printf("layer_steps_realtwin_test: %d checks, %d failed\n", gChecks, gFailed);
+    return gFailed ? 1 : 0;
+#endif
     testPassThroughLog();
     testTwinCreated();
     testTwinNotCreated();

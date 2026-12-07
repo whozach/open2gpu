@@ -3,6 +3,7 @@
 #include "chain_copy.h"
 #include "gate.h"
 #include "json_dump.h"
+#include "real_twin_gate.h"
 #include "routing.h"
 #include "swapchain_book.h"
 #include "twin_plan.h"
@@ -480,7 +481,43 @@ void testJsonDump() {
 
 }  // namespace
 
+// realTwinGate: every switch in turn, on a made-up file system.
+void testRealTwinGate() {
+    using o2g::layer::PathKind;
+    using o2g::layer::realTwinGate;
+    std::map<std::string, PathKind> fs = {{"/t/ok", PathKind::File}, {"/t", PathKind::Other},
+                                          {"/u/ok", PathKind::File}, {"/u/GPU_STOP", PathKind::File},
+                                          {"/ok", PathKind::File}, {"/s/stop", PathKind::File}};
+    std::vector<std::string> asked;
+    auto kind = [&](const std::string& p) {
+        asked.push_back(p);
+        auto it = fs.find(p);
+        return it == fs.end() ? PathKind::Missing : it->second;
+    };
+    auto note = [&](bool build, const char* ok, const char* stop) { return realTwinGate(build, ok, stop, kind); };
+    // the build switch first: nothing else is even looked at
+    auto v = note(false, "/t/ok", nullptr);
+    CHECK(!v.allowed && v.note == "not created: real GPU, creation is limited to the test driver" && asked.empty());
+    CHECK(!note(true, nullptr, nullptr).allowed && note(true, nullptr, nullptr).note.find("is not set") != std::string::npos);
+    CHECK(note(true, "", nullptr).note.find("is not set") != std::string::npos);
+    CHECK(note(true, "t/ok", nullptr).note.find("not an absolute path") != std::string::npos);
+    CHECK(note(true, "/t/none", nullptr).note.find("names no file") != std::string::npos);
+    CHECK(note(true, "/t", nullptr).note.find("names no file") != std::string::npos);  // a folder
+    CHECK(note(true, "/u/ok", nullptr).note.find("GPU_STOP exists next to the OK file") != std::string::npos);
+    CHECK(note(true, "/t/ok", "/s/stop").note.find("the stop file (O2G_LAYER_STOP_FILE) exists") != std::string::npos);
+    asked.clear();
+    v = note(true, "/t/ok", "/s/none");
+    CHECK(v.allowed && v.note.find("allowed") != std::string::npos);
+    CHECK((asked == std::vector<std::string>{"/t/ok", "/t/GPU_STOP", "/s/none"}));
+    CHECK(note(true, "/t/ok", "").allowed);  // an empty stop variable is no stop file
+    v = note(true, "/ok", nullptr);          // the OK file in the root folder: GPU_STOP looked for there
+    CHECK(v.allowed);
+    fs["/GPU_STOP"] = PathKind::Other;  // anything there counts, not only a regular file
+    CHECK(!note(true, "/ok", nullptr).allowed);
+}
+
 int main() {
+    testRealTwinGate();
     testGateEnv();
     testGateEngines();
     testRouting();
