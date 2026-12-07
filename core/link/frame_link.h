@@ -20,7 +20,8 @@
 //   GPU0 work that reads dstImage waits on ticket.dstTimeline >= ticket.dstValue.
 #pragma once
 
-#include "vk/device.h"
+#include "link/link_device.h"
+#include "link/teardown.h"
 
 #include <vulkan/vulkan.h>
 
@@ -35,10 +36,6 @@
 #include <vector>
 
 namespace o2g::link {
-
-// Device extensions both devices need. Add them to
-// core::Device::Options::requiredExtensions before creating the devices.
-std::vector<std::string> requiredDeviceExtensions();
 
 enum class SyncMode {
     SyncFd,   // exported sync_fd semaphore, GPU0 waits on the GPU (default)
@@ -67,7 +64,12 @@ struct Timing {  // CLOCK_MONOTONIC ns (calibrated GPU timestamps)
 class FrameLink {
 public:
     // src = GPU that produced the data (GPU1), dst = GPU that needs it (GPU0).
+#ifndef O2G_LINK_NO_CORE
     FrameLink(core::Device& src, core::Device& dst, const FrameLinkConfig& cfg);
+#endif
+    // Same on devices created elsewhere (e.g. by DXVK). Throws a clear
+    // std::runtime_error if a device lacks an extension/feature the link needs.
+    FrameLink(const ExternalDevice& src, const ExternalDevice& dst, const FrameLinkConfig& cfg);
     ~FrameLink();  // waits for all transfers
     FrameLink(const FrameLink&) = delete;
     FrameLink& operator=(const FrameLink&) = delete;
@@ -92,6 +94,15 @@ public:
     // CPU wait until transfer 'id' landed on dst. VK_SUCCESS or VK_TIMEOUT.
     VkResult wait(uint64_t id, uint64_t timeoutNs = 2'000'000'000ull);
     void waitIdle();
+
+    // Wait until every transfer submitted so far has landed (own timelines on
+    // both devices only; never vkDeviceWaitIdle). false on timeout, device loss
+    // or a worker error; *why says which. Sending may continue afterwards.
+    bool drain(uint64_t timeoutNs = 5'000'000'000ull, std::string* why = nullptr);
+    // drain(), then destroy everything. If the drain fails, nothing the GPUs may
+    // still touch is destroyed or unmapped (see link/teardown.h, rule 2).
+    // Idempotent; the destructor calls it. No send() after shutdown().
+    TeardownReport shutdown(uint64_t timeoutNs = 5'000'000'000ull);
     // Non-blocking: true and fills 't' once transfer 'id' finished and is
     // still in the ring's history (last 'slots' * 4 transfers).
     bool timing(uint64_t id, Timing& t);
@@ -106,8 +117,8 @@ public:
 
 private:
     struct Slot;
-    core::Device& src_;
-    core::Device& dst_;
+    LinkDevice src_;
+    LinkDevice dst_;
     FrameLinkConfig cfg_;
     VkDeviceSize stride_ = 0;
     void* host_ = nullptr;
@@ -119,11 +130,11 @@ private:
     VkQueryPool srcQp_ = VK_NULL_HANDLE, dstQp_ = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Slot>> slots_;
     uint64_t nextId_ = 1;
+    uint64_t lastSubmitted_ = 0;  // highest id whose source copy was submitted
+    bool down_ = false;
+    TeardownReport downReport_;
     std::vector<Timing> history_;
     std::vector<uint64_t> historyId_;
-
-    PFN_vkGetSemaphoreFdKHR getSemFd_ = nullptr;
-    PFN_vkImportSemaphoreFdKHR importSemFd_ = nullptr;
 
     // CpuWait worker
     std::thread worker_;
@@ -131,10 +142,13 @@ private:
     std::condition_variable cv_;
     std::deque<uint64_t> pending_;
     bool stop_ = false;
+    bool abort_ = false;  // shutdown after a failed drain: drop pending work
     std::string workerError_;
 
+    void init();
     Slot& acquire(uint64_t id);
-    void release();  // idempotent teardown (destructor and failed constructor)
+    void destroyAll();
+    void abandonAll();
     void submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t srcWaitValue);
     void submitDst(Slot& s, uint64_t id);
     void collect(Slot& s);
@@ -151,7 +165,11 @@ struct LinkImage {
     VkExtent2D extent{};
     VkFormat format = VK_FORMAT_UNDEFINED;
 };
+LinkImage createLinkImage(LinkDevice& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
+void destroy(LinkDevice& d, LinkImage& img);
+#ifndef O2G_LINK_NO_CORE
 LinkImage createLinkImage(core::Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
 void destroy(core::Device& d, LinkImage& img);
+#endif
 
 }  // namespace o2g::link

@@ -5,6 +5,7 @@
 //       [--keepalive=none|compute|pcie|gfx-shared|own-gfx|own-compute] [--keepalive-us=1000] [--csv=frames.csv]
 //     GPU1 "renders" (pattern shader + optional calibrated ALU load) and sends
 //     each frame to GPU0 through FrameLink; GPU0 reads back and checks pixels.
+//   o2g_link_test stream-ext / ext-check   (tests/external_test.cpp: devices not made by core)
 //   o2g_link_test paired ...   (see paired_alloc tests)
 //
 // Output: one JSON object on stdout.
@@ -157,6 +158,7 @@ struct Rig {
     explicit Rig(uint64_t capMiB) {
         core::Device::Options o;
         o.requiredExtensions = link::requiredDeviceExtensions();
+        o.optionalExtensions = link::optionalDeviceExtensions();
         o.vramCapBytes = capMiB << 20;
         o.bufferDeviceAddress = true;
         d0 = std::make_unique<core::Device>(inst, inst.select("gpu0"), o);
@@ -178,6 +180,8 @@ static int cmdStream(const Args& a) {
     const std::string ka = a.get("keepalive", "none");
     const double kaUs = a.num("keepalive-us", 1000);
     const double warm = a.num("warmup", 0.5);
+    // soft load edges: quiet pause, ramp 10% -> 100%, measured window, ramp down, quiet pause
+    const double rampS = std::clamp(a.num("ramp-s", 2), 0.0, 5.0), quietS = std::clamp(a.num("quiet-s", 1), 0.0, 10.0);
 
     Rig rig(1024);
     core::Device& g0 = *rig.d0;
@@ -319,14 +323,27 @@ static int cmdStream(const Args& a) {
         }
     };
 
-    const int64_t t0 = core::monotonicNs(), tEnd = t0 + int64_t(seconds * 1e9);
+    if (quietS > 0) std::this_thread::sleep_for(std::chrono::milliseconds(int64_t(quietS * 1000)));
+    const int64_t tR = core::monotonicNs();  // ramp-up starts
+    const int64_t t0 = tR + int64_t(rampS * 1e9), tEnd = t0 + int64_t(seconds * 1e9);  // measured window
+    const int64_t tStop = tEnd + int64_t(rampS * 1e9);
+    auto factor = [&](int64_t t) {
+        if (rampS <= 0) return 1.0;
+        if (t < t0) return 0.1 + 0.9 * double(t - tR) / (rampS * 1e9);
+        if (t < tEnd) return 1.0;
+        return std::max(0.1, 0.1 + 0.9 * double(tStop - t) / (rampS * 1e9));
+    };
+    int64_t tNext = tR;
     const double c0 = cpuSec();
     uint64_t n = 0;
     std::string err;
     try {
         for (;; n++) {
-            if (rate > 0) sleepUntil(t0 + int64_t(n * 1e9 / rate));
-            if (core::monotonicNs() >= tEnd) break;
+            if (rate > 0) {
+                sleepUntil(tNext);
+                tNext += int64_t(1e9 / (rate * factor(tNext)));
+            }
+            if (core::monotonicNs() >= tStop) break;
             uint32_t s = uint32_t(n % slots);
             o2g::LinkState ls;
             o2g::readLink(pci1, ls);
@@ -408,8 +425,8 @@ static int cmdStream(const Args& a) {
     const double c1 = cpuSec();
     kaStop = true;
     if (kaThread.joinable()) kaThread.join();
-    const uint64_t kaHelperSubmits = kaHelper ? kaHelper->submits() : 0;
-    kaHelper.reset();
+    if (quietS > 0) std::this_thread::sleep_for(std::chrono::milliseconds(int64_t(quietS * 1000)));
+    const uint64_t kaHelperSubmits = kaHelper ? kaHelper->submits() : 0;  // KeepAlive stops after the link (cleanup)
     mon.stop();
 
     // per-frame timing (frames after the warm-up)
@@ -423,7 +440,7 @@ static int cmdStream(const Args& a) {
         double c1v = (t.srcEnd - t.srcBegin) / 1e6, c0v = (t.dstEnd - t.dstBegin) / 1e6;
         double hov = (t.dstBegin - t.srcEnd) / 1e6, ev = (t.dstEnd - t.srcBegin) / 1e6;
         if (csv) fprintf(csv, "%zu,%lld,%.4f,%.4f,%.4f,%.4f,%d\n", i, (long long)tSub[i], c1v, c0v, hov, ev, genAt[i]);
-        if (tSub[i] < t0 + int64_t(warm * 1e9)) continue;
+        if (tSub[i] < t0 + int64_t((rampS > 0 ? 0 : warm) * 1e9) || tSub[i] >= tEnd) continue;  // measured window only
         co.push_back(c1v); cin.push_back(c0v); ho.push_back(hov); e2e.push_back(ev);
         lat.push_back((t.dstEnd - t.submitted) / 1e6);
         if (genAt[i] >= 0 && genAt[i] < 6) coAt[genAt[i]].push_back(c1v);
@@ -453,8 +470,8 @@ static int cmdStream(const Args& a) {
     printf("  \"test\": \"stream\", \"ok\": %s,%s\n", err.empty() ? "true" : "false",
            err.empty() ? "" : (" \"error\": \"" + err + "\",").c_str());
     printf("  \"link\": \"%s\",\n", fl.describe().c_str());
-    printf("  \"config\": {\"fmt\": \"%s\", \"w\": %u, \"h\": %u, \"rate\": %.2f, \"seconds\": %.1f, \"render_ms_target\": %.2f, \"render_ms_measured\": %.3f, \"keepalive\": \"%s\", \"keepalive_us\": %.0f, \"verify_every\": %d},\n",
-           fp16 ? "rgba16f" : "rgba8", W, H, rate, seconds, renderMs, measuredRender, ka.c_str(), kaUs, verifyEvery);
+    printf("  \"config\": {\"fmt\": \"%s\", \"w\": %u, \"h\": %u, \"rate\": %.2f, \"seconds\": %.1f, \"render_ms_target\": %.2f, \"render_ms_measured\": %.3f, \"keepalive\": \"%s\", \"keepalive_us\": %.0f, \"verify_every\": %d, \"ramp_s\": %.1f, \"quiet_s\": %.1f},\n",
+           fp16 ? "rgba16f" : "rgba8", W, H, rate, seconds, renderMs, measuredRender, ka.c_str(), kaUs, verifyEvery, rampS, quietS);
     printf("  \"frames_sent\": %llu, \"frames_counted\": %llu, \"frames_per_s\": %.2f, \"gbs\": %.3f,\n",
            (unsigned long long)n, (unsigned long long)counted, fps, fps * frameBytes / 1e9);
     printf("  \"verify\": {\"frames_checked\": %llu, \"bad_frames\": %llu, \"bad_pixels\": %llu, \"pass\": %s},\n",
@@ -473,7 +490,14 @@ static int cmdStream(const Args& a) {
     printf("  \"keepalive_submits\": %llu, \"cpu_pct_one_core\": %.1f\n}\n", (unsigned long long)(kaCount.load() + kaHelperSubmits),
            (c1 - c0) / ((tDone - t0) / 1e9) * 100);
 
-    // cleanup
+    // cleanup: link stack in the library's order (link, quiet, KeepAlive last)
+    {
+        link::ShutdownConfig sdc;
+        sdc.quietMs = quietS > 0 ? uint32_t(quietS * 1000) : 0;
+        const link::ShutdownReport td = link::shutdownLinkStack(&fl, kaHelper.get(), sdc);
+        fprintf(stderr, "teardown: %s%s%s\n", td.clean ? "clean" : "NOT clean", td.detail.empty() ? "" : ": ", td.detail.c_str());
+        kaHelper.reset();
+    }
     vkDeviceWaitIdle(g1.handle());
     vkDeviceWaitIdle(g0.handle());
     vkDestroySemaphore(g1.handle(), renderTl, nullptr);
@@ -490,9 +514,16 @@ static int cmdStream(const Args& a) {
 // tests/paired_test.cpp
 int cmdPaired(const std::map<std::string, std::string>& kv);
 int cmdMemlock(const std::map<std::string, std::string>& kv);
+// tests/external_test.cpp (devices not made by core::Device)
+int cmdStreamExt(const std::map<std::string, std::string>& kv);
+int cmdExtCheck(const std::map<std::string, std::string>& kv);
+// tests/present_test.cpp (Presenter on GPU0, headless surface or inside headless gamescope)
+int cmdPresentExt(const std::map<std::string, std::string>& kv);
+// tests/soak_test.cpp (long run + leak check)
+int cmdSoakExt(const std::map<std::string, std::string>& kv);
 
 int main(int argc, char** argv) {
-    if (argc < 2) { fprintf(stderr, "usage: o2g_link_test stream|paired|memlock [--k=v...]\n"); return 1; }
+    if (argc < 2) { fprintf(stderr, "usage: o2g_link_test stream|stream-ext|ext-check|present-ext|soak-ext|paired|memlock [--k=v...]\n"); return 1; }
     Args a;
     for (int i = 2; i < argc; i++) {
         std::string s = argv[i];
@@ -506,6 +537,10 @@ int main(int argc, char** argv) {
         if (cmd == "stream") return cmdStream(a);
         if (cmd == "paired") return cmdPaired(a.kv);
         if (cmd == "memlock") return cmdMemlock(a.kv);
+        if (cmd == "stream-ext") return cmdStreamExt(a.kv);
+        if (cmd == "ext-check") return cmdExtCheck(a.kv);
+        if (cmd == "present-ext") return cmdPresentExt(a.kv);
+        if (cmd == "soak-ext") return cmdSoakExt(a.kv);
     } catch (const std::exception& e) {
         printf("{\"ok\": false, \"error\": \"%s\"}\n", e.what());
         return 2;

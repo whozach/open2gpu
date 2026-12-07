@@ -1,0 +1,1327 @@
+// Open2GPU layer: tests for the steps toward the AFR path, on a fake loader
+// and a fake driver that log every call (tests/fake_env.h). No Vulkan loader,
+// no GPU driver. SPDX-License-Identifier: MIT
+#include "fake_env.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <functional>
+#include <deque>
+#include <map>
+
+#ifndef O2G_LAYER_PATH
+#error "O2G_LAYER_PATH must name the built layer library"
+#endif
+
+using fake::E;
+using fake::L;
+
+namespace {
+
+int gChecks = 0, gFailed = 0;
+std::string gTest;
+#define CHECK(cond)                                                                                  \
+    do {                                                                                             \
+        ++gChecks;                                                                                   \
+        if (!(cond)) {                                                                               \
+            ++gFailed;                                                                               \
+            std::fprintf(stderr, "FAIL [%s] %s:%d: %s\n", gTest.c_str(), __FILE__, __LINE__, #cond); \
+        }                                                                                            \
+    } while (0)
+
+void setEnv(const char* afr, const char* hooks, const char* disable = nullptr) {
+    if (afr) setenv("OPEN2GPU_AFR", afr, 1); else unsetenv("OPEN2GPU_AFR");
+    if (hooks) setenv("OPEN2GPU_AFR_TEST_HOOKS", hooks, 1); else unsetenv("OPEN2GPU_AFR_TEST_HOOKS");
+    if (disable) setenv("DISABLE_OPEN2GPU_AFR", disable, 1); else unsetenv("DISABLE_OPEN2GPU_AFR");
+}
+
+// What the game saw.
+struct GameView {
+    uint32_t gpus = 0, groups = 0, extensions = 0;
+    std::vector<std::string> names;
+    std::vector<int> gpuIndex;                // driver index of each GPU the game got
+    std::vector<std::vector<int>> groupGpus;  // driver indices per device group
+    VkResult createDevice = VK_ERROR_UNKNOWN;
+    std::string driverLog;
+};
+
+using Inspect = std::function<void(VkInstance, VkDevice, VkQueue)>;
+
+// What the fake loader offers and what the game puts in its device chain.
+struct Options {
+    bool deviceCallback = true;  // VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK in the instance chain
+    bool dataCallback = true;    // VK_LOADER_DATA_CALLBACK in the device chain
+    bool unknownStruct = false;  // a struct the twin chain copy does not know
+    std::vector<const char*> gameExt = {"VK_KHR_swapchain"};  // the game's device extensions
+    bool timeline = true;        // the game enables timeline semaphores
+    bool rich = false;           // frames with command buffers, semaphores and fences (else empty submits)
+    bool submit2 = false;        // rich: the second submit of a frame uses vkQueueSubmit2
+    bool unknownSubmitStruct = false;  // rich: frame 3's first submit carries a struct the layer does not plan
+    unsigned seed = 1;           // the simulated GPUs' completion order
+    int failSubmitOnQueue = -1, failSubmitSkip = 0, failImportAt = -1, failAllocOnDevice = -1;  // fake driver failures
+    int unknownStructFrame = 3;  // with unknownSubmitStruct
+    bool rudeEnd = false;        // rich: no wait at the end, the game's objects are left; vkDestroyDevice right away
+    int failImageOnDevice = -1;
+    int recreateAt = -1;         // rich: the game recreates its swapchain before this frame
+    int minimiseAt = -1;         // rich: two acquires return OUT_OF_DATE at this frame (the game recreates)
+    int presentResultAt = -1;    // rich: this frame's present returns presentResult
+    bool acquireViaTransfer = false;  // rich: the transfer queue waits the acquire and hands on a semaphore A waits
+    bool slowPresents = false;   // presents run only when the game acquires or waits for the device
+    bool leaveSwapchain = false; // the game destroys its device with its swapchain still there
+    bool twinHangsAtEnd = false; // at the end, GPU1's queue no longer moves (host waits on it time out)
+    VkResult presentResult = VK_ERROR_OUT_OF_DATE_KHR;
+};
+Options gOpt;
+
+// The rich game's frames: per frame slot (3) two command buffers, an acquire
+// semaphore, a render-done semaphore and a fence; one timeline semaphore
+// across frames. Submit A waits the acquire and signals the timeline (2f+1);
+// submit B waits that value and signals render-done, the timeline (2f+2) and
+// the fence; the present waits render-done. The game waits the slot's fence
+// before it reuses the slot, and waits for the device at the end.
+struct RichGame {
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cb[3][2] = {};
+    VkSemaphore acquire[3] = {}, done[3] = {}, mid[3] = {}, xfer[3] = {}, timeline = VK_NULL_HANDLE;
+    VkFence fence[3] = {};
+    VkQueue transfer = VK_NULL_HANDLE;  // a second queue, other family: one empty submit per frame
+    uint64_t afterQueueIdle = 0;  // the timeline's value right after vkQueueWaitIdle
+    std::vector<VkResult> presentResults;
+    int recreations = 0;
+    bool fencesAfterQueueIdle = false;
+};
+RichGame gRich;
+
+void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapchainKHR& sc, int frames) {
+#define DPROC(n) reinterpret_cast<PFN_##n>(gdpa(dev, #n))
+    RichGame& g = gRich;
+    VkQueue transfer = g.transfer;
+    g = {};
+    g.transfer = transfer;
+    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pci.queueFamilyIndex = 0;
+    DPROC(vkCreateCommandPool)(dev, &pci, nullptr, &g.pool);
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = g.pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 2;
+    for (auto& c : g.cb) {
+        DPROC(vkAllocateCommandBuffers)(dev, &ai, c);
+        for (VkCommandBuffer x : c) reinterpret_cast<fake::Obj*>(x)->key = fake::dev(dev)->obj.key;  // the trampoline
+    }
+    VkSemaphoreCreateInfo bci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (int i = 0; i < 3; ++i) {
+        DPROC(vkCreateSemaphore)(dev, &bci, nullptr, &g.acquire[i]);
+        DPROC(vkCreateSemaphore)(dev, &bci, nullptr, &g.done[i]);
+        DPROC(vkCreateSemaphore)(dev, &bci, nullptr, &g.mid[i]);
+        DPROC(vkCreateSemaphore)(dev, &bci, nullptr, &g.xfer[i]);
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        DPROC(vkCreateFence)(dev, &fci, nullptr, &g.fence[i]);
+    }
+    VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo tlci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
+    DPROC(vkCreateSemaphore)(dev, &tlci, nullptr, &g.timeline);
+
+    for (int f = 0; f < frames; ++f) {
+        int k = f % 3;
+        DPROC(vkWaitForFences)(dev, 1, &g.fence[k], VK_TRUE, UINT64_MAX);
+        DPROC(vkResetFences)(dev, 1, &g.fence[k]);
+        // a new swapchain, as a game does after a resize: wait, recreate from the old one, destroy it
+        auto recreate = [&] {
+            DPROC(vkDeviceWaitIdle)(dev);
+            VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+            sci.imageExtent = {800, 450};
+            sci.minImageCount = 3;
+            sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+            sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            sci.oldSwapchain = sc;
+            VkSwapchainKHR fresh = VK_NULL_HANDLE;
+            DPROC(vkCreateSwapchainKHR)(dev, &sci, nullptr, &fresh);
+            DPROC(vkDestroySwapchainKHR)(dev, sc, nullptr);
+            sc = fresh;
+            g.recreations++;
+        };
+        if (f == gOpt.recreateAt) recreate();
+        if (f == gOpt.minimiseAt) E.outOfDateAcquires = 2;
+        uint32_t idx = 0;
+        while (DPROC(vkAcquireNextImageKHR)(dev, sc, UINT64_MAX, g.acquire[k], VK_NULL_HANDLE, &idx) ==
+               VK_ERROR_OUT_OF_DATE_KHR)
+            recreate();  // minimised: the acquire semaphore was not signalled, so it is used again
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        for (VkCommandBuffer c : g.cb[k]) {
+            DPROC(vkResetCommandBuffer)(c, 0);
+            DPROC(vkBeginCommandBuffer)(c, &bi);
+            DPROC(vkEndCommandBuffer)(c);
+        }
+        // A: wait the acquire, signal timeline 2f+1
+        uint64_t va = 2 * f + 1, vb = 2 * f + 2, zero = 0;
+        VkTimelineSemaphoreSubmitInfo tla{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        tla.waitSemaphoreValueCount = 1;
+        tla.pWaitSemaphoreValues = &zero;
+        uint64_t sigA[2] = {va, 0};
+        tla.signalSemaphoreValueCount = 2;
+        tla.pSignalSemaphoreValues = sigA;
+        VkProtectedSubmitInfo prot{VK_STRUCTURE_TYPE_PROTECTED_SUBMIT_INFO, nullptr, VK_FALSE};
+        if (gOpt.unknownSubmitStruct && f == gOpt.unknownStructFrame) tla.pNext = &prot;
+        VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo xs{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        if (gOpt.acquireViaTransfer) {  // the transfer queue takes the acquire, A waits its hand-on
+            xs.waitSemaphoreCount = 1;
+            xs.pWaitSemaphores = &g.acquire[k];
+            xs.pWaitDstStageMask = &stage;
+            xs.signalSemaphoreCount = 1;
+            xs.pSignalSemaphores = &g.xfer[k];
+            DPROC(vkQueueSubmit)(g.transfer, 1, &xs, VK_NULL_HANDLE);
+        }
+        VkSubmitInfo sa{VK_STRUCTURE_TYPE_SUBMIT_INFO, &tla};
+        sa.waitSemaphoreCount = 1;
+        sa.pWaitSemaphores = gOpt.acquireViaTransfer ? &g.xfer[k] : &g.acquire[k];
+        sa.pWaitDstStageMask = &stage;
+        sa.commandBufferCount = 1;
+        sa.pCommandBuffers = &g.cb[k][0];
+        VkSemaphore sigsA[2] = {g.timeline, g.mid[k]};  // A also signals a binary semaphore B waits
+        sa.signalSemaphoreCount = 2;
+        sa.pSignalSemaphores = sigsA;
+        DPROC(vkQueueSubmit)(queue, 1, &sa, VK_NULL_HANDLE);
+        // B: wait timeline 2f+1, signal render-done and timeline 2f+2, fence
+        if (gOpt.submit2) {
+            VkSemaphoreSubmitInfo w[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+            w[0].semaphore = g.timeline;
+            w[0].value = va;
+            w[0].stageMask = VK_PIPELINE_STAGE_2_COPY_BIT;  // a stage above bit 31 (no vkQueueSubmit bit of its own)
+            w[1].semaphore = g.mid[k];
+            w[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            VkSemaphoreSubmitInfo sg[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+            sg[0].semaphore = g.done[k];
+            sg[1].semaphore = g.timeline;
+            sg[1].value = vb;
+            VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+            cbi.commandBuffer = g.cb[k][1];
+            VkSubmitInfo2 s2{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            s2.waitSemaphoreInfoCount = 2;
+            s2.pWaitSemaphoreInfos = w;
+            s2.commandBufferInfoCount = 1;
+            s2.pCommandBufferInfos = &cbi;
+            s2.signalSemaphoreInfoCount = 2;
+            s2.pSignalSemaphoreInfos = sg;
+            DPROC(vkQueueSubmit2)(queue, 1, &s2, g.fence[k]);
+        } else {
+            uint64_t sigv[2] = {0, vb}, waitv[2] = {va, 0};
+            VkTimelineSemaphoreSubmitInfo tlb{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+            tlb.waitSemaphoreValueCount = 2;
+            tlb.pWaitSemaphoreValues = waitv;
+            tlb.signalSemaphoreValueCount = 2;
+            tlb.pSignalSemaphoreValues = sigv;
+            VkSemaphore sigs[2] = {g.done[k], g.timeline};
+            VkPipelineStageFlags all[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
+            VkSemaphore waitsB[2] = {g.timeline, g.mid[k]};
+            VkSubmitInfo sb{VK_STRUCTURE_TYPE_SUBMIT_INFO, &tlb};
+            sb.waitSemaphoreCount = 2;
+            sb.pWaitSemaphores = waitsB;
+            sb.pWaitDstStageMask = all;
+            sb.commandBufferCount = 1;
+            sb.pCommandBuffers = &g.cb[k][1];
+            sb.signalSemaphoreCount = 2;
+            sb.pSignalSemaphores = sigs;
+            DPROC(vkQueueSubmit)(queue, 1, &sb, g.fence[k]);
+        }
+        VkSubmitInfo empty{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        if (!gOpt.acquireViaTransfer) DPROC(vkQueueSubmit)(g.transfer, 1, &empty, VK_NULL_HANDLE);
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &g.done[k];
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &sc;
+        pi.pImageIndices = &idx;
+        if (f == gOpt.presentResultAt) E.presentResult = gOpt.presentResult;
+        g.presentResults.push_back(DPROC(vkQueuePresentKHR)(queue, &pi));
+        E.presentResult = VK_SUBOPTIMAL_KHR;
+        if (g.presentResults.back() == VK_ERROR_OUT_OF_DATE_KHR) recreate();
+    }
+    if (gOpt.rudeEnd) return;
+    DPROC(vkQueueWaitIdle)(queue);  // all of the queue's work, and so all its signals, done
+    g.afterQueueIdle = E.sim.value(fake::hnd(g.timeline));
+    g.fencesAfterQueueIdle = true;
+    for (int i = 0; i < 3 && i < frames; ++i) g.fencesAfterQueueIdle &= E.sim.fenceSignaled(fake::hnd(g.fence[i]));
+    DPROC(vkDeviceWaitIdle)(dev);
+}
+
+void destroyRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev) {
+    RichGame& g = gRich;
+    for (int i = 0; i < 3; ++i) {
+        DPROC(vkDestroySemaphore)(dev, g.acquire[i], nullptr);
+        DPROC(vkDestroySemaphore)(dev, g.done[i], nullptr);
+        DPROC(vkDestroySemaphore)(dev, g.mid[i], nullptr);
+        DPROC(vkDestroySemaphore)(dev, g.xfer[i], nullptr);
+        DPROC(vkDestroyFence)(dev, g.fence[i], nullptr);
+    }
+    DPROC(vkDestroySemaphore)(dev, g.timeline, nullptr);
+    DPROC(vkDestroyCommandPool)(dev, g.pool, nullptr);
+#undef DPROC
+}
+
+// A small game: instance, GPU list, device with a feature chain, a queue, a
+// swapchain and a few frames, then teardown. With viaLayer the calls go
+// through the layer and the fake loader's chain info; without, straight to
+// the driver.
+GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& inspect = {}) {
+    E.reset();
+    E.failSubmitOnQueue = gOpt.failSubmitOnQueue;
+    E.failSubmitSkip = gOpt.failSubmitSkip;
+    E.failImportAt = gOpt.failImportAt;
+    E.failAllocOnDevice = gOpt.failAllocOnDevice;
+    E.failImageOnDevice = gOpt.failImageOnDevice;
+    E.slowPresents = gOpt.slowPresents;
+    GameView v;
+    PFN_vkGetInstanceProcAddr gipa = viaLayer ? L.gipa : fake::Gipa;
+
+    // instance
+    VkLayerInstanceLink link{nullptr, fake::Gipa, nullptr};
+    VkLayerInstanceCreateInfo dataCb{VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO, nullptr, VK_LOADER_DATA_CALLBACK};
+    dataCb.u.pfnSetInstanceLoaderData = fake::SetInstanceLoaderData;
+    VkLayerInstanceCreateInfo devCb{VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO, &dataCb,
+                                    VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK};
+    devCb.u.layerDevice.pfnLayerCreateDevice = fake::LayerCreateDevice;
+    devCb.u.layerDevice.pfnLayerDestroyDevice = fake::LayerDestroyDevice;
+    VkLayerInstanceCreateInfo linkInfo{VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO,
+                                       gOpt.deviceCallback ? static_cast<const void*>(&devCb) : &dataCb,
+                                       VK_LAYER_LINK_INFO};
+    linkInfo.u.pLayerInfo = &link;
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pEngineName = engine;
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.pApplicationInfo = &app;
+    if (viaLayer) ici.pNext = &linkInfo;
+    VkInstance inst = VK_NULL_HANDLE;
+    reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE, "vkCreateInstance"))(&ici, nullptr, &inst);
+#define IPROC(n) reinterpret_cast<PFN_##n>(gipa(inst, #n))
+
+    // GPUs
+    IPROC(vkEnumeratePhysicalDevices)(inst, &v.gpus, nullptr);
+    std::vector<VkPhysicalDevice> pds(v.gpus);
+    IPROC(vkEnumeratePhysicalDevices)(inst, &v.gpus, pds.data());
+    IPROC(vkEnumeratePhysicalDeviceGroups)(inst, &v.groups, nullptr);
+    std::vector<VkPhysicalDeviceGroupProperties> groups(v.groups, {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES});
+    IPROC(vkEnumeratePhysicalDeviceGroups)(inst, &v.groups, groups.data());
+    for (VkPhysicalDevice p : pds) v.gpuIndex.push_back(fake::pdIndex(p));
+    for (const auto& g : groups) {
+        v.groupGpus.emplace_back();
+        for (uint32_t i = 0; i < g.physicalDeviceCount; ++i) v.groupGpus.back().push_back(fake::pdIndex(g.physicalDevices[i]));
+    }
+    for (VkPhysicalDevice p : pds) {
+        VkPhysicalDeviceProperties props{};
+        IPROC(vkGetPhysicalDeviceProperties)(p, &props);
+        v.names.emplace_back(props.deviceName);
+    }
+    IPROC(vkEnumerateDeviceExtensionProperties)(pds[0], nullptr, &v.extensions, nullptr);
+    std::vector<VkExtensionProperties> exts(v.extensions);
+    IPROC(vkEnumerateDeviceExtensionProperties)(pds[0], nullptr, &v.extensions, exts.data());
+
+    // device, with a feature chain the twin has to copy
+    VkPhysicalDeviceRobustness2FeaturesEXT robust{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    f12.timelineSemaphore = gOpt.timeline ? VK_TRUE : VK_FALSE;
+    if (gOpt.unknownStruct) f12.pNext = &robust;
+    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+    VkLayerDeviceLink belowLink{nullptr, fake::Gipa, fake::Gdpa};  // a layer below the tested one
+    VkLayerDeviceLink dlink{&belowLink, fake::Gipa, fake::Gdpa};
+    E.belowLink = &belowLink;
+    VkLayerDeviceCreateInfo ddata{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO, &f2, VK_LOADER_DATA_CALLBACK};
+    ddata.u.pfnSetDeviceLoaderData = fake::SetDeviceLoaderData;
+    VkLayerDeviceCreateInfo dlinkInfo{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,
+                                      gOpt.dataCallback ? static_cast<const void*>(&ddata) : &f2, VK_LAYER_LINK_INFO};
+    dlinkInfo.u.pLayerInfo = &dlink;
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    q.queueCount = 1;
+    q.pQueuePriorities = &prio;
+    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.pNext = viaLayer ? static_cast<const void*>(&dlinkInfo) : &f2;
+    VkDeviceQueueCreateInfo qs[2] = {q, q};
+    qs[1].queueFamilyIndex = 1;  // rich: a transfer queue too, not routed
+    dci.queueCreateInfoCount = gOpt.rich ? 2 : 1;
+    dci.pQueueCreateInfos = qs;
+    dci.enabledExtensionCount = static_cast<uint32_t>(gOpt.gameExt.size());
+    dci.ppEnabledExtensionNames = gOpt.gameExt.data();
+    VkDevice dev = VK_NULL_HANDLE;
+    v.createDevice = IPROC(vkCreateDevice)(pds[0], &dci, nullptr, &dev);
+    if (v.createDevice != VK_SUCCESS) {
+        IPROC(vkDestroyInstance)(inst, nullptr);
+        v.driverLog = E.joined();
+        return v;
+    }
+    PFN_vkGetDeviceProcAddr gdpa = viaLayer ? IPROC(vkGetDeviceProcAddr) : fake::Gdpa;
+#define DPROC(n) reinterpret_cast<PFN_##n>(gdpa(dev, #n))
+    VkQueue queue = VK_NULL_HANDLE;
+    DPROC(vkGetDeviceQueue)(dev, 0, 0, &queue);
+    reinterpret_cast<fake::Obj*>(queue)->key = fake::dev(dev)->obj.key;  // what the loader trampoline does
+
+    VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    sci.imageExtent = {640, 360};
+    sci.minImageCount = 3;
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    DPROC(vkCreateSwapchainKHR)(dev, &sci, nullptr, &sc);
+    uint32_t ni = 0;
+    DPROC(vkGetSwapchainImagesKHR)(dev, sc, &ni, nullptr);
+    std::vector<VkImage> imgs(ni);
+    DPROC(vkGetSwapchainImagesKHR)(dev, sc, &ni, imgs.data());
+    E.rng.seed(gOpt.seed);
+    if (gOpt.rich) {
+        DPROC(vkGetDeviceQueue)(dev, 1, 0, &gRich.transfer);
+        reinterpret_cast<fake::Obj*>(gRich.transfer)->key = fake::dev(dev)->obj.key;
+        playRich(gdpa, dev, queue, sc, frames);
+        frames = 0;
+    }
+    for (int f = 0; f < frames; ++f) {
+        uint32_t idx = 0;
+        DPROC(vkAcquireNextImageKHR)(dev, sc, UINT64_MAX, VK_NULL_HANDLE, VK_NULL_HANDLE, &idx);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        DPROC(vkQueueSubmit)(queue, 1, &si, VK_NULL_HANDLE);
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &sc;
+        pi.pImageIndices = &idx;
+        DPROC(vkQueuePresentKHR)(queue, &pi);
+    }
+    if (inspect) inspect(inst, dev, queue);
+    if (gOpt.rich && !gOpt.rudeEnd) destroyRich(gdpa, dev);
+    if (gOpt.twinHangsAtEnd) E.hostWaitStall = {10};
+    if (!gOpt.leaveSwapchain) DPROC(vkDestroySwapchainKHR)(dev, sc, nullptr);
+    DPROC(vkDestroyDevice)(dev, nullptr);
+    IPROC(vkDestroyInstance)(inst, nullptr);
+#undef DPROC
+#undef IPROC
+    v.driverLog = E.joined();
+    return v;
+}
+
+void showFirstDiff(const std::string& a, const std::string& b) {
+    size_t i = 0;
+    while (i < a.size() && i < b.size() && a[i] == b[i]) ++i;
+    size_t ls = a.rfind('\n', i == 0 ? 0 : i - 1);
+    ls = (ls == std::string::npos) ? 0 : ls + 1;
+    std::fprintf(stderr, "  first difference at byte %zu:\n  without layer: %s\n  with layer:    %s\n", i,
+                 a.substr(ls, a.find('\n', ls) - ls).c_str(), b.substr(ls, b.find('\n', ls) - ls).c_str());
+}
+
+// With the gate off the driver's call log is byte for byte the log of the
+// same game without the layer, and the layer uses no loader callback.
+void testPassThroughLog() {
+    struct Case {
+        const char* name;
+        const char* afr;
+        const char* hooks;
+        const char* disable;
+        const char* engine;
+    } cases[] = {
+        {"OPEN2GPU_AFR=1 only", "1", nullptr, nullptr, "Game"},
+        {"test switch 0", "1", "0", nullptr, "Game"},
+        {"OPEN2GPU_AFR=0", "0", "1", nullptr, "Game"},
+        {"OPEN2GPU_AFR unset", nullptr, "1", nullptr, "Game"},
+        {"DISABLE_OPEN2GPU_AFR=1", "1", "1", "1", "Game"},
+        {"engine DXVK", "1", "1", nullptr, "DXVK"},
+        {"engine vkd3d", "1", "1", nullptr, "vkd3d"},
+    };
+    for (int rich = 0; rich < 2; ++rich)
+    for (const Case& c : cases) {
+        gTest = std::string("pass-through log: ") + c.name + (rich ? " (rich game)" : "");
+        gOpt = {};
+        gOpt.rich = rich;
+        gOpt.submit2 = rich && c.engine[0] == 'v';
+        setEnv(nullptr, nullptr);
+        GameView ref = play(false, c.engine, 7);
+        auto refSubmits = E.submitLog;
+        setEnv(c.afr, c.hooks, c.disable);
+        O2gAfrInstanceInfo ii{};
+        GameView got = play(true, c.engine, 7, [&](VkInstance i, VkDevice, VkQueue) { L.instanceInfo(i, &ii); });
+        CHECK(E.submitLog == refSubmits && E.misuse.empty() && E.sim.violations().empty());
+        CHECK(!ref.driverLog.empty());
+        CHECK(ref.gpus == 2 && got.gpus == 2 && got.groups == 2);  // both GPUs, as without the layer
+        CHECK(ii.gate != 0 && ii.enumerateCalls == 0 && ii.groupCalls == 0);
+        CHECK(got.driverLog == ref.driverLog);
+        if (got.driverLog != ref.driverLog) showFirstDiff(ref.driverLog, got.driverLog);
+        CHECK(E.loaderLog.empty());
+        CHECK(got.gpus == ref.gpus && got.groups == ref.groups && got.names == ref.names &&
+              got.extensions == ref.extensions);
+    }
+    gOpt = {};
+    // The comparison is sensitive: with the gate on the layer's own calls show up.
+    gTest = "pass-through log: gate on differs";
+    setEnv(nullptr, nullptr);
+    GameView ref = play(false, "Game");
+    setEnv("1", "1");
+    GameView on = play(true, "Game");
+    CHECK(on.driverLog != ref.driverLog);
+}
+
+std::vector<std::string> lines(const std::string& s) {
+    std::vector<std::string> out;
+    size_t a = 0;
+    for (size_t b; (b = s.find('\n', a)) != std::string::npos; a = b + 1) out.push_back(s.substr(a, b - a));
+    return out;
+}
+// Every line of `game` appears in `all`, in the same order.
+bool isSubsequence(const std::vector<std::string>& game, const std::vector<std::string>& all) {
+    size_t j = 0;
+    for (const std::string& l : all)
+        if (j < game.size() && l == game[j]) ++j;
+    return j == game.size();
+}
+size_t indexOf(const std::vector<std::string>& v, const std::string& x) {
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i] == x) return i;
+    return SIZE_MAX;
+}
+bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+O2gAfrDeviceInfo infoOf(VkDevice d) {
+    O2gAfrDeviceInfo i{};
+    CHECK(L.deviceInfo(d, &i) == 0);
+    return i;
+}
+
+const std::string kChain = std::to_string(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) + "," +
+                           std::to_string(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+
+// Step 1: the twin device on the second GPU, through the loader's callbacks.
+void testTwinCreated() {
+    gTest = "twin: created on the test driver";
+    gOpt = {};
+    gOpt.timeline = false;  // the step 1 view: a twin, no routing (tested below)
+    setEnv(nullptr, nullptr);
+    E.vendor = fake::kTestVendor;
+    GameView ref = play(false, "Game");
+    setEnv("1", "1");
+    O2gAfrDeviceInfo info{};
+    std::vector<std::string> loaderDuring;
+    bool twinQueueKeySet = false;
+    GameView v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) {
+        info = infoOf(d);
+        loaderDuring = E.loaderLog;
+        twinQueueKeySet = E.devices.size() == 2 && E.devices[1]->queues[0].key == E.devices[1]->obj.key &&
+                          E.devices[1]->obj.key != E.devices[0]->obj.key;
+    });
+    CHECK(v.createDevice == VK_SUCCESS);
+    CHECK(info.twinPlanned == 1 && info.twinCreated == 1 && info.twinQueueReady == 1 && info.twinLive == 1);
+    CHECK(info.twinGpuIndex == 1 && info.gameGpuIndex == 0);
+    CHECK(contains(info.twinNote, "twin created on GPU index 1"));
+    CHECK(info.routeState == 0 && contains(info.routeNote, "does not enable timeline semaphores"));
+    CHECK(twinQueueKeySet);  // the loader's data callback set the twin queue's dispatch pointer
+    CHECK(fake::LS.layerGipaPassed == L.gipa);  // the loader stops the chain at this layer
+    auto log = lines(v.driverLog);
+    // the twin: GPU1, the game's extensions plus the link's, the game's queues and feature chain
+    const std::string twinCreate = "CreateDevice P1 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host,"
+                                   "VK_KHR_external_semaphore_fd] queues=[0:1] chain=[" + kChain + "] -> D1";
+    CHECK(indexOf(log, twinCreate) != SIZE_MAX);
+    CHECK(indexOf(log, "GetDeviceQueue D1 0 0 -> Q10") != SIZE_MAX);
+    // the game's device, created first, has the same list (step 3) and is otherwise unchanged
+    const std::string gameCreateLine = "CreateDevice P0 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host,"
+                                       "VK_KHR_external_semaphore_fd] queues=[0:1] chain=[" + kChain + "] -> D0";
+    size_t gameCreate = indexOf(log, gameCreateLine);
+    CHECK(gameCreate != SIZE_MAX && gameCreate < indexOf(log, twinCreate));
+    // teardown: the twin before the game's device, through the loader's callback
+    size_t twinDestroy = indexOf(log, "DestroyDevice D1"), gameDestroy = indexOf(log, "DestroyDevice D0");
+    CHECK(twinDestroy != SIZE_MAX && gameDestroy != SIZE_MAX && twinDestroy < gameDestroy);
+    std::vector<std::string> expectLoader = {"LayerCreateDevice P1", "SetDeviceLoaderData D1 obj10"};
+    CHECK(loaderDuring == expectLoader);
+    expectLoader.push_back("LayerDestroyDevice D1");
+    CHECK(E.loaderLog == expectLoader);
+    // every call of the game still reaches the driver, in the same order (its
+    // vkCreateDevice with the link's extensions added)
+    auto refLines = lines(ref.driverLog);
+    size_t refCreate = indexOf(refLines, "CreateDevice P0 ext=[VK_KHR_swapchain] queues=[0:1] chain=[" + kChain + "] -> D0");
+    CHECK(refCreate != SIZE_MAX);
+    if (refCreate != SIZE_MAX) refLines[refCreate] = gameCreateLine;
+    CHECK(isSubsequence(refLines, log));
+    // nothing of the game's frames went to the twin
+    for (const std::string& l : log)
+        if (contains(l, "Q10") || contains(l, " D1 ")) CHECK(l == "GetDeviceQueue D1 0 0 -> Q10");
+    gOpt = {};
+}
+
+void expectNoTwin(const char* name, const char* noteHas, const std::vector<std::string>& loaderExpect = {}) {
+    gTest = std::string("twin: ") + name;
+    setEnv("1", "1");
+    O2gAfrDeviceInfo info{};
+    GameView v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    CHECK(v.createDevice == VK_SUCCESS);  // the game's device is never affected
+    CHECK(info.twinCreated == 0 && info.twinLive == 0 && info.twinQueueReady == 0);
+    CHECK(contains(info.twinNote, noteHas));
+    if (!contains(info.twinNote, noteHas)) std::fprintf(stderr, "  note: %s\n", info.twinNote);
+    CHECK(E.loaderLog == loaderExpect);
+    for (const std::string& l : lines(v.driverLog))
+        if (l.rfind("CreateDevice P1", 0) == 0) CHECK(contains(l, "-> r="));  // never a live twin
+    CHECK(contains(v.driverLog, "QueuePresentKHR Q0"));  // the game ran its frames
+}
+
+void testTwinNotCreated() {
+    gOpt = {};
+    E.vendor = fake::kNvidiaVendor;
+    expectNoTwin("real GPU vendor (locked)", "not created: real GPU");
+    E.vendor = fake::kTestVendor;
+
+    gOpt = {};
+    gOpt.deviceCallback = false;
+    expectNoTwin("loader without the device callback", "not created: the loader offers no layer device callback");
+
+    gOpt = {};
+    gOpt.unknownStruct = true;
+    expectNoTwin("unknown struct in the game's chain",
+                 ("not created: struct sType " +
+                  std::to_string(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)).c_str());
+
+    gOpt = {};
+    E.failCreateOnPd = 1;
+    expectNoTwin("CreateDevice on GPU1 fails", "twin creation failed (VkResult -3)", {"LayerCreateDevice P1"});
+    E.failCreateOnPd = -1;
+
+    // Without the loader's data callback the twin exists but its queue has no
+    // dispatch pointer: reported, not hidden.
+    gTest = "twin: loader without the data callback";
+    gOpt = {};
+    gOpt.dataCallback = false;
+    setEnv("1", "1");
+    O2gAfrDeviceInfo info{};
+    GameView v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    CHECK(v.createDevice == VK_SUCCESS && info.twinCreated == 1 && info.twinQueueReady == 0);
+    CHECK(contains(info.twinNote, "queue dispatch not set: no loader data callback"));
+    CHECK(contains(v.driverLog, "DestroyDevice D1"));  // still destroyed
+    gOpt = {};
+
+    E.ext[1] = {"VK_KHR_swapchain"};  // GPU1 lacks the link's extension: not planned at all
+    expectNoTwin("GPU1 lacks VK_EXT_external_memory_host", "twin GPU lacks VK_EXT_external_memory_host");
+    E.ext[1] = E.ext[0];
+
+    E.gpus = 1;
+    expectNoTwin("one GPU", "only one GPU");
+    E.gpus = 2;
+}
+
+// Step 3: the link's extensions on the game's device.
+// The extension names in a "CreateDevice P<i> ext=[...]" line of the driver log.
+std::vector<std::string> createExt(const std::string& log, int pd) {
+    std::string tag = "CreateDevice P" + std::to_string(pd) + " ext=[";
+    std::vector<std::string> out;
+    size_t a = log.find(tag);
+    if (a == std::string::npos) return {"(none)"};
+    a += tag.size();
+    size_t b = log.find(']', a);
+    std::string s = log.substr(a, b - a);
+    for (size_t p = 0, q; p <= s.size(); p = q + 1) {
+        q = s.find(',', p);
+        if (q == std::string::npos) q = s.size();
+        if (q > p) out.push_back(s.substr(p, q - p));
+    }
+    return out;
+}
+size_t countOf(const std::string& hay, const std::string& needle) {
+    size_t n = 0;
+    for (size_t p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + 1)) ++n;
+    return n;
+}
+bool subsetOf(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+    for (auto& x : a)
+        if (std::find(b.begin(), b.end(), x) == b.end()) return false;
+    return true;
+}
+
+void testLinkExtensions() {
+    using V = std::vector<std::string>;
+    const std::string memHost = "VK_EXT_external_memory_host", semFd = "VK_KHR_external_semaphore_fd";
+    auto run = [](O2gAfrDeviceInfo& info) {
+        setEnv("1", "1");
+        return play(true, "Game", 2, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    };
+    O2gAfrDeviceInfo info{};
+
+    gTest = "link extensions: both GPUs have both";
+    gOpt = {};
+    GameView v = run(info);
+    V game = createExt(v.driverLog, 0), twin = createExt(v.driverLog, 1);
+    CHECK(v.createDevice == VK_SUCCESS);
+    CHECK((game == V{"VK_KHR_swapchain", memHost, semFd}));
+    CHECK(subsetOf(game, E.ext[0]));      // only names the game's GPU reports
+    CHECK(twin == game);                  // the twin gets the same list
+    CHECK(info.gameExtensionsAdded == 2 && info.twinCreated == 1);
+    CHECK(contains(info.twinNote, "game device +2 link extensions"));
+    CHECK(countOf(v.driverLog, "CreateDevice P0") == 1);
+    setEnv(nullptr, nullptr);
+    CHECK(v.extensions == play(false, "Game").extensions);  // the game's view of the extension list is unchanged
+
+    gTest = "link extensions: no semaphore fd on GPU0";
+    E.ext[0] = {"VK_KHR_swapchain", memHost, "VK_KHR_timeline_semaphore"};
+    v = run(info);
+    game = createExt(v.driverLog, 0);
+    CHECK((game == V{"VK_KHR_swapchain", memHost}) && subsetOf(game, E.ext[0]));
+    CHECK(createExt(v.driverLog, 1) == game && info.gameExtensionsAdded == 1 && info.twinCreated == 1);
+    E.ext[0] = E.ext[1];
+
+    gTest = "link extensions: the game enables one itself";
+    gOpt.gameExt = {"VK_KHR_swapchain", "VK_EXT_external_memory_host"};
+    v = run(info);
+    game = createExt(v.driverLog, 0);
+    CHECK((game == V{"VK_KHR_swapchain", memHost, semFd}));  // no duplicate, the game's order first
+    CHECK(createExt(v.driverLog, 1) == game && info.gameExtensionsAdded == 1);
+
+    gTest = "link extensions: the game enables all";
+    gOpt.gameExt = {"VK_KHR_swapchain", "VK_KHR_external_semaphore_fd", "VK_EXT_external_memory_host"};
+    v = run(info);
+    CHECK((createExt(v.driverLog, 0) == V{"VK_KHR_swapchain", semFd, memHost}));
+    CHECK(info.gameExtensionsAdded == 0 && info.twinCreated == 1);
+    CHECK(contains(info.twinNote, "the game enables the link's extensions itself"));
+    gOpt = {};
+
+    gTest = "link extensions: game GPU lacks external_memory_host";
+    E.ext[0] = {"VK_KHR_swapchain", semFd};
+    v = run(info);
+    CHECK((createExt(v.driverLog, 0) == V{"VK_KHR_swapchain"}) && info.gameExtensionsAdded == 0);
+    CHECK(info.twinPlanned == 0 && contains(info.twinNote, "game GPU lacks " + memHost));
+    E.ext[0] = E.ext[1];
+
+    gTest = "link extensions: driver lists one and refuses it";
+    E.refuseExt[0] = memHost;
+    v = run(info);
+    CHECK(v.createDevice == VK_SUCCESS);  // the game still gets its device, as it asked for it
+    CHECK(countOf(v.driverLog, "CreateDevice P0") == 2);
+    CHECK(contains(v.driverLog, "CreateDevice P0 unsupported " + memHost));
+    CHECK(contains(v.driverLog, "CreateDevice P0 ext=[VK_KHR_swapchain] queues=[0:1] chain=[" + kChain + "] -> D0"));
+    CHECK(info.gameExtensionsAdded == 0 && info.twinCreated == 0);
+    CHECK(contains(info.twinNote, "link extensions refused (VkResult -7)"));
+    CHECK(contains(info.twinNote, "twin not created: the game's device lacks the link's extensions"));
+    CHECK(!contains(v.driverLog, "CreateDevice P1"));
+    E.refuseExt[0].clear();
+
+    gTest = "link extensions: other create errors are not retried";
+    E.failCreateOnPd = 0;
+    v = run(info);
+    CHECK(v.createDevice == VK_ERROR_INITIALIZATION_FAILED && countOf(v.driverLog, "CreateDevice P0") == 1);
+    E.failCreateOnPd = -1;
+
+    gTest = "link extensions: real GPU (locked)";
+    E.vendor = fake::kNvidiaVendor;
+    v = run(info);
+    CHECK((createExt(v.driverLog, 0) == V{"VK_KHR_swapchain"}) && info.gameExtensionsAdded == 0);
+    CHECK(info.twinPlanned == 1 && info.twinCreated == 0);
+    E.vendor = fake::kTestVendor;
+
+    gTest = "link extensions: different models";
+    E.deviceID[1] = 0x2c18;
+    v = run(info);
+    CHECK((createExt(v.driverLog, 0) == V{"VK_KHR_swapchain"}) && info.gameExtensionsAdded == 0);
+    E.deviceID[1] = E.deviceID[0];
+}
+
+// Step 2: the game sees one GPU of a same-model pair; the layer keeps the
+// other for the twin.
+O2gAfrInstanceInfo instInfoOf(VkInstance i) {
+    O2gAfrInstanceInfo o{};
+    CHECK(L.instanceInfo(i, &o) == 0);
+    return o;
+}
+
+void testHideGpu1() {
+    gOpt = {};
+    gTest = "hide GPU1: same model twice";
+    setEnv("1", "1");
+    O2gAfrInstanceInfo ii{};
+    O2gAfrDeviceInfo di{};
+    GameView v = play(true, "Game", 4, [&](VkInstance i, VkDevice d, VkQueue) {
+        ii = instInfoOf(i);
+        di = infoOf(d);
+    });
+    CHECK(v.createDevice == VK_SUCCESS);
+    CHECK(v.gpus == 1 && v.gpuIndex == std::vector<int>{0});
+    CHECK(v.names == std::vector<std::string>{"fake GPU 0"});
+    CHECK(v.groups == 1 && v.groupGpus == std::vector<std::vector<int>>{{0}});
+    CHECK(ii.gate == 0 && ii.gpusBelow == 2 && ii.gpusShown == 1 && ii.groupsBelow == 2 && ii.groupsShown == 1);
+    CHECK(ii.enumerateCalls == 2 && ii.groupCalls == 2);  // the game's two calls each
+    // the twin still finds GPU1 below the layer
+    CHECK(di.physicalDeviceCount == 2 && di.twinCreated == 1 && di.twinGpuIndex == 1);
+    CHECK(contains(v.driverLog, "CreateDevice P1 "));
+
+    gTest = "hide GPU1: different models are both shown";
+    E.deviceID[1] = 0x2c18;
+    v = play(true, "Game", 4, [&](VkInstance i, VkDevice d, VkQueue) {
+        ii = instInfoOf(i);
+        di = infoOf(d);
+    });
+    CHECK(v.gpus == 2 && (v.gpuIndex == std::vector<int>{0, 1}) && v.groups == 2);
+    CHECK(ii.gpusBelow == 2 && ii.gpusShown == 2 && ii.groupsShown == 2);
+    CHECK(di.twinPlanned == 0 && di.twinCreated == 0);
+    E.deviceID[1] = E.deviceID[0];
+
+    gTest = "hide GPU1: one GPU";
+    E.gpus = 1;
+    v = play(true, "Game", 4, [&](VkInstance i, VkDevice, VkQueue) { ii = instInfoOf(i); });
+    CHECK(v.gpus == 1 && v.groups == 1 && ii.gpusBelow == 1 && ii.gpusShown == 1);
+    E.gpus = 2;
+
+    gTest = "hide GPU1: a real GPU pair is hidden too";
+    E.vendor = fake::kNvidiaVendor;  // the list is the same whatever the vendor; only the twin is locked
+    v = play(true, "Game", 4, [&](VkInstance i, VkDevice d, VkQueue) {
+        ii = instInfoOf(i);
+        di = infoOf(d);
+    });
+    CHECK(v.gpus == 1 && ii.gpusShown == 1 && di.twinCreated == 0);
+    E.vendor = fake::kTestVendor;
+}
+
+// Count and VK_INCOMPLETE rules of the hooked enumerations, and the caller's
+// sType/pNext left alone.
+void testHideGpu1Counts() {
+    gOpt = {};
+    setEnv("1", "1");
+    for (uint32_t model1 : {0x2c05u, 0x2c18u}) {
+        E.deviceID[1] = model1;
+        uint32_t shown = model1 == E.deviceID[0] ? 1 : 2;
+        gTest = std::string("enumerate counts, ") + (shown == 1 ? "same model" : "different models");
+        play(true, "Game", 1, [&](VkInstance inst, VkDevice, VkQueue) {
+            auto enumPd = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(L.gipa(inst, "vkEnumeratePhysicalDevices"));
+            auto enumGr = reinterpret_cast<PFN_vkEnumeratePhysicalDeviceGroups>(
+                L.gipa(inst, "vkEnumeratePhysicalDeviceGroups"));
+            auto enumGrKhr = reinterpret_cast<PFN_vkEnumeratePhysicalDeviceGroupsKHR>(
+                L.gipa(inst, "vkEnumeratePhysicalDeviceGroupsKHR"));
+            CHECK(reinterpret_cast<PFN_vkVoidFunction>(enumPd) != fake::Gipa(inst, "vkEnumeratePhysicalDevices"));
+            uint32_t n = 99;
+            CHECK(enumPd(inst, &n, nullptr) == VK_SUCCESS && n == shown);
+            VkPhysicalDevice pd[3] = {};
+            n = 0;
+            CHECK(enumPd(inst, &n, pd) == VK_INCOMPLETE && n == 0);
+            n = 1;
+            CHECK(enumPd(inst, &n, pd) == (shown > 1 ? VK_INCOMPLETE : VK_SUCCESS) && n == 1 &&
+                  fake::pdIndex(pd[0]) == 0);
+            n = 3;
+            CHECK(enumPd(inst, &n, pd) == VK_SUCCESS && n == shown && pd[2] == VK_NULL_HANDLE);
+            for (auto fn : {enumGr, enumGrKhr}) {
+                n = 99;
+                CHECK(fn(inst, &n, nullptr) == VK_SUCCESS && n == shown);
+                int marker = 0;
+                VkPhysicalDeviceGroupProperties g[3];
+                for (auto& x : g) {
+                    x = {};
+                    x.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
+                    x.pNext = &marker;
+                }
+                n = 1;
+                CHECK(fn(inst, &n, g) == (shown > 1 ? VK_INCOMPLETE : VK_SUCCESS) && n == 1);
+                CHECK(g[0].pNext == &marker && g[0].physicalDeviceCount == 1 &&
+                      fake::pdIndex(g[0].physicalDevices[0]) == 0);
+                n = 3;
+                CHECK(fn(inst, &n, g) == VK_SUCCESS && n == shown && g[2].physicalDeviceCount == 0);
+                CHECK(g[shown - 1].pNext == &marker && g[shown - 1].sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES);
+            }
+        });
+    }
+    E.deviceID[1] = E.deviceID[0];
+}
+
+// Step 4: submit routing. The rich game on the simulated GPUs: odd frames'
+// command buffers run on the twin's queue, every semaphore and fence the game
+// sees is signalled in app order (strict), and the fake driver sees no misuse.
+struct RouteRun {
+    bool routeHooks = false, driverHooks = false;  // the routing-only commands: all the layer's / all the driver's
+    std::string lastTeardown;                      // the layer's record of the device teardown
+    std::vector<VkResult> presentResults;
+    int recreations = 0;
+    GameView v;
+    O2gAfrDeviceInfo info{};
+    std::vector<sim::Event> ev;
+    std::vector<std::string> misuse, violations, submits;
+    std::vector<int> gameCb[3], twinCb[3];  // per slot: the game's CB ids and their twins
+    uint64_t timelineH = 0, doneH[3] = {}, fenceH[3] = {};
+    int semCreated = 0, semDestroyed = 0;
+};
+
+std::vector<int> cbIds(const std::string& line) {
+    std::vector<int> out;
+    for (size_t p = line.find("CB"); p != std::string::npos; p = line.find("CB", p + 2)) out.push_back(std::atoi(line.c_str() + p + 2));
+    return out;
+}
+
+RouteRun runRoute(int frames, const char* engine = "Game") {
+    RouteRun r;
+    gOpt.rich = true;
+    setEnv("1", "1");
+    r.v = play(true, engine, frames, [&](VkInstance, VkDevice d, VkQueue) {
+        r.info = infoOf(d);
+        r.routeHooks = r.driverHooks = true;
+        for (const char* n : {"vkQueueWaitIdle", "vkDeviceWaitIdle", "vkCreateCommandPool", "vkDestroyCommandPool",
+                              "vkResetCommandPool", "vkAllocateCommandBuffers", "vkFreeCommandBuffers",
+                              "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer"}) {
+            PFN_vkVoidFunction got = L.gdpa(d, n), drv = fake::Gdpa(d, n);
+            r.routeHooks &= got != nullptr && got != drv;
+            r.driverHooks &= got == drv;
+        }
+        r.ev = E.sim.events();
+        r.timelineH = fake::hnd(gRich.timeline);
+        for (int k = 0; k < 3; ++k) {
+            r.doneH[k] = fake::hnd(gRich.done[k]);
+            r.fenceH[k] = fake::hnd(gRich.fence[k]);
+            for (VkCommandBuffer c : gRich.cb[k]) r.gameCb[k].push_back(fake::cbid(c));
+        }
+    });
+    r.misuse = E.misuse;
+    r.violations = E.sim.violations();
+    O2gAfrLayerCounters lc{};
+    L.counters(&lc);
+    r.lastTeardown = lc.lastTeardown;
+    r.presentResults = gRich.presentResults;
+    r.recreations = gRich.recreations;
+    r.submits = E.submitLog;
+    // twins: each game allocation (D0) is followed by its twin allocation (D1)
+    int slot = 0;
+    for (const std::string& l : lines(r.v.driverLog)) {
+        if (l.rfind("AllocateCommandBuffers D1 -> ", 0) == 0 && slot < 3) r.twinCb[slot++] = cbIds(l);
+        if (l.rfind("CreateSemaphore", 0) == 0) r.semCreated++;
+        if (l.rfind("DestroySemaphore", 0) == 0) r.semDestroyed++;
+    }
+    return r;
+}
+
+// Strict order and completeness, from the simulated GPUs' event list.
+void checkStrict(const RouteRun& r, int frames, int expectTwinFrames, int expectCrossed = -1) {
+    if (expectCrossed < 0) expectCrossed = expectTwinFrames;
+    // run times per CB tag (one CB is reused every 3 frames; the game waits for the slot's fence first)
+    std::map<int, std::deque<uint64_t>> runs;
+    for (const sim::Event& e : r.ev)
+        if (e.kind == sim::Event::Run && e.tag >= 0) runs[e.tag].push_back(e.time);
+    std::vector<uint64_t> doneAt(2 * frames + 1, 0);  // batch n = 2f+j: when it ran
+    std::vector<int> gpu1Frames;                       // frames whose last batch ran on GPU1
+    int onTwin = 0;
+    bool allRan = true;
+    for (int f = 0; f < frames; ++f) {
+        int k = f % 3;
+        for (int j = 0; j < 2; ++j) {
+            int g = r.gameCb[k].size() > size_t(j) ? r.gameCb[k][j] : -1;
+            int t = r.twinCb[k].size() > size_t(j) ? r.twinCb[k][j] : -1;
+            auto& rg = runs[g];
+            auto& rt = runs[t];
+            bool twin = !rt.empty() && (rg.empty() || rt.front() < rg.front());
+            auto& q = twin ? rt : rg;
+            if (q.empty()) {
+                allRan = false;
+                continue;
+            }
+            doneAt[2 * f + j + 1] = q.front();
+            q.pop_front();
+            if (twin && j == 0) onTwin++;
+            if (twin && j == 1) gpu1Frames.push_back(f);
+        }
+    }
+    CHECK(allRan);
+    CHECK(onTwin == expectTwinFrames);
+    if (onTwin != expectTwinFrames) std::fprintf(stderr, "  frames on the twin: %d, expected %d\n", onTwin, expectTwinFrames);
+    // prefix max: everything up to batch n done
+    std::vector<uint64_t> upTo(doneAt.size(), 0);
+    for (size_t n = 1; n < doneAt.size(); ++n) upTo[n] = std::max(upTo[n - 1], doneAt[n]);
+    int bad = 0, seen = 0;
+    std::map<uint64_t, int> binaryCount;
+    uint64_t lastTimeline = 0;
+    for (const sim::Event& e : r.ev) {
+        uint64_t n = 0;  // the batch whose signal this is (2f+1 or 2f+2)
+        if (e.kind == sim::Event::Signal && e.obj == r.timelineH) {
+            n = e.value;
+            if (e.value <= lastTimeline) bad++;
+            lastTimeline = e.value;
+        }
+        for (int k = 0; k < 3; ++k) {
+            if ((e.kind == sim::Event::Signal && e.obj == r.doneH[k]) || (e.kind == sim::Event::Fence && e.obj == r.fenceH[k])) {
+                int nth = binaryCount[e.obj]++;
+                if (e.kind == sim::Event::Fence && nth == 0) {}  // created signalled: not an event
+                n = 2 * (k + 3 * nth) + 2;
+            }
+        }
+        if (!n || n >= upTo.size()) continue;
+        seen++;
+        if (!(upTo[n] && upTo[n] <= e.time)) bad++;  // a batch logs its run, then its own signals, at one time
+    }
+    // waits honoured: B of frame f ran once A's timeline value was signalled
+    std::map<uint64_t, uint64_t> tlAt;
+    for (const sim::Event& e : r.ev)
+        if (e.kind == sim::Event::Signal && e.obj == r.timelineH) tlAt[e.value] = e.time;
+    int early = 0;
+    for (int f = 0; f < frames; ++f)
+        if (!tlAt.count(2 * f + 1) || doneAt[2 * f + 2] <= tlAt[2 * f + 1]) early++;
+    CHECK(early == 0);
+    if (early) std::fprintf(stderr, "  %d batches ran before the value they wait\n", early);
+    CHECK(gRich.afterQueueIdle == uint64_t(2 * frames) && gRich.fencesAfterQueueIdle);
+    // presents: frame f's present runs after all work of frames <= f; a GPU1
+    // frame's present also after the link moved its image (GPU1's copy-out:
+    // the twin queue's batches without command buffers, in present order)
+    std::vector<uint64_t> presentAt, copyOut;
+    for (const sim::Event& e : r.ev) {
+        if (e.kind == sim::Event::Run && e.queue == fake::kPresentQueue) presentAt.push_back(e.time);
+        if (e.kind == sim::Event::Run && e.queue == 10 && e.tag < 0) copyOut.push_back(e.time);
+    }
+    int earlyPresent = 0;
+    for (int f = 0; f < frames && size_t(f) < presentAt.size(); ++f)
+        if (presentAt[f] <= upTo[2 * f + 2]) earlyPresent++;
+    CHECK(presentAt.size() == size_t(frames) && earlyPresent == 0);
+    CHECK(copyOut.size() == size_t(expectCrossed));
+    if (copyOut.size() != size_t(expectCrossed))
+        std::fprintf(stderr, "  link copy-outs: %zu, expected %d\n", copyOut.size(), expectCrossed);
+    int badCross = 0;
+    for (size_t n = 0; n < copyOut.size() && n < gpu1Frames.size(); ++n) {
+        int f = gpu1Frames[n];
+        if (copyOut[n] <= doneAt[2 * f + 2] || size_t(f) >= presentAt.size() || presentAt[f] <= copyOut[n]) badCross++;
+    }
+    CHECK(badCross == 0);
+    if (earlyPresent || badCross) std::fprintf(stderr, "  %d presents before their frame, %d crossings out of order\n", earlyPresent, badCross);
+    CHECK(bad == 0);
+    CHECK(seen == 4 * frames);  // timeline x2, render-done, fence per frame
+    CHECK(lastTimeline == uint64_t(2 * frames));
+    if (bad || seen != 4 * frames) std::fprintf(stderr, "  strict: %d out of order, %d signals seen\n", bad, seen);
+}
+
+void checkClean(const RouteRun& r) {
+    CHECK(r.v.createDevice == VK_SUCCESS);
+    CHECK(r.misuse.empty());
+    for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+    CHECK(r.violations.empty());
+    for (size_t i = 0; i < r.violations.size() && i < 5; ++i) std::fprintf(stderr, "  violation: %s\n", r.violations[i].c_str());
+    CHECK(r.semCreated == r.semDestroyed);  // the layer's semaphores go with the device
+}
+
+void testRouting() {
+    const int frames = 12;
+    for (int submit2 = 0; submit2 < 2; ++submit2)
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            gTest = std::string("routing: on, seed ") + std::to_string(seed) + (submit2 ? ", vkQueueSubmit2" : "");
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.submit2 = submit2;
+            RouteRun r = runRoute(frames);
+            checkClean(r);
+            CHECK(r.info.routeState == 1 && std::string(r.info.routeNote) == "on");
+            CHECK(r.routeHooks);
+            CHECK(r.info.routedGpu1 == 2 * (frames / 2) && r.info.routedGpu0 == 2 * (frames - frames / 2));
+            CHECK(r.info.submitsWouldGpu1 == r.info.routedGpu1 + frames / 2);  // the decision, plus the transfer queue's
+            CHECK(r.info.bridges == frames / 2);                  // B waits the timeline: one bridge per GPU1 frame
+            CHECK(r.info.acquireWaitsMoved == frames / 2);        // A's acquire wait stays on GPU0
+            CHECK(r.info.handoffs == 3 * (frames / 2));           // per GPU1 frame: 2 back to GPU0, 1 bridge
+            CHECK(r.info.fallbacks == 0 && r.info.otherQueueSubmits == uint64_t(frames) && r.info.twinCmdBuffers == 6);
+            CHECK(std::count_if(r.submits.begin(), r.submits.end(), [](const std::string& l) { return l.rfind("Q1 ", 0) == 0; }) == frames);
+            checkStrict(r, frames, frames / 2);
+            CHECK(contains(r.v.driverLog, "GetDeviceQueue D0 0 1 -> Q100"));  // the order queue
+            CHECK(contains(r.v.driverLog, "CreateDevice P0 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host,"
+                                          "VK_KHR_external_semaphore_fd] queues=[0:2,1:1]"));
+            // the game's acquire semaphores are never waited on GPU1
+            for (const std::string& l : r.submits)
+                if (l.rfind("Q10 ", 0) == 0)
+                    for (VkSemaphore a : gRich.acquire) CHECK(!contains(l, fake::semName(fake::hnd(a)) + ","));
+            // teardown before the twin goes, the twin before the game's device
+            auto log = lines(r.v.driverLog);
+            size_t lastSem = 0;
+            for (size_t i = 0; i < log.size(); ++i)
+                if (log[i].rfind("DestroySemaphore D1", 0) == 0) lastSem = i;
+            CHECK(lastSem && lastSem < indexOf(log, "DestroyDevice D1") && indexOf(log, "DestroyDevice D1") < indexOf(log, "DestroyDevice D0"));
+        }
+
+    // routing stays off: the game's submissions reach the driver as they are
+    struct Off {
+        const char* name;
+        const char* note;
+        std::function<void()> set, unset;
+    } offs[] = {
+        {"no timeline semaphores", "does not enable timeline semaphores", [] { gOpt.timeline = false; }, [] {}},
+        {"no spare queue", "no spare queue in family 0", [] { E.familyCount[0] = 1; }, [] { E.familyCount[0] = 2; }},
+        {"no semaphore fd on GPU1", "VK_KHR_external_semaphore_fd is not on both GPUs",
+         [] { E.ext[1] = {"VK_KHR_swapchain", "VK_EXT_external_memory_host", "VK_KHR_timeline_semaphore"}; },
+         [] { E.ext[1] = E.ext[0]; }},
+    };
+    for (Off& o : offs) {
+        gTest = std::string("routing: off, ") + o.name;
+        gOpt = {};
+        o.set();
+        gOpt.rich = true;
+        setEnv(nullptr, nullptr);
+        play(false, "Game", frames);
+        auto refSubmits = E.submitLog;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 0 && contains(r.info.routeNote, o.note));
+        CHECK(r.driverHooks);  // no routing: the driver's own command buffer and wait commands
+        if (!contains(r.info.routeNote, o.note)) std::fprintf(stderr, "  note: %s\n", r.info.routeNote);
+        CHECK(r.submits == refSubmits);  // byte for byte
+        CHECK(r.info.routedGpu0 == 0 && r.info.routedGpu1 == 0 && r.info.twinCmdBuffers == 0);
+        checkStrict(r, frames, 0);
+        o.unset();
+    }
+
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        const std::string sd = ", seed " + std::to_string(seed);
+        gTest = "routing: a submit struct the plan does not know turns routing off" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.unknownSubmitStruct = true;
+        gOpt.unknownStructFrame = 4;  // frame 3 ran on GPU1 just before
+        RouteRun r = runRoute(frames);
+        CHECK(r.misuse.size() == 1 && contains(r.misuse[0], "submit pNext sType " + std::to_string(VK_STRUCTURE_TYPE_PROTECTED_SUBMIT_INFO)));
+        CHECK(r.violations.empty() && r.semCreated == r.semDestroyed);
+        for (size_t i = 0; i < r.violations.size() && i < 3; ++i) std::fprintf(stderr, "  violation: %s\n", r.violations[i].c_str());
+        CHECK(r.info.routeState == 0 && contains(r.info.routeNote, "off: submit struct sType"));
+        CHECK(r.info.routedGpu1 == 4 && r.info.routedGpu0 == 4);  // frames 0-3 routed, then pass-through
+        checkStrict(r, frames, 2);
+        // the call that turned it off and every later one went down unchanged
+        CHECK(std::count_if(r.submits.begin(), r.submits.end(), [](const std::string& l) { return l.rfind("Q0 ", 0) == 0; }) >= 2 * (frames - 4));
+
+        gTest = "routing: the twin's first submit fails -> GPU0 only" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "twin's submit failed"));
+        checkStrict(r, frames, 0);
+
+        gTest = "routing: the twin's submit with a bridge fails -> replayed on the order queue" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 1;  // frame 1: A runs on GPU1, B (which waits A's semaphores) fails
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && r.info.bridges == 1);
+        CHECK(r.info.crossings == 0 && r.info.crossSkipped == 1);  // frame 1 is shown as GPU0 has it
+        checkStrict(r, frames, 1, 0);
+
+        gTest = "routing: a hand-off to GPU1 fails -> GPU0 only" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failImportAt = 1;  // frame 1: 0 = A back to GPU0, 1 = B's bridge to GPU1
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "hand-off to GPU1 failed"));
+        CHECK(r.info.crossings == 0 && r.info.crossSkipped == 1);
+        checkStrict(r, frames, 1, 0);  // frame 1's A already ran on GPU1
+
+        gTest = "routing: a hand-off to GPU0 fails -> the host waits once" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failImportAt = 0;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 1 && contains(r.info.routeNote, "the host waited"));
+        checkStrict(r, frames, frames / 2);
+
+        gTest = "routing: the game destroys its device without waiting" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.rudeEnd = true;
+        r = runRoute(frames);
+        CHECK(r.misuse.empty() && r.violations.empty());  // the layer waited for its own work before destroying it
+        for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+        CHECK(r.info.routeState == 1);
+    }
+
+    gTest = "routing: no twin command buffers -> GPU1 frames stay on GPU0";
+    gOpt = {};
+    gOpt.failAllocOnDevice = 1;
+    RouteRun r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 1 && r.info.twinCmdBuffers == 0);
+    CHECK(r.info.fallbacks == 2 * (frames / 2) && r.info.routedGpu1 == 0 && r.info.routedGpu0 == 2 * frames);
+    checkStrict(r, frames, 0);
+    gOpt = {};
+}
+
+// Step 5: the present path. GPU1's frames reach GPU0 over the (loopback) link
+// and are presented from GPU0 only.
+size_t countLines(const std::string& log, const std::string& prefix) {
+    size_t n = 0;
+    for (const std::string& l : lines(log)) n += l.rfind(prefix, 0) == 0;
+    return n;
+}
+size_t firstLine(const std::string& log, const std::string& prefix) {
+    auto ls = lines(log);
+    for (size_t i = 0; i < ls.size(); ++i)
+        if (ls[i].rfind(prefix, 0) == 0) return i;
+    return SIZE_MAX;
+}
+
+void testPresentPath() {
+    const int frames = 12;
+    const std::string kTeardown = "drain link, presenter, link objects, quiet (none), KeepAlive (none), routing, twin";
+    for (int submit2 = 0; submit2 < 2; ++submit2)
+        for (unsigned seed = 1; seed <= 8; ++seed) {
+            gTest = "present: GPU1 frames cross, seed " + std::to_string(seed) + (submit2 ? ", vkQueueSubmit2" : "");
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.submit2 = submit2;
+            RouteRun r = runRoute(frames);
+            checkClean(r);
+            checkStrict(r, frames, frames / 2);
+            CHECK(r.info.routeState == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
+            CHECK(r.info.twinImages == 3);
+            // the twin's stand-ins: the swapchain's size, in device memory, gone after teardown
+            CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360") == 3 && countLines(r.v.driverLog, "CreateImage D0") == 0);
+            CHECK(countLines(r.v.driverLog, "AllocateMemory D1 type=1") == 3);
+            CHECK(countLines(r.v.driverLog, "DestroyImage D1") == 3 && countLines(r.v.driverLog, "FreeMemory D1") == 3);
+            CHECK(E.images.empty() && E.memory.empty());
+            // presented from GPU0 only: the game's queue and swapchain; no swapchain on GPU1
+            CHECK(countLines(r.v.driverLog, "QueuePresentKHR Q0 ") == size_t(frames) &&
+                  countLines(r.v.driverLog, "QueuePresentKHR") == size_t(frames));
+            CHECK(countLines(r.v.driverLog, "CreateSwapchainKHR D1") == 0);
+            // the driver's present result comes back unchanged
+            CHECK(r.presentResults.size() == size_t(frames));
+            for (VkResult pr : r.presentResults) CHECK(pr == VK_SUBOPTIMAL_KHR);
+            // core/link/teardown.h's order, then routing, then the twin
+            CHECK(r.lastTeardown == kTeardown);
+            if (r.lastTeardown != kTeardown) std::fprintf(stderr, "  teardown: %s\n", r.lastTeardown.c_str());
+        }
+
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        const std::string sd = ", seed " + std::to_string(seed);
+        gTest = "present: swapchain recreated" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.recreateAt = 5;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.recreations == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0 && r.info.twinImages == 3);
+        CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360") == 3 && countLines(r.v.driverLog, "CreateImage D1 800x450") == 3);
+        CHECK(countLines(r.v.driverLog, "DestroyImage D1") == 6 && E.images.empty() && E.memory.empty());
+        // the old swapchain's stand-ins go after the driver retired it
+        CHECK(firstLine(r.v.driverLog, "DestroySwapchainKHR D0 S1") < firstLine(r.v.driverLog, "DestroyImage D1"));
+
+        gTest = "present: minimised (acquire out of date twice)" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.minimiseAt = 4;
+        r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.recreations == 2 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
+        CHECK(countLines(r.v.driverLog, "CreateImage D1") == 9 && countLines(r.v.driverLog, "DestroyImage D1") == 9);
+
+        gTest = "present: out of date on a GPU1 frame's present" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.presentResultAt = 3;
+        r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.presentResults.size() == size_t(frames) && r.presentResults[3] == VK_ERROR_OUT_OF_DATE_KHR);
+        CHECK(r.recreations == 1 && r.info.crossings == frames / 2);
+
+        gTest = "present: device lost on a GPU1 frame's present" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.presentResultAt = 5;
+        gOpt.presentResult = VK_ERROR_DEVICE_LOST;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.presentResults.size() == size_t(frames) && r.presentResults[5] == VK_ERROR_DEVICE_LOST);  // as the driver said
+
+        gTest = "present: the link fails (GPU1 lost) -> GPU0 only" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 2;  // frame 1: A and B run on GPU1, the link's copy-out fails
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link failed"));
+        CHECK(r.info.crossings == 0 && r.info.crossSkipped == 1);
+        checkStrict(r, frames, 1, 0);
+        CHECK(r.lastTeardown == kTeardown);
+    }
+
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        gTest = "present: the acquire is waited on another queue, seed " + std::to_string(seed);
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.acquireViaTransfer = true;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.info.crossings == frames / 2 && r.info.acquireWaitsMoved == 0 && r.info.otherQueueSubmits == uint64_t(frames));
+    }
+
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        const std::string sd = ", seed " + std::to_string(seed);
+        // presents lag behind: each image's ready semaphore is signalled again only once that image came back
+        gTest = "present: slow presentation engine" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.slowPresents = true;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.info.crossings == frames / 2);
+
+        // the game ends without waiting and leaves its swapchain: the layer drains the link and the
+        // presenter before it destroys their objects; the present semaphores stay
+        gTest = "present: device destroyed with the swapchain and presents still there" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.rudeEnd = gOpt.leaveSwapchain = true;
+        r = runRoute(frames);
+        CHECK(r.misuse.empty() && r.violations.empty());
+        for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+        CHECK(r.lastTeardown == kTeardown && E.images.empty() && E.memory.empty());
+        // left: the game's own semaphores (as in a rude end that destroys its swapchain) and the 3
+        // present semaphores a queued present may wait
+        gOpt.leaveSwapchain = false;
+        RouteRun rude = runRoute(frames);
+        CHECK(rude.misuse.empty() && r.semCreated - r.semDestroyed == rude.semCreated - rude.semDestroyed + 3);
+        if (r.lastTeardown != kTeardown) std::fprintf(stderr, "  teardown: %s\n", r.lastTeardown.c_str());
+
+        // ... and GPU1 hangs: nothing the GPUs may still use is destroyed (rule 2)
+        gTest = "present: device destroyed while GPU1 hangs" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.rudeEnd = gOpt.leaveSwapchain = gOpt.twinHangsAtEnd = true;
+        r = runRoute(frames);
+        CHECK(r.misuse.empty() && r.violations.empty());
+        for (auto& m : r.misuse) std::fprintf(stderr, "  misuse: %s\n", m.c_str());
+        const std::string abandoned = "drain link (failed), presenter (abandoned), link objects (abandoned), "
+                                      "quiet (none), KeepAlive (none), routing, twin";
+        CHECK(r.lastTeardown == abandoned);
+        if (r.lastTeardown != abandoned) std::fprintf(stderr, "  teardown: %s\n", r.lastTeardown.c_str());
+        CHECK(r.semCreated > r.semDestroyed && E.images.size() == 3 && E.memory.size() == 3);  // left in place
+    }
+
+    gTest = "present: no stand-in images on GPU1 -> GPU0 only";
+    gOpt = {};
+    gOpt.failImageOnDevice = 1;
+    RouteRun r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "images for a swapchain could not be made"));
+    CHECK(r.info.routedGpu1 == 0 && r.info.crossings == 0 && r.info.twinImages == 0 && E.images.empty());
+    checkStrict(r, frames, 0);
+
+    gTest = "present: DXVK and vkd3d stay off with the gate's variables set";
+    for (const char* engine : {"DXVK", "vkd3d"}) {
+        gOpt = {};
+        r = runRoute(frames, engine);
+        CHECK(r.v.createDevice == VK_SUCCESS && r.misuse.empty() && r.violations.empty());
+        CHECK(r.info.active == 0 && r.info.routeState == 0 && r.info.crossings == 0);
+        CHECK(countLines(r.v.driverLog, "CreateImage") == 0 && countLines(r.v.driverLog, "CreateDevice P1") == 0);
+    }
+    gOpt = {};
+}
+
+}  // namespace
+
+int main() {
+    if (!L.open(O2G_LAYER_PATH)) {
+        std::fprintf(stderr, "cannot open the layer: %s\n", dlerror());
+        return 1;
+    }
+    testPassThroughLog();
+    testTwinCreated();
+    testTwinNotCreated();
+    testHideGpu1();
+    testHideGpu1Counts();
+    testLinkExtensions();
+    testRouting();
+    testPresentPath();
+    std::printf("layer_steps_test: %d checks, %d failed\n", gChecks, gFailed);
+    return gFailed ? 1 : 0;
+}

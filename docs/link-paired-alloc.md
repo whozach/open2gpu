@@ -92,8 +92,54 @@ The real limit is RAM: pinned pages cannot be swapped.
 Import cost is about 0.12 ms per MiB for both GPUs, so a 3-slot 4K FP16 ring
 (~200 MB) takes ~25 ms. Do it at startup, not per frame.
 
+## 4. Long run and leak check (L3d, 2026-12-06)
+
+`o2g_link_test soak-ext --seconds=120 --paired-gib=3 --cycles=20`
+(core/link/tests/soak_test.cpp). It uses two plain VkDevices on a GPU pair
+with no games or other tests; GPU0 carried 86-91 % desktop load.
+
+Steps:
+1. Paired 256 MiB chunks on both GPUs (GPU1 leads) up to 3 GiB, then free.
+2. A 1 GiB `PairedHostHeap` live, then freed.
+3. A 120 s FrameLink stream (2560x1440 RGBA8, 82.5 frames/s) with KeepAlive.
+4. 20 create/destroy cycles of FrameLink + KeepAlive + link images + 6 sends
+   + a 256 MiB host heap + 4 x 64 MiB paired chunks.
+
+Memory is VK_EXT_memory_budget heap usage of this process, plus
+/proc/self/status and the mapping count.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Paired chunks at the same address | 12 / 12 | 12 / 12 |
+| VRAM at paired peak, GPU0 / GPU1 | 3130 / 3075 MiB | 3130 / 3075 MiB |
+| VRAM after free vs start | 0 / 0 MiB | 0 / 0 MiB |
+| RSS with 1 GiB host heap live → freed | 268 → 1292 → 268 MiB | 268 → 1292 → 268 MiB |
+| Stream frames, bad pixels (1238 checked) | 9858, 0 | 9859, 0 |
+| Slow copies (> 3.16 ms) / low link gen | **2** / 0 | 0 / 0 |
+| GPU1 copy p50 / p95 / max | 2.06 / 2.50 / 3.56 ms | 2.06 / 2.50 / 3.16 ms |
+| End-to-end p50 / p95 | 2.67 / 3.15 ms | 2.64 / 3.16 ms |
+| Cycles 20 vs cycle 1: VRAM, RSS | 0 MiB, 0 MiB | 0 MiB, 0 MiB |
+| RSS end vs start | +25.8 MiB | +25.6 MiB |
+| Result | FAIL (2 slow copies) | PASS |
+
+- **No leak found.** VRAM returns exactly to the start value. 20 cycles add
+  nothing. The +26 MiB RSS appears once, during the first stream (driver
+  first use: threads, command pools), and does not grow after.
+- **Run 1 had 2 slow GPU1 copies** of 9858 (3.2-3.56 ms against a 3.16 ms
+  threshold) with the link at full speed. The cause was not found; run 2 had
+  none.
+- **Pinned host memory cannot be measured with VmPin/VmLck.** Both stay 0,
+  because the driver's host-pointer import does not show there. RSS and the
+  host heap's own accounting are used instead.
+- Kernel log: no Xid, no uncorrectable AER, no other driver lines. One
+  correctable AER (RxErr) on GPU1's root port came 0.5 s after run 2's
+  process exited. It was only logged, since the rule stops runs at more than
+  10 per hour.
+
 ## Not checked
 
+- **Pinned pages as the driver sees them** (no per-process counter found).
+- **The cause of run 1's two slow copies.**
 - **Shader reads through the paired addresses.** Not repeated here; P0 M5
   proved it, with 0 bad words on both GPUs.
 - **Images in paired chunks.** Images have no device address, so they don't

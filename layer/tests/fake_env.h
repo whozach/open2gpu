@@ -1,0 +1,890 @@
+// Open2GPU layer tests: a fake loader and a fake driver that log every API
+// call, for tests that compare what reaches the driver with and without the
+// layer. No Vulkan loader, no GPU driver. SPDX-License-Identifier: MIT
+#pragma once
+
+#include "afr_layer.h"
+#include "gpu_sim.h"
+
+#include <vulkan/vk_layer.h>
+#include <vulkan/vulkan.h>
+
+#include <dlfcn.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace fake {
+
+// Vendor ID the layer accepts for creating a twin device (afr_layer.cpp).
+constexpr uint32_t kTestVendor = 0x1FFFF;
+constexpr uint32_t kNvidiaVendor = 0x10de;
+void* const kIcdMagic = reinterpret_cast<void*>(uintptr_t(0x01CDC0DE));
+
+// ---- driver state --------------------------------------------------------------
+struct Obj {
+    void* key = kIcdMagic;  // dispatch pointer slot
+    int id = 0;
+};
+struct Device {
+    Obj obj;  // must be first
+    int pd = 0;
+    std::vector<std::string> ext;
+    Obj queues[2];                                        // index 0 of families 0 and 1
+    std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<Obj>> more;  // other indices
+    std::vector<int> simQueues;                           // queues handed out (for vkDeviceWaitIdle)
+    uint32_t queueCount[2] = {0, 0};                      // queues created per family
+};
+// Queue ids: device * 10 + family + 100 * index (index 0 keeps the short ids).
+inline int queueId(int device, uint32_t family, uint32_t index) {
+    return device * 10 + static_cast<int>(family) + 100 * static_cast<int>(index);
+}
+constexpr int kPresentQueue = 9999;  // the presentation engine, as a queue of the simulated GPUs
+
+struct Env {
+    // configuration
+    uint32_t gpus = 2;
+    uint32_t vendor = kTestVendor;
+    uint32_t deviceID[2] = {0x2c05, 0x2c05};  // the same model twice, as on the target PC
+    std::vector<std::string> ext[2] = {
+        {"VK_KHR_swapchain", "VK_EXT_external_memory_host", "VK_KHR_external_semaphore_fd", "VK_KHR_timeline_semaphore"},
+        {"VK_KHR_swapchain", "VK_EXT_external_memory_host", "VK_KHR_external_semaphore_fd", "VK_KHR_timeline_semaphore"}};
+    // logs
+    std::vector<std::string> log;        // API calls that reached the driver
+    std::vector<std::string> loaderLog;  // loader callbacks the layer used
+    // objects
+    Obj instance;
+    Obj pds[2];
+    std::vector<std::unique_ptr<Device>> devices;
+    char keys[16] = {};  // dispatch keys handed out by the "loader"
+    int nextKey = 1;
+    uint64_t nextSwapchain = 0;
+    uint32_t nextImage = 0;
+    VkResult createDeviceResult = VK_SUCCESS;
+    int failCreateOnPd = -1;  // CreateDevice on this GPU fails (configuration: kept by reset())
+    std::string refuseExt[2];  // listed, but CreateDevice refuses it (a driver bug; configuration)
+    uint32_t familyCount[2] = {2, 1};  // queues per family: 0 graphics+compute+transfer, 1 transfer (configuration)
+    // simulated GPUs and the objects on them
+    sim::Gpu sim;
+    std::mt19937 rng{1};
+    struct Sem {
+        int device = 0;
+        bool timeline = false;
+        bool syncFdExport = false;
+    };
+    std::map<uint64_t, Sem> sems;
+    std::map<uint64_t, uint64_t> tempImport;  // semaphore -> imported payload, for its next wait
+    std::map<uint64_t, uint64_t> lastImport;  // semaphore -> last imported payload
+    std::map<int, uint64_t> fds;              // open sync_fds -> payload
+    int nextFd = 1 << 24;  // above any real descriptor: the layer may close() one
+    std::map<uint64_t, int> fences, pools;    // handle -> device
+    std::map<uint64_t, uint32_t> poolFlags;
+    std::vector<std::unique_ptr<Obj>> cmdbufs;
+    std::map<int, int> cbState;               // 0 initial, 1 recording, 2 executable, -1 freed
+    std::map<int, uint64_t> cbPool;
+    uint64_t nextHandle = 0;
+    std::vector<std::string> submitLog;       // every batch that reached a queue
+    std::vector<std::string> misuse;          // API misuse the fake driver saw
+    // failures to inject (per game; reset() clears them)
+    int failSubmitOnQueue = -1;   // vkQueueSubmit on this queue id returns DEVICE_LOST
+    int failSubmitSkip = 0;       // ... after this many submits on it went through
+    int failImportAt = -1;        // the n-th vkImportSemaphoreFdKHR (from 0) fails
+    int imports = 0;
+    int failAllocOnDevice = -1;   // vkAllocateCommandBuffers on this device fails
+    int failImageOnDevice = -1;   // vkCreateImage on this device fails
+    VkResult presentResult = VK_SUBOPTIMAL_KHR;  // what vkQueuePresentKHR returns
+    int outOfDateAcquires = 0;    // the next n acquires return OUT_OF_DATE (a minimised window)
+    bool slowPresents = false;    // the presentation engine moves only in acquires and device-idle waits
+    std::vector<int> hostWaitStall;  // queues that do not move in vkWaitSemaphores (a hung GPU)
+    // images and memory: handle -> device
+    std::map<uint64_t, int> images, memory;
+    std::map<uint64_t, uint64_t> boundTo;  // image -> memory
+    const void* belowLink = nullptr;  // the device link of the "layer below" the tested layer (set per game)
+
+    void reset() {
+        log.clear();
+        loaderLog.clear();
+        devices.clear();
+        nextKey = 1;
+        nextSwapchain = 0;
+        nextImage = 0;
+        instance = Obj{&keys[0], 0};
+        for (int i = 0; i < 2; ++i) pds[i] = Obj{&keys[0], i};  // physical devices share the instance's key
+        createDeviceResult = VK_SUCCESS;
+        sim = sim::Gpu{};
+        rng.seed(1);
+        sems.clear();
+        tempImport.clear();
+        lastImport.clear();
+        fds.clear();
+        nextFd = 1 << 24;
+        fences.clear();
+        pools.clear();
+        poolFlags.clear();
+        cmdbufs.clear();
+        cbState.clear();
+        cbPool.clear();
+        nextHandle = 0;
+        submitLog.clear();
+        misuse.clear();
+        failSubmitOnQueue = failImportAt = failAllocOnDevice = -1;
+        failSubmitSkip = 0;
+        failImageOnDevice = -1;
+        presentResult = VK_SUBOPTIMAL_KHR;
+        outOfDateAcquires = 0;
+        slowPresents = false;
+        hostWaitStall.clear();
+        images.clear();
+        memory.clear();
+        boundTo.clear();
+        imports = 0;
+    }
+    // Run the simulated GPUs until `done` or nothing can move.
+    bool runUntil(const std::function<bool()>& done, bool presents = false, std::vector<int> stall = {}) {
+        if (slowPresents && !presents) stall.push_back(kPresentQueue);
+        return sim.runUntil(rng, done, stall);
+    }
+    std::string joined() const {
+        std::string s;
+        for (auto& l : log) s += l + "\n";
+        return s;
+    }
+};
+inline Env E;
+
+inline void logf(std::vector<std::string>& to, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    to.emplace_back(buf);
+}
+
+inline int pdIndex(VkPhysicalDevice p) { return reinterpret_cast<Obj*>(p)->id; }
+inline Device* dev(VkDevice d) { return reinterpret_cast<Device*>(d); }
+inline int qid(VkQueue q) { return reinterpret_cast<Obj*>(q)->id; }
+inline int cbid(VkCommandBuffer c) { return reinterpret_cast<Obj*>(c)->id; }
+template <typename H>
+uint64_t hnd(H h) {
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
+}
+template <typename H>
+H toHandle(uint64_t v) {
+    return reinterpret_cast<H>(static_cast<uintptr_t>(v));
+}
+inline uint64_t scid(VkSwapchainKHR s) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s)); }
+
+inline std::string listExt(uint32_t n, const char* const* names) {
+    std::string s;
+    for (uint32_t i = 0; i < n; ++i) s += std::string(i ? "," : "") + names[i];
+    return s;
+}
+inline std::string listChain(const void* pNext) {
+    std::string s;
+    for (auto* b = static_cast<const VkBaseInStructure*>(pNext); b; b = b->pNext) {
+        // The loader's own structs are for layers; drivers ignore them.
+        if (b->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO ||
+            b->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO)
+            continue;
+        s += (s.empty() ? "" : ",") + std::to_string(static_cast<int>(b->sType));
+    }
+    return s;
+}
+
+// ---- driver entry points ---------------------------------------------------------
+#define FAKE_FN(f) reinterpret_cast<PFN_vkVoidFunction>(f)
+
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo* ci, const VkAllocationCallbacks*,
+                                                     VkInstance* out) {
+    const char* engine = ci->pApplicationInfo ? ci->pApplicationInfo->pEngineName : nullptr;
+    logf(E.log, "CreateInstance engine=%s", engine ? engine : "(null)");
+    *out = reinterpret_cast<VkInstance>(&E.instance);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyInstance(VkInstance, const VkAllocationCallbacks*) {
+    logf(E.log, "DestroyInstance");
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL EnumeratePhysicalDevices(VkInstance, uint32_t* n, VkPhysicalDevice* p) {
+    uint32_t in = *n;
+    VkResult r = VK_SUCCESS;
+    if (!p) {
+        *n = E.gpus;
+    } else {
+        uint32_t k = in < E.gpus ? in : E.gpus;
+        for (uint32_t i = 0; i < k; ++i) p[i] = reinterpret_cast<VkPhysicalDevice>(&E.pds[i]);
+        *n = k;
+        r = k < E.gpus ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    logf(E.log, "EnumeratePhysicalDevices in=%u list=%d -> %u r=%d", p ? in : 0, p != nullptr, *n, r);
+    return r;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL EnumeratePhysicalDeviceGroups(VkInstance, uint32_t* n,
+                                                                    VkPhysicalDeviceGroupProperties* g) {
+    uint32_t in = *n;
+    VkResult r = VK_SUCCESS;
+    if (!g) {
+        *n = E.gpus;  // each GPU is its own group, as on the target PC
+    } else {
+        uint32_t k = in < E.gpus ? in : E.gpus;
+        for (uint32_t i = 0; i < k; ++i) {
+            g[i].physicalDeviceCount = 1;
+            g[i].physicalDevices[0] = reinterpret_cast<VkPhysicalDevice>(&E.pds[i]);
+            g[i].subsetAllocation = VK_FALSE;
+        }
+        *n = k;
+        r = k < E.gpus ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    logf(E.log, "EnumeratePhysicalDeviceGroups in=%u list=%d -> %u r=%d", g ? in : 0, g != nullptr, *n, r);
+    return r;
+}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceProperties(VkPhysicalDevice p, VkPhysicalDeviceProperties* out) {
+    logf(E.log, "GetPhysicalDeviceProperties P%d", pdIndex(p));
+    *out = {};
+    out->apiVersion = VK_API_VERSION_1_3;
+    out->vendorID = E.vendor;
+    out->deviceID = E.deviceID[pdIndex(p)];
+    out->deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    std::snprintf(out->deviceName, sizeof out->deviceName, "fake GPU %d", pdIndex(p));
+}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice p, uint32_t* n,
+                                                                         VkQueueFamilyProperties* out) {
+    logf(E.log, "GetPhysicalDeviceQueueFamilyProperties P%d list=%d", pdIndex(p), out != nullptr);
+    if (!out) {
+        *n = 2;
+        return;
+    }
+    uint32_t k = *n < 2 ? *n : 2;
+    for (uint32_t i = 0; i < k; ++i) {
+        out[i] = {};
+        out[i].queueFlags = i == 0 ? (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT) : VK_QUEUE_TRANSFER_BIT;
+        out[i].queueCount = E.familyCount[i];
+        out[i].timestampValidBits = 64;
+        out[i].minImageTransferGranularity = {1, 1, 1};
+    }
+    *n = k;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice p, const char*, uint32_t* n,
+                                                                         VkExtensionProperties* out) {
+    const auto& ext = E.ext[pdIndex(p)];
+    uint32_t total = static_cast<uint32_t>(ext.size()), in = *n;
+    VkResult r = VK_SUCCESS;
+    if (!out) {
+        *n = total;
+    } else {
+        uint32_t k = in < total ? in : total;
+        for (uint32_t i = 0; i < k; ++i) {
+            out[i] = {};
+            std::snprintf(out[i].extensionName, sizeof out[i].extensionName, "%s", ext[i].c_str());
+            out[i].specVersion = 1;
+        }
+        *n = k;
+        r = k < total ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    logf(E.log, "EnumerateDeviceExtensionProperties P%d list=%d -> %u r=%d", pdIndex(p), out != nullptr, *n, r);
+    return r;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo* ci,
+                                                   const VkAllocationCallbacks*, VkDevice* out) {
+    std::string queues;
+    for (uint32_t i = 0; i < ci->queueCreateInfoCount; ++i)
+        queues += (i ? "," : "") + std::to_string(ci->pQueueCreateInfos[i].queueFamilyIndex) + ":" +
+                  std::to_string(ci->pQueueCreateInfos[i].queueCount);
+    // A layer below the tested one: the chain must point at its link, which it
+    // then advances (as every layer does before calling down).
+    for (auto* b = static_cast<const VkBaseInStructure*>(ci->pNext); b; b = b->pNext) {
+        if (b->sType != VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO) continue;
+        auto* link = const_cast<VkLayerDeviceCreateInfo*>(reinterpret_cast<const VkLayerDeviceCreateInfo*>(b));
+        if (link->function != VK_LAYER_LINK_INFO) continue;
+        if (link->u.pLayerInfo != E.belowLink || !link->u.pLayerInfo) {
+            logf(E.log, "CreateDevice P%d chain not at the layer below -> r=%d", pdIndex(p),
+                 VK_ERROR_INITIALIZATION_FAILED);
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+    }
+    VkResult fail = E.createDeviceResult != VK_SUCCESS ? E.createDeviceResult
+                    : E.failCreateOnPd == pdIndex(p)    ? VK_ERROR_INITIALIZATION_FAILED
+                                                        : VK_SUCCESS;
+    if (fail != VK_SUCCESS) {
+        logf(E.log, "CreateDevice P%d ext=[%s] queues=[%s] chain=[%s] -> r=%d", pdIndex(p),
+             listExt(ci->enabledExtensionCount, ci->ppEnabledExtensionNames).c_str(), queues.c_str(),
+             listChain(ci->pNext).c_str(), fail);
+        return fail;
+    }
+    // Unsupported extension: what a driver does.
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) {
+        bool ok = false;
+        for (auto& e : E.ext[pdIndex(p)]) ok |= e == ci->ppEnabledExtensionNames[i];
+        if (E.refuseExt[pdIndex(p)] == ci->ppEnabledExtensionNames[i]) ok = false;
+        if (!ok) {
+            logf(E.log, "CreateDevice P%d unsupported %s -> r=%d", pdIndex(p), ci->ppEnabledExtensionNames[i],
+                 VK_ERROR_EXTENSION_NOT_PRESENT);
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
+    }
+    auto d = std::make_unique<Device>();
+    int id = static_cast<int>(E.devices.size());
+    // The loader's terminator sets the device's dispatch pointer before any
+    // layer sees the handle; queues keep the driver's magic until then.
+    d->obj = Obj{&E.keys[E.nextKey++], id};
+    d->pd = pdIndex(p);
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) d->ext.emplace_back(ci->ppEnabledExtensionNames[i]);
+    for (int qf = 0; qf < 2; ++qf) d->queues[qf] = Obj{kIcdMagic, id * 10 + qf};
+    for (uint32_t i = 0; i < ci->queueCreateInfoCount; ++i) {
+        uint32_t f = ci->pQueueCreateInfos[i].queueFamilyIndex & 1;
+        if (d->queueCount[f]) E.misuse.push_back("queue family listed twice in vkCreateDevice");
+        d->queueCount[f] = ci->pQueueCreateInfos[i].queueCount;
+        if (d->queueCount[f] > E.familyCount[f]) E.misuse.push_back("more queues than the family has");
+        if (!ci->pQueueCreateInfos[i].pQueuePriorities) E.misuse.push_back("queue create info without priorities");
+    }
+    logf(E.log, "CreateDevice P%d ext=[%s] queues=[%s] chain=[%s] -> D%d", pdIndex(p),
+         listExt(ci->enabledExtensionCount, ci->ppEnabledExtensionNames).c_str(), queues.c_str(),
+         listChain(ci->pNext).c_str(), id);
+    *out = reinterpret_cast<VkDevice>(d.get());
+    E.devices.push_back(std::move(d));
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice d, const VkAllocationCallbacks*) {
+    logf(E.log, "DestroyDevice D%d", dev(d)->obj.id);
+}
+inline VKAPI_ATTR void VKAPI_CALL GetDeviceQueue(VkDevice d, uint32_t family, uint32_t index, VkQueue* q) {
+    Device* x = dev(d);
+    family &= 1;
+    if (index >= x->queueCount[family]) E.misuse.push_back("GetDeviceQueue beyond the created queues");
+    Obj* o = &x->queues[family];
+    if (index > 0) {
+        auto& slot = x->more[{family, index}];
+        if (!slot) slot = std::make_unique<Obj>(Obj{kIcdMagic, queueId(x->obj.id, family, index)});
+        o = slot.get();
+    }
+    *q = reinterpret_cast<VkQueue>(o);
+    E.sim.queueDevice(o->id, x->obj.id);
+    bool known = false;
+    for (int s : x->simQueues) known |= s == o->id;
+    if (!known) x->simQueues.push_back(o->id);
+    logf(E.log, "GetDeviceQueue D%d %u %u -> Q%d", x->obj.id, family, index, qid(*q));
+}
+
+// ---- semaphores, fences, command buffers on the simulated GPUs --------------------
+inline uint64_t takeImport(uint64_t s) {  // a wait uses a temporary import once
+    auto it = E.tempImport.find(s);
+    if (it == E.tempImport.end()) return s;
+    uint64_t h = it->second;
+    E.tempImport.erase(it);
+    return h;
+}
+inline std::string semName(uint64_t s) {
+    auto it = E.sems.find(s);
+    return it == E.sems.end() ? "s?" : "s" + std::to_string(s & 0xFFFF);
+}
+inline std::string listOps(const std::vector<sim::SemOp>& ops) {
+    std::string s;
+    for (auto& o : ops) s += (s.empty() ? "" : ",") + semName(o.sem) + (o.value ? "=" + std::to_string(o.value) : "");
+    return s;
+}
+inline void checkCmdbufs(const std::vector<uint64_t>& cbs, int device) {
+    for (uint64_t c : cbs) {
+        if (E.cbState[static_cast<int>(c)] != 2) E.misuse.push_back("submit of CB" + std::to_string(c) + " not executable");
+        auto p = E.cbPool.find(static_cast<int>(c));
+        if (p != E.cbPool.end() && E.pools[p->second] != device)
+            E.misuse.push_back("CB" + std::to_string(c) + " submitted to another device's queue");
+    }
+}
+inline void submitToSim(VkQueue q, std::vector<sim::Batch> batches, VkFence f) {
+    int device = E.sim.deviceOf(0);  // unused default
+    (void)device;
+    int qd = 0;
+    for (auto& d : E.devices)
+        for (int s : d->simQueues)
+            if (s == qid(q)) qd = d->obj.id;
+    for (auto& b : batches) {
+        checkCmdbufs(b.cmdbufs, qd);
+        std::string cbs;
+        for (uint64_t c : b.cmdbufs) cbs += (cbs.empty() ? "" : ",") + std::string("CB") + std::to_string(c);
+        logf(E.submitLog, "Q%d cb=[%s] wait=[%s] signal=[%s]", qid(q), cbs.c_str(), listOps(b.waits).c_str(),
+             listOps(b.signals).c_str());
+        for (auto& w : b.waits) w.sem = takeImport(w.sem);
+        b.tag = b.cmdbufs.empty() ? -1 : static_cast<int>(b.cmdbufs[0]);  // the test finds the batch by its first CB
+    }
+    if (f != VK_NULL_HANDLE) logf(E.submitLog, "Q%d fence", qid(q));
+    E.sim.submit(qid(q), batches, f != VK_NULL_HANDLE ? hnd(f) : 0);
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) {
+    logf(E.log, "QueueSubmit Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
+    if (qid(q) == E.failSubmitOnQueue && E.failSubmitSkip-- <= 0) return VK_ERROR_DEVICE_LOST;
+    // a layer below finds its state through the dispatch pointer: one the loader never set is a crash there
+    if (reinterpret_cast<Obj*>(q)->key == kIcdMagic) E.misuse.push_back("submit on a queue without a dispatch pointer");
+    std::vector<sim::Batch> batches;
+    for (uint32_t i = 0; i < n; ++i) {
+        const VkTimelineSemaphoreSubmitInfo* tl = nullptr;
+        for (auto* p = static_cast<const VkBaseInStructure*>(si[i].pNext); p; p = p->pNext) {
+            if (p->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
+                tl = reinterpret_cast<const VkTimelineSemaphoreSubmitInfo*>(p);
+            else
+                E.misuse.push_back("submit pNext sType " + std::to_string(p->sType));
+        }
+        sim::Batch b;
+        for (uint32_t k = 0; k < si[i].commandBufferCount; ++k) b.cmdbufs.push_back(cbid(si[i].pCommandBuffers[k]));
+        for (uint32_t k = 0; k < si[i].waitSemaphoreCount; ++k) {
+            uint64_t v = tl && tl->waitSemaphoreValueCount ? tl->pWaitSemaphoreValues[k] : 0;
+            if (!si[i].pWaitDstStageMask || si[i].pWaitDstStageMask[k] == 0) E.misuse.push_back("wait with no stage");
+            b.waits.push_back({hnd(si[i].pWaitSemaphores[k]), v, si[i].pWaitDstStageMask ? si[i].pWaitDstStageMask[k] : 0});
+        }
+        for (uint32_t k = 0; k < si[i].signalSemaphoreCount; ++k) {
+            uint64_t v = tl && tl->signalSemaphoreValueCount ? tl->pSignalSemaphoreValues[k] : 0;
+            b.signals.push_back({hnd(si[i].pSignalSemaphores[k]), v, 0});
+        }
+        for (auto& op : b.waits)
+            if (E.sems.count(op.sem) && E.sems[op.sem].timeline && (!tl || !tl->waitSemaphoreValueCount))
+                E.misuse.push_back("timeline wait without a value");
+        batches.push_back(b);
+    }
+    submitToSim(q, batches, f);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) {
+    logf(E.log, "QueueSubmit2 Q%d n=%u fence=%d", qid(q), n, f != VK_NULL_HANDLE);
+    std::vector<sim::Batch> batches;
+    for (uint32_t i = 0; i < n; ++i) {
+        sim::Batch b;
+        for (uint32_t k = 0; k < si[i].commandBufferInfoCount; ++k)
+            b.cmdbufs.push_back(cbid(si[i].pCommandBufferInfos[k].commandBuffer));
+        for (uint32_t k = 0; k < si[i].waitSemaphoreInfoCount; ++k)
+            b.waits.push_back({hnd(si[i].pWaitSemaphoreInfos[k].semaphore), si[i].pWaitSemaphoreInfos[k].value,
+                               si[i].pWaitSemaphoreInfos[k].stageMask});
+        for (uint32_t k = 0; k < si[i].signalSemaphoreInfoCount; ++k)
+            b.signals.push_back({hnd(si[i].pSignalSemaphoreInfos[k].semaphore), si[i].pSignalSemaphoreInfos[k].value, 0});
+        batches.push_back(b);
+    }
+    submitToSim(q, batches, f);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateSemaphore(VkDevice d, const VkSemaphoreCreateInfo* ci,
+                                                      const VkAllocationCallbacks*, VkSemaphore* out) {
+    Env::Sem s;
+    s.device = dev(d)->obj.id;
+    uint64_t initial = 0;
+    for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p; p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) {
+            auto* t = reinterpret_cast<const VkSemaphoreTypeCreateInfo*>(p);
+            s.timeline = t->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
+            initial = t->initialValue;
+        } else if (p->sType == VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO) {
+            auto* x = reinterpret_cast<const VkExportSemaphoreCreateInfo*>(p);
+            s.syncFdExport = (x->handleTypes & VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT) != 0;
+        }
+    }
+    uint64_t h = 0x5E00000 + ++E.nextHandle;
+    E.sems[h] = s;
+    E.sim.semaphore(h, s.timeline, initial, s.device);
+    *out = toHandle<VkSemaphore>(h);
+    logf(E.log, "CreateSemaphore D%d timeline=%d export=%d -> %s", s.device, s.timeline, s.syncFdExport,
+         semName(h).c_str());
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroySemaphore(VkDevice d, VkSemaphore s, const VkAllocationCallbacks*) {
+    if (s == VK_NULL_HANDLE) return;
+    if (!E.sim.waitsDone(hnd(s))) E.misuse.push_back("destroy of a semaphore still waited");
+    logf(E.log, "DestroySemaphore D%d %s", dev(d)->obj.id, semName(hnd(s)).c_str());
+    E.sems.erase(hnd(s));
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetSemaphoreFdKHR(VkDevice, const VkSemaphoreGetFdInfoKHR* info, int* fd) {
+    uint64_t s = hnd(info->semaphore);
+    if (info->handleType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT || !E.sems[s].syncFdExport)
+        E.misuse.push_back("sync_fd export of a semaphore not made for it");
+    *fd = E.nextFd++;
+    E.fds[*fd] = E.sim.exportSyncFd(s);
+    logf(E.log, "GetSemaphoreFdKHR %s -> fd", semName(s).c_str());
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL ImportSemaphoreFdKHR(VkDevice, const VkImportSemaphoreFdInfoKHR* info) {
+    uint64_t s = hnd(info->semaphore);
+    if (E.imports++ == E.failImportAt) return VK_ERROR_INVALID_EXTERNAL_HANDLE;  // the caller keeps the fd
+    auto it = E.fds.find(info->fd);
+    if (it == E.fds.end()) {
+        E.misuse.push_back("import of an unknown fd");
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+    if (info->handleType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT ||
+        !(info->flags & VK_SEMAPHORE_IMPORT_TEMPORARY_BIT) || E.sems[s].timeline)
+        E.misuse.push_back("sync_fd import must be temporary, into a binary semaphore");
+    auto last = E.lastImport.find(s);
+    if (last != E.lastImport.end() && !E.sim.waitsDone(last->second))
+        E.misuse.push_back("import into " + semName(s) + " while its last import is still waited");
+    if (E.tempImport.count(s)) E.misuse.push_back("import into " + semName(s) + " whose last import was never waited");
+    E.tempImport[s] = it->second;
+    E.lastImport[s] = it->second;
+    E.fds.erase(it);  // the import takes the fd
+    logf(E.log, "ImportSemaphoreFdKHR %s", semName(s).c_str());
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice, VkSemaphore s, uint64_t* v) {
+    *v = E.sim.value(hnd(s));
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, uint64_t) {
+    bool any = info->flags & VK_SEMAPHORE_WAIT_ANY_BIT;
+    bool ok = E.runUntil([&] {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < info->semaphoreCount; ++i) n += E.sim.value(hnd(info->pSemaphores[i])) >= info->pValues[i];
+        return any ? n > 0 : n == info->semaphoreCount;
+    }, false, E.hostWaitStall);
+    return ok ? VK_SUCCESS : VK_TIMEOUT;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
+    E.sim.externalSignal(hnd(info->semaphore), info->value);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateFence(VkDevice d, const VkFenceCreateInfo* ci, const VkAllocationCallbacks*,
+                                                  VkFence* out) {
+    uint64_t h = 0xFE00000 + ++E.nextHandle;
+    E.fences[h] = dev(d)->obj.id;
+    E.sim.fence(h, (ci->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0);
+    *out = toHandle<VkFence>(h);
+    logf(E.log, "CreateFence D%d", dev(d)->obj.id);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyFence(VkDevice d, VkFence f, const VkAllocationCallbacks*) {
+    if (f == VK_NULL_HANDLE) return;
+    logf(E.log, "DestroyFence D%d", dev(d)->obj.id);
+    E.fences.erase(hnd(f));
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL WaitForFences(VkDevice, uint32_t n, const VkFence* f, VkBool32 all, uint64_t) {
+    bool ok = E.runUntil([&] {
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < n; ++i) k += E.sim.fenceSignaled(hnd(f[i]));
+        return all ? k == n : k > 0;
+    });
+    return ok ? VK_SUCCESS : VK_TIMEOUT;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL ResetFences(VkDevice, uint32_t n, const VkFence* f) {
+    for (uint32_t i = 0; i < n; ++i) E.sim.resetFence(hnd(f[i]));
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetFenceStatus(VkDevice, VkFence f) {
+    return E.sim.fenceSignaled(hnd(f)) ? VK_SUCCESS : VK_NOT_READY;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue q) {
+    int id = qid(q);
+    return E.runUntil([&] { return E.sim.pending(id) == 0; }) ? VK_SUCCESS : VK_TIMEOUT;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice d) {
+    Device* x = dev(d);
+    logf(E.log, "DeviceWaitIdle D%d", x->obj.id);
+    return E.runUntil([&] {  // the presentation engine's waits count as the device's work here
+        for (int s : x->simQueues)
+            if (E.sim.pending(s)) return false;
+        return E.sim.pending(kPresentQueue) == 0;
+    }, true) ? VK_SUCCESS : VK_TIMEOUT;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateCommandPool(VkDevice d, const VkCommandPoolCreateInfo* ci,
+                                                        const VkAllocationCallbacks*, VkCommandPool* out) {
+    uint64_t h = 0xC000000 + ++E.nextHandle;
+    E.pools[h] = dev(d)->obj.id;
+    E.poolFlags[h] = ci->flags;
+    *out = toHandle<VkCommandPool>(h);
+    logf(E.log, "CreateCommandPool D%d family=%u", dev(d)->obj.id, ci->queueFamilyIndex);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyCommandPool(VkDevice d, VkCommandPool p, const VkAllocationCallbacks*) {
+    if (p == VK_NULL_HANDLE) return;
+    for (auto& [c, pool] : E.cbPool)
+        if (pool == hnd(p)) E.cbState[c] = -1;
+    logf(E.log, "DestroyCommandPool D%d", dev(d)->obj.id);
+    E.pools.erase(hnd(p));
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL ResetCommandPool(VkDevice, VkCommandPool p, VkCommandPoolResetFlags) {
+    for (auto& [c, pool] : E.cbPool)
+        if (pool == hnd(p) && E.cbState[c] >= 0) E.cbState[c] = 0;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo* ai,
+                                                             VkCommandBuffer* out) {
+    if (dev(d)->obj.id == E.failAllocOnDevice) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    std::string ids;
+    for (uint32_t i = 0; i < ai->commandBufferCount; ++i) {
+        int id = static_cast<int>(E.cmdbufs.size()) + 1;
+        E.cmdbufs.push_back(std::make_unique<Obj>(Obj{kIcdMagic, id}));
+        E.cbState[id] = 0;
+        E.cbPool[id] = hnd(ai->commandPool);
+        out[i] = reinterpret_cast<VkCommandBuffer>(E.cmdbufs.back().get());
+        ids += (i ? "," : "") + std::string("CB") + std::to_string(id);
+    }
+    logf(E.log, "AllocateCommandBuffers D%d -> %s", dev(d)->obj.id, ids.c_str());
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL FreeCommandBuffers(VkDevice, VkCommandPool, uint32_t n, const VkCommandBuffer* c) {
+    for (uint32_t i = 0; i < n; ++i)
+        if (c[i]) E.cbState[cbid(c[i])] = -1;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo*) {
+    if (reinterpret_cast<Obj*>(c)->key == kIcdMagic) E.misuse.push_back("command buffer without a dispatch pointer");
+    int& st = E.cbState[cbid(c)];
+    bool canReset = E.poolFlags[E.cbPool[cbid(c)]] & VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    if (st < 0 || st == 1 || (st != 0 && !canReset)) E.misuse.push_back("begin of CB" + std::to_string(cbid(c)) + " in state " + std::to_string(st));
+    st = 1;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL EndCommandBuffer(VkCommandBuffer c) {
+    int& st = E.cbState[cbid(c)];
+    if (st != 1) E.misuse.push_back("end of CB" + std::to_string(cbid(c)) + " not recording");
+    st = 2;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags) {
+    int& st = E.cbState[cbid(c)];
+    if (st < 0) E.misuse.push_back("reset of a freed CB");
+    st = 0;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice d, const VkImageCreateInfo* ci, const VkAllocationCallbacks*,
+                                                   VkImage* out) {
+    if (dev(d)->obj.id == E.failImageOnDevice) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    uint64_t h = 0x1300000 + ++E.nextHandle;
+    E.images[h] = dev(d)->obj.id;
+    *out = toHandle<VkImage>(h);
+    logf(E.log, "CreateImage D%d %ux%u format=%d usage=0x%x", dev(d)->obj.id, ci->extent.width, ci->extent.height,
+         ci->format, ci->usage);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice d, VkImage i, const VkAllocationCallbacks*) {
+    if (!i) return;
+    if (!E.images.count(hnd(i))) E.misuse.push_back("destroy of an unknown image");
+    E.images.erase(hnd(i));
+    logf(E.log, "DestroyImage D%d", dev(d)->obj.id);
+}
+inline VKAPI_ATTR void VKAPI_CALL GetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* r) {
+    *r = {};
+    r->size = 1 << 20;
+    r->alignment = 256;
+    r->memoryTypeBits = 0x3;  // type 0 host-visible only, type 1 device-local
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice d, const VkMemoryAllocateInfo* ai,
+                                                     const VkAllocationCallbacks*, VkDeviceMemory* out) {
+    if (ai->memoryTypeIndex != 1) E.misuse.push_back("image memory not device-local");
+    uint64_t h = 0x3E00000 + ++E.nextHandle;
+    E.memory[h] = dev(d)->obj.id;
+    *out = toHandle<VkDeviceMemory>(h);
+    logf(E.log, "AllocateMemory D%d type=%u", dev(d)->obj.id, ai->memoryTypeIndex);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks*) {
+    if (!m) return;
+    for (auto& [img, mem] : E.boundTo)
+        if (mem == hnd(m) && E.images.count(img)) E.misuse.push_back("memory freed before its image");
+    E.memory.erase(hnd(m));
+    logf(E.log, "FreeMemory D%d", dev(d)->obj.id);
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice d, VkImage i, VkDeviceMemory m, VkDeviceSize) {
+    if (E.images[hnd(i)] != dev(d)->obj.id || E.memory[hnd(m)] != dev(d)->obj.id)
+        E.misuse.push_back("image or memory of another device");
+    E.boundTo[hnd(i)] = hnd(m);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* p) {
+    *p = {};
+    p->memoryTypeCount = 2;
+    p->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    p->memoryTypes[0].heapIndex = 1;
+    p->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    p->memoryTypes[1].heapIndex = 0;
+    p->memoryHeapCount = 2;
+    p->memoryHeaps[0].size = 16ull << 30;
+    p->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+    p->memoryHeaps[1].size = 32ull << 30;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR* ci,
+                                                         const VkAllocationCallbacks*, VkSwapchainKHR* sc) {
+    *sc = reinterpret_cast<VkSwapchainKHR>(uintptr_t(0x5C00 + ++E.nextSwapchain));
+    logf(E.log, "CreateSwapchainKHR D%d %ux%u -> S%llu", dev(d)->obj.id, ci->imageExtent.width, ci->imageExtent.height,
+         (unsigned long long)E.nextSwapchain);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice d, VkSwapchainKHR sc, const VkAllocationCallbacks*) {
+    // the presentation engine retires the swapchain's presents (as a driver does before it frees the images)
+    while (E.sim.step(kPresentQueue)) {
+    }
+    if (E.sim.pending(kPresentQueue)) E.misuse.push_back("swapchain destroyed with presents whose waits are not met");
+    logf(E.log, "DestroySwapchainKHR D%d S%llu", dev(d)->obj.id, (unsigned long long)(scid(sc) - 0x5C00));
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice d, VkSwapchainKHR sc, uint32_t* n, VkImage* imgs) {
+    uint32_t in = *n;
+    VkResult r = VK_SUCCESS;
+    if (!imgs) {
+        *n = 3;
+    } else {
+        uint32_t k = in < 3 ? in : 3;
+        for (uint32_t i = 0; i < k; ++i) imgs[i] = reinterpret_cast<VkImage>(uintptr_t(0x1A00 + i));
+        *n = k;
+        r = k < 3 ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    logf(E.log, "GetSwapchainImagesKHR D%d S%llu list=%d -> %u", dev(d)->obj.id,
+         (unsigned long long)(scid(sc) - 0x5C00), imgs != nullptr, *n);
+    return r;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImageKHR(VkDevice d, VkSwapchainKHR sc, uint64_t, VkSemaphore sem,
+                                                          VkFence fence, uint32_t* idx) {
+    // the image comes back once its last present ran (3 images)
+    if (E.outOfDateAcquires > 0) {
+        E.outOfDateAcquires--;
+        logf(E.log, "AcquireNextImageKHR D%d S%llu -> OUT_OF_DATE", dev(d)->obj.id, (unsigned long long)(scid(sc) - 0x5C00));
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+    if (!E.runUntil([] { return E.sim.pending(kPresentQueue) < 3; }, true)) E.misuse.push_back("acquire: presents stuck");
+    if (sem != VK_NULL_HANDLE) E.sim.externalSignal(hnd(sem));
+    if (fence != VK_NULL_HANDLE) E.sim.fence(hnd(fence), true);
+    *idx = E.nextImage++ % 3;
+    logf(E.log, "AcquireNextImageKHR D%d S%llu -> %u", dev(d)->obj.id, (unsigned long long)(scid(sc) - 0x5C00), *idx);
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue q, const VkPresentInfoKHR* pi) {
+    sim::Batch pb;
+    for (uint32_t i = 0; i < pi->waitSemaphoreCount; ++i) pb.waits.push_back({takeImport(hnd(pi->pWaitSemaphores[i])), 0, 0});
+    logf(E.submitLog, "present Q%d wait=[%s]", qid(q), listOps(pb.waits).c_str());
+    E.sim.submit(kPresentQueue, {pb});
+    std::string s;
+    for (uint32_t i = 0; i < pi->swapchainCount; ++i)
+        s += "S" + std::to_string(scid(pi->pSwapchains[i]) - 0x5C00) + ":" + std::to_string(pi->pImageIndices[i]);
+    logf(E.log, "QueuePresentKHR Q%d %s", qid(q), s.c_str());
+    return E.presentResult;
+}
+
+inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Gdpa(VkDevice, const char* n) {
+    struct F {
+        const char* n;
+        PFN_vkVoidFunction f;
+    };
+    static const F t[] = {
+        {"vkGetDeviceProcAddr", FAKE_FN(Gdpa)},
+        {"vkDestroyDevice", FAKE_FN(DestroyDevice)},
+        {"vkGetDeviceQueue", FAKE_FN(GetDeviceQueue)},
+        {"vkQueueSubmit", FAKE_FN(QueueSubmit)},
+        {"vkQueueSubmit2", FAKE_FN(QueueSubmit2)},
+        {"vkQueueSubmit2KHR", FAKE_FN(QueueSubmit2)},
+        {"vkCreateSemaphore", FAKE_FN(CreateSemaphore)},
+        {"vkDestroySemaphore", FAKE_FN(DestroySemaphore)},
+        {"vkGetSemaphoreFdKHR", FAKE_FN(GetSemaphoreFdKHR)},
+        {"vkImportSemaphoreFdKHR", FAKE_FN(ImportSemaphoreFdKHR)},
+        {"vkGetSemaphoreCounterValue", FAKE_FN(GetSemaphoreCounterValue)},
+        {"vkGetSemaphoreCounterValueKHR", FAKE_FN(GetSemaphoreCounterValue)},
+        {"vkWaitSemaphores", FAKE_FN(WaitSemaphores)},
+        {"vkWaitSemaphoresKHR", FAKE_FN(WaitSemaphores)},
+        {"vkSignalSemaphore", FAKE_FN(SignalSemaphore)},
+        {"vkCreateFence", FAKE_FN(CreateFence)},
+        {"vkDestroyFence", FAKE_FN(DestroyFence)},
+        {"vkWaitForFences", FAKE_FN(WaitForFences)},
+        {"vkResetFences", FAKE_FN(ResetFences)},
+        {"vkGetFenceStatus", FAKE_FN(GetFenceStatus)},
+        {"vkQueueWaitIdle", FAKE_FN(QueueWaitIdle)},
+        {"vkDeviceWaitIdle", FAKE_FN(DeviceWaitIdle)},
+        {"vkCreateCommandPool", FAKE_FN(CreateCommandPool)},
+        {"vkDestroyCommandPool", FAKE_FN(DestroyCommandPool)},
+        {"vkResetCommandPool", FAKE_FN(ResetCommandPool)},
+        {"vkAllocateCommandBuffers", FAKE_FN(AllocateCommandBuffers)},
+        {"vkFreeCommandBuffers", FAKE_FN(FreeCommandBuffers)},
+        {"vkBeginCommandBuffer", FAKE_FN(BeginCommandBuffer)},
+        {"vkEndCommandBuffer", FAKE_FN(EndCommandBuffer)},
+        {"vkResetCommandBuffer", FAKE_FN(ResetCommandBuffer)},
+        {"vkCreateImage", FAKE_FN(CreateImage)},
+        {"vkDestroyImage", FAKE_FN(DestroyImage)},
+        {"vkGetImageMemoryRequirements", FAKE_FN(GetImageMemoryRequirements)},
+        {"vkAllocateMemory", FAKE_FN(AllocateMemory)},
+        {"vkFreeMemory", FAKE_FN(FreeMemory)},
+        {"vkBindImageMemory", FAKE_FN(BindImageMemory)},
+        {"vkCreateSwapchainKHR", FAKE_FN(CreateSwapchainKHR)},
+        {"vkDestroySwapchainKHR", FAKE_FN(DestroySwapchainKHR)},
+        {"vkGetSwapchainImagesKHR", FAKE_FN(GetSwapchainImagesKHR)},
+        {"vkAcquireNextImageKHR", FAKE_FN(AcquireNextImageKHR)},
+        {"vkQueuePresentKHR", FAKE_FN(QueuePresentKHR)},
+    };
+    for (const F& e : t)
+        if (!std::strcmp(n, e.n)) return e.f;
+    return nullptr;
+}
+inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Gipa(VkInstance inst, const char* n) {
+    if (!std::strcmp(n, "vkCreateInstance")) return FAKE_FN(CreateInstance);
+    if (!std::strcmp(n, "vkGetInstanceProcAddr")) return FAKE_FN(Gipa);
+    if (!inst) return nullptr;
+    struct F {
+        const char* n;
+        PFN_vkVoidFunction f;
+    };
+    static const F t[] = {
+        {"vkDestroyInstance", FAKE_FN(DestroyInstance)},
+        {"vkEnumeratePhysicalDevices", FAKE_FN(EnumeratePhysicalDevices)},
+        {"vkEnumeratePhysicalDeviceGroups", FAKE_FN(EnumeratePhysicalDeviceGroups)},
+        {"vkEnumeratePhysicalDeviceGroupsKHR", FAKE_FN(EnumeratePhysicalDeviceGroups)},
+        {"vkGetPhysicalDeviceProperties", FAKE_FN(GetPhysicalDeviceProperties)},
+        {"vkGetPhysicalDeviceQueueFamilyProperties", FAKE_FN(GetPhysicalDeviceQueueFamilyProperties)},
+        {"vkGetPhysicalDeviceMemoryProperties", FAKE_FN(GetPhysicalDeviceMemoryProperties)},
+        {"vkEnumerateDeviceExtensionProperties", FAKE_FN(EnumerateDeviceExtensionProperties)},
+        {"vkCreateDevice", FAKE_FN(CreateDevice)},
+    };
+    for (const F& e : t)
+        if (!std::strcmp(n, e.n)) return e.f;
+    return Gdpa(VK_NULL_HANDLE, n);
+}
+
+// ---- loader callbacks -------------------------------------------------------------
+struct LoaderSeen {
+    PFN_vkGetInstanceProcAddr layerGipaPassed = nullptr;
+};
+inline LoaderSeen LS;
+
+inline VKAPI_ATTR VkResult VKAPI_CALL SetDeviceLoaderData(VkDevice d, void* object) {
+    auto* o = static_cast<Obj*>(object);
+    logf(E.loaderLog, "SetDeviceLoaderData D%d obj%d", dev(d)->obj.id, o->id);
+    o->key = dev(d)->obj.key;
+    return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL SetInstanceLoaderData(VkInstance, void*) { return VK_SUCCESS; }
+inline VKAPI_ATTR VkResult VKAPI_CALL LayerCreateDevice(VkInstance, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci,
+                                                        const VkAllocationCallbacks* a, VkDevice* out,
+                                                        PFN_vkGetInstanceProcAddr layerGIPA,
+                                                        PFN_vkGetDeviceProcAddr* nextGDPA) {
+    logf(E.loaderLog, "LayerCreateDevice P%d", pdIndex(pd));
+    LS.layerGipaPassed = layerGIPA;
+    // The layer is the only one: the chain below it is the driver.
+    VkResult r = CreateDevice(pd, ci, a, out);
+    if (r == VK_SUCCESS && nextGDPA) *nextGDPA = Gdpa;
+    return r;
+}
+inline VKAPI_ATTR void VKAPI_CALL LayerDestroyDevice(VkDevice d, const VkAllocationCallbacks* a,
+                                                     PFN_vkDestroyDevice destroy) {
+    logf(E.loaderLog, "LayerDestroyDevice D%d", dev(d)->obj.id);
+    destroy(d, a);
+}
+
+// ---- the layer, opened like the loader does ------------------------------------------
+struct Layer {
+    void* lib = nullptr;
+    PFN_vkGetInstanceProcAddr gipa = nullptr;
+    PFN_vkGetDeviceProcAddr gdpa = nullptr;
+    PFN_o2gAfrLayerDeviceInfo deviceInfo = nullptr;
+    PFN_o2gAfrLayerInstanceInfo instanceInfo = nullptr;
+    PFN_o2gAfrLayerCounters counters = nullptr;
+    bool open(const char* path) {
+        lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return false;
+        auto negotiate = reinterpret_cast<PFN_vkNegotiateLoaderLayerInterfaceVersion>(
+            dlsym(lib, "vkNegotiateLoaderLayerInterfaceVersion"));
+        deviceInfo = reinterpret_cast<PFN_o2gAfrLayerDeviceInfo>(dlsym(lib, "o2gAfrLayerDeviceInfo"));
+        instanceInfo = reinterpret_cast<PFN_o2gAfrLayerInstanceInfo>(dlsym(lib, "o2gAfrLayerInstanceInfo"));
+        counters = reinterpret_cast<PFN_o2gAfrLayerCounters>(dlsym(lib, "o2gAfrLayerCounters"));
+        VkNegotiateLayerInterface v{LAYER_NEGOTIATE_INTERFACE_STRUCT, nullptr, 2};
+        if (!negotiate || negotiate(&v) != VK_SUCCESS) return false;
+        gipa = v.pfnGetInstanceProcAddr;
+        gdpa = v.pfnGetDeviceProcAddr;
+        return deviceInfo != nullptr && instanceInfo != nullptr && counters != nullptr;
+    }
+};
+inline Layer L;
+
+}  // namespace fake

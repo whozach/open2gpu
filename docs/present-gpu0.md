@@ -164,9 +164,45 @@ the maintainer.
 - If T1 shows queue 1 waiting behind queue 0, fall back to a family 2
   compute blit followed by a present on family 0.
 
+## Results: L3c present helper (2026-12-06)
+
+`link::Presenter` (core/link/present.h) takes a finished GPU0 image and
+presents it. It uses family 0, queue 1, its own command pool, a blit into the
+swapchain (RGBA→BGRA), per-image blit-done semaphores and 2 frames in flight;
+it recreates the swapchain on OUT_OF_DATE/SUBOPTIMAL. Test:
+`o2g_link_test present-ext` (GPU1 pattern → FrameLink → Presenter, readback
+of every 16th swapchain image). Script: `core/link/tests/run_l3.sh`.
+
+Conditions:
+- Two plain VkDevices (the external-device API) on both GPUs; the GPU pair
+  was free of games and other tests.
+- GPU0 carried 72-94 % desktop load (a streaming encoder) during every run.
+- 2560x1440 at 82.5 frames/s, 12 s, FIFO, KeepAlive on GPU1.
+- No window appeared on the desktop (compositor client list checked during
+  each run).
+
+| Run | Frames presented | Bad pixels (62 frames checked) | Present interval p50 / p95 ms | Landed → blit start p50 / p95 ms (10 samples) | Blit ms |
+|---|---|---|---|---|---|
+| `gamescope --backend headless`, GPU0 idle apart from desktop | 990 / 990 | 0 | 12.12 / 15.87 | 0.40 / 3.07 | 0.033 |
+| same + 6 ms compute load per frame on queue 0 (measured 5.8 ms) | 990 / 990 | 0 | 12.12 / 16.19 | 1.36 / 5.00 | 0.033 |
+
+- 0 swapchain recreations, 0 frames not shown, CPU acquire p95 0.03 ms,
+  CPU present p95 0.4-0.6 ms.
+- **`VK_EXT_headless_surface` does not work for presenting on this driver.**
+  The extension is listed and the surface is created, but GPU0's family 0
+  reports no present support for it. The test stops at start with a clear
+  error. Headless gamescope is the working headless path.
+- **Queue 1 is not fully independent of queue 0.** With 6 ms of load on
+  queue 0, landed → blit start rose from p50 0.40 to 1.36 ms and p95 3.07 to
+  5.00 ms. This is only 10 GPU timestamp samples per run. T1 (below) is still
+  needed to measure it properly and to try priority HIGH or a family 2 blit.
+
 ## Not checked
 
-- **All timings in this note.** T1 and T3 were not run yet.
+- **T1 as designed** (3/6/10 ms bursts, queue 0 vs queue 1 vs priority HIGH vs
+  family 2). Only the 6 ms case ran, with 10 samples.
+- **T3 beyond FIFO**: MAILBOX / IMMEDIATE, `present_wait`, shown-interval CV,
+  and afrtest as the frame source.
 - **`present_timing` / `present_wait` through Hyprland and XWayland.**
 - **The screens' VRR range.**
 - **Whether global priority HIGH is allowed** without extra privileges.

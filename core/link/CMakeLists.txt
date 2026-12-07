@@ -7,6 +7,9 @@ add_library(o2g_link STATIC
   frame_link.cpp
   gpu_monitor.cpp
   keep_alive.cpp
+  link_device.cpp
+  teardown.cpp
+  present.cpp
   paired_alloc.cpp)
 add_library(o2g::link ALIAS o2g_link)
 target_include_directories(o2g_link PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -27,8 +30,29 @@ if(O2G_LINK_TESTS AND O2G_GLSLC)
       DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/${s}.comp)
     list(APPEND LT_INCS ${LT_SHADERS}/${s}.comp.inc)
   endforeach()
-  add_executable(o2g_link_test tests/link_test.cpp tests/paired_test.cpp ${LT_INCS})
+  add_executable(o2g_link_test tests/link_test.cpp tests/paired_test.cpp tests/external_test.cpp tests/present_test.cpp tests/soak_test.cpp ${LT_INCS})
   target_include_directories(o2g_link_test PRIVATE ${LT_SHADERS})
   target_link_libraries(o2g_link_test PRIVATE o2g::link)
+  # present-ext --surface=xcb (only inside a headless gamescope)
+  find_library(O2G_XCB_LIB xcb)
+  find_path(O2G_XCB_INC xcb/xcb.h)
+  if(O2G_XCB_LIB AND O2G_XCB_INC)
+    target_compile_definitions(o2g_link_test PRIVATE O2G_HAVE_XCB=1)
+    target_include_directories(o2g_link_test PRIVATE ${O2G_XCB_INC})
+    target_link_libraries(o2g_link_test PRIVATE ${O2G_XCB_LIB})
+  endif()
   target_compile_options(o2g_link_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+# GPU-free unit test of the teardown order (fake Vulkan driver, O2G_LINK_NO_CORE,
+# not linked to libvulkan, so it cannot reach a GPU): ctest -R o2g_link_unit
+option(O2G_LINK_UNIT "Build the GPU-free link unit test" ON)
+if(O2G_LINK_UNIT)
+  enable_testing()
+  add_executable(o2g_link_unit tests/teardown_unit.cpp frame_link.cpp link_device.cpp keep_alive.cpp teardown.cpp ../vk/check.cpp ../metrics/submit_trace.cpp ../platform/clock.cpp)
+  target_compile_definitions(o2g_link_unit PRIVATE O2G_LINK_NO_CORE)
+  target_include_directories(o2g_link_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS})
+  target_link_libraries(o2g_link_unit PRIVATE Threads::Threads)
+  target_compile_options(o2g_link_unit PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_test(NAME o2g_link_unit COMMAND o2g_link_unit)
 endif()

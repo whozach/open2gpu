@@ -13,7 +13,8 @@
 // Cost: about +6..13 W on that GPU, a sleeping thread (< 1% CPU).
 #pragma once
 
-#include "vk/device.h"
+#include "link/link_device.h"
+#include "link/teardown.h"
 
 #include <vulkan/vulkan.h>
 
@@ -40,16 +41,27 @@ struct KeepAliveConfig {
 
 class KeepAlive {
 public:
+#ifndef O2G_LINK_NO_CORE
     KeepAlive(core::Device& dev, const KeepAliveConfig& cfg);
+#endif
+    // On a device created elsewhere (e.g. by DXVK). OwnDevice mode only needs
+    // instance/physicalDevice/device + loader pointers; SharedGraphicsQueue
+    // also needs graphicsQueue/graphicsFamily.
+    KeepAlive(const ExternalDevice& dev, const KeepAliveConfig& cfg);
     ~KeepAlive();
     KeepAlive(const KeepAlive&) = delete;
     KeepAlive& operator=(const KeepAlive&) = delete;
 
     uint64_t submits() const { return count_.load(); }
+    // Stop the thread, wait for the last copy (own fence only), then destroy
+    // (incl. the own VkDevice). If the copy does not finish in time, nothing is
+    // destroyed (link/teardown.h, rule 2). Idempotent; the destructor calls it.
+    TeardownReport shutdown(uint64_t timeoutNs = 2'000'000'000ull);
     std::string describe() const;
 
 private:
-    core::Device& dev_;
+    LinkDevice dev_;
+    LinkFns kf_;  // functions of vkdev_
     KeepAliveConfig cfg_;
     // the device and queue the job runs on (dev_'s or our own)
     VkDevice vkdev_ = VK_NULL_HANDLE;
@@ -65,8 +77,10 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> count_{0};
 
+    void init();
     void loop();
-    void release();
+    bool down_ = false;
+    TeardownReport downReport_;
 };
 
 }  // namespace o2g::link

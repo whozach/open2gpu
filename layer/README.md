@@ -1,0 +1,355 @@
+# layer/: implicit Vulkan layer for native Vulkan games (P5)
+
+The layer described in `docs/p5-vulkan-layer.md`, on its way to the AFR path.
+Without the test switch it changes nothing a game can see: every call reaches
+the driver with the same arguments and the driver's result comes back
+unchanged. With the test switch on it records what the AFR path will need
+(queues, which GPU each submission would run on, swapchain images), shows the
+game one GPU of a same-model pair, and on the fake driver only adds the link's
+extensions to the game's device and creates the twin device on the second
+GPU. Nothing has run on a real GPU yet.
+
+## How to load it
+
+The layer is implicit: the Vulkan loader finds it through its manifest, and it
+then loads only into processes that ask for it.
+
+1. Build it (below). The build writes `<build>/manifest/` with the manifest
+   and the library side by side.
+2. Make the loader see the manifest, one of:
+   - one process only, nothing installed:
+     `VK_ADD_IMPLICIT_LAYER_PATH=<build>/manifest`
+   - for the user: copy both files to `~/.local/share/vulkan/implicit_layer.d/`
+     (the source manifest `VkLayer_open2gpu_afr.json` names the library without
+     a path, so then put the library on the library search path instead).
+3. Ask for it in the game's environment, for example in Steam's launch options
+   `OPEN2GPU_AFR=1 %command%`.
+4. Check it loaded: `VK_LOADER_DEBUG=layer` prints
+   `Insert instance layer "VK_LAYER_OPEN2GPU_afr"`.
+
+What the layer then does depends on the gate (`src/gate.h`), read once per
+`vkCreateInstance`:
+
+| Environment / engine | Loaded | Layer does |
+|---|---|---|
+| `OPEN2GPU_AFR` unset or not exactly `1` | no | nothing (the manifest keeps it out) |
+| `DISABLE_OPEN2GPU_AFR` set (non-empty) | no | nothing, whatever else is set |
+| `OPEN2GPU_AFR=1` | yes | pure pass-through |
+| `OPEN2GPU_AFR=1`, engine `DXVK` or `vkd3d` | yes | pure pass-through (DXVK / VKD3D-Proton split the work themselves) |
+| `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, other engine | yes | hooks (below): records, twin device (fake driver only), one GPU of a same-model pair shown |
+
+`OPEN2GPU_AFR_TEST_HOOKS=1` is a development switch while the AFR path is
+built; it goes away when the layer really splits frames. Engine names are
+compared exactly: `dxvk`, `DXVK-native`, `vkd3d-proton` and the like count as
+ordinary games (`tests/layer_logic_test.cpp` lists the names checked).
+
+## How to turn it off
+
+Any one of these, from the narrowest to the widest:
+
+- Leave `OPEN2GPU_AFR` unset: the default. The loader does not load the layer.
+- `DISABLE_OPEN2GPU_AFR=1`: off even when `OPEN2GPU_AFR=1` is set somewhere
+  else (a launcher, a profile). The loader honours it before loading the
+  library, and the layer checks it again.
+- `VK_LOADER_LAYERS_DISABLE=VK_LAYER_OPEN2GPU_afr`: the loader's own switch
+  for one layer by name (loader 1.3.234 or newer).
+  `VK_LOADER_LAYERS_DISABLE=~implicit~` turns off every implicit layer.
+- Remove the manifest from `implicit_layer.d`: the loader no longer knows the
+  layer.
+
+The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
+
+## What is here
+
+- `VkLayer_open2gpu_afr.json`: the manifest (install form). Layer name
+  `VK_LAYER_OPEN2GPU_afr`, `enable_environment` `OPEN2GPU_AFR=1`,
+  `disable_environment` `DISABLE_OPEN2GPU_AFR=1` (required for implicit layers).
+- `src/afr_layer.cpp`: the layer, loader interface version 2.
+  - Exports only `vkNegotiateLoaderLayerInterfaceVersion` and three read-only
+    diagnostics, `o2gAfrLayerCounters`, `o2gAfrLayerInstanceInfo` and
+    `o2gAfrLayerDeviceInfo` (`src/afr_layer.h`); `src/exports.map` keeps everything else, C++
+    template instances included, local. No symbol lookup in the game can bind
+    to the layer by name.
+  - `vkCreateInstance` / `vkCreateDevice`: read the next layer's entry points
+    from the loader's chain info, advance the chain, call down once, fill the
+    dispatch table (`src/dispatch.h`). The layer never creates an instance or
+    a device of its own.
+  - `vkDestroyInstance` / `vkDestroyDevice`: drop the layer's state, call down.
+  - Every other command: the next layer's pointer, unchanged. A command the
+    layer below does not have stays `NULL`, hook or not.
+- Hooks, only with the gate on. Except for the GPU list and a GPU1 frame's
+  present (below), each calls down with the same arguments and returns the
+  driver's result:
+
+  | Commands | Records |
+  |---|---|
+  | `vkEnumeratePhysicalDevices`, `vkEnumeratePhysicalDeviceGroups(KHR)` | the GPU list the game sees, see below; counts below and shown in the instance info |
+  | `vkCreateDevice` | twin device plan (`src/twin_plan.h`): a second GPU of the same model, the extensions it needs (the game's plus `VK_EXT_external_memory_host`, and `VK_KHR_external_semaphore_fd` when both GPUs have it). Then the link's extensions on the game's device and the twin itself, see below |
+  | `vkGetDeviceQueue`, `vkGetDeviceQueue2` | queue handle, family and index |
+  | `vkQueueSubmit`, `vkQueueSubmit2`, `vkQueueSubmit2KHR` | AFR routing (`src/routing.h`): frame N belongs to GPU N % 2 when a twin is planned. With submit routing on (below) the routed queue's submissions are split; otherwise every submission goes to the game's own device unchanged |
+  | `vkAcquireNextImageKHR`, `vkAcquireNextImage2KHR` (routing on) | the acquire semaphore and its image, so it is never waited on GPU1 and a crossed present can wait it if the game did not |
+  | `vkQueueWaitIdle`, `vkDeviceWaitIdle`, command pools and buffers | only while submit routing is on for the device (otherwise the driver's own pointers): the waits also cover the layer's queues, and each command buffer of the routed family has a twin on GPU1 |
+  | `vkCreateSwapchainKHR`, `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, `vkAcquireNextImage2KHR`, `vkDestroySwapchainKHR` | swapchain images and which ones the game holds (`src/swapchain_book.h`); odd sequences are counted, never changed. With routing on, also the swapchain's stand-in images on GPU1 (step 5) |
+  | `vkQueuePresentKHR` | end of a frame; images handed back. With routing on, a GPU1 frame's image crosses the link and the present waits the layer's ready semaphore (which waits the game's) instead of the game's semaphores |
+
+### The GPU list the game sees
+
+With the gate on, the layer lists the GPUs below it and shows the game only
+the first GPU of each model (same vendor and device ID, `visibleGpus` in
+`src/twin_plan.h`): on a PC with two of the same card the game sees one GPU,
+and the second one is left for the twin. GPUs of different models are all
+shown. Device groups get the same filter (a group left empty is dropped). The
+count and `VK_INCOMPLETE` rules are the usual ones, and the caller's `sType`
+and `pNext` in group structs are left alone. The layer's own twin plan reads
+the full list below it. `o2gAfrLayerInstanceInfo` reports the counts below
+and shown and how many calls went through the hooks.
+
+### The link's extensions on the game's device
+
+The game's device and the twin share memory and semaphores, so both need the
+link's extensions. With a twin planned and allowed (the same lock as the twin
+below), the game's create info goes down as a copy whose extension list is
+the game's own names, in its order, plus the link's names it did not enable
+(`gameDeviceExtensions` in `src/twin_plan.h`). Only names the game's GPU
+reports are added; if one is missing, none is. Nothing else in the create
+info changes, and the game's view of the extension list is unchanged. The
+twin gets the same list.
+
+If the driver refuses the longer list with `VK_ERROR_EXTENSION_NOT_PRESENT`
+although it reported the names, the layer resets the chain and creates the
+game's device once more exactly as the game asked, and then creates no twin.
+Any other error goes back to the game without a retry. The device info shows
+how many names were added and why not.
+
+### The twin device
+
+With the gate on and a twin planned, `vkCreateDevice` creates the layer's own
+device on the second GPU, after the game's device:
+
+- through the loader's layer-device callback (`pfnLayerCreateDevice` from the
+  instance chain): the loader builds the chain below this layer for it, so
+  the twin is a normal loader device the game never sees;
+- only if the game's device got the link's extensions (above);
+- with the game's queue families, the planned extension list and a copy of
+  the game's feature structs (`src/chain_copy.h`; an unknown struct stops it);
+- its queue gets its dispatch pointer through the loader's data callback
+  (`pfnSetDeviceLoaderData` from the device chain);
+- destroyed through `pfnLayerDestroyDevice` before the game's device, after
+  submit routing's teardown (below) has waited for its work.
+
+**Locked to the test driver.** The twin is created only when both GPUs report
+the fake driver's vendor ID (`kTestDriverVendorID`); on real GPUs it stays
+planned. Only a build with `O2G_LAYER_ALLOW_REAL_TWIN` lifts that, and that
+waits for the second GPU to be back and the DXVK fork's step F gate. Any
+failure leaves the game's device as it is, with no twin; the reason is in the
+device info note.
+
+### Submit routing (step 4)
+
+`src/submit_plan.h` turns one game submit call into submissions on three
+lanes; `afr_layer.cpp` makes them.
+
+- **Lanes.** Game: the game's queue on GPU0. Twin: the twin's queue on GPU1.
+  Order: one extra queue the layer adds to the game's device, in the routed
+  family. Every semaphore signal and fence the game can see is made on the
+  order lane, in the order the game submitted.
+- **Strict order** (the same rule as the D3D12 path's merged fence in the
+  DXVK fork's `docs/d3d12-phase-p4.md`, no looser): a signal the game sees for
+  submit t happens only after the work of every earlier submit, on both GPUs.
+  A queue runs its batches in order and a signal covers everything before it
+  on that queue, so app order comes from the order lane itself; GPU0's own
+  work is covered by a layer timeline semaphore (`done0`) that the order lane
+  waits for.
+- **GPU1 frames** (odd frame numbers): the batch runs the twins of the
+  game's command buffers on the twin's queue. A game semaphore it waits for
+  is first waited on the order lane, which then hands a one-shot binary
+  semaphore to GPU1 (a "bridge"). GPU1's batch hands one back when it is
+  done; the order lane waits for it and then makes the game's signals.
+  Hand-offs work like core/link's FrameLink: signal on one GPU, export a
+  sync_fd after that submit, import it (temporary) on the other GPU, wait it
+  once. Acquire semaphores are never waited on GPU1; their wait moves to the
+  order lane. Hand-off semaphores are pooled and reused only once the layer's
+  counters show their wait ran.
+- **Routing is on only with** the gate on, a live twin with its queue, the
+  game enabling timeline semaphores itself, `VK_KHR_external_semaphore_fd` on
+  both GPUs, a spare queue in the routed family (the family of the game's
+  first queue) and every command it needs below the layer. Otherwise it stays
+  off and the game's submissions reach the driver unchanged; the device
+  info's route note says why. The routed queue is the first queue of that
+  family the game submits to; other queues pass through (counted).
+- **Turning off at run time.** A submit with a struct the plan does not know
+  (anything but timeline values; `VkSubmitInfo2` with flags or `pNext`): the
+  layer waits for its own queues, then passes that call and every later one
+  through. The twin's submit failing: that submit is replayed on the order
+  queue (same family) and the device stays GPU0-only. A hand-off to GPU1
+  failing: the same. A hand-off back to GPU0 failing: the host waits for
+  GPU1's batch once, then the order lane goes on without it. A command
+  buffer without a twin: that submit stays on GPU0 (counted as a fallback).
+- **Teardown** at `vkDestroyDevice`, before the twin goes: wait (5 s each,
+  on the layer's own semaphores) for everything the layer submitted, then
+  destroy its semaphores and twin pools. If that wait fails nothing the GPUs
+  may still use is destroyed (core/link/teardown rule 2).
+- **Not yet:** the commands recorded into a game command buffer are not
+  copied into its twin, so a GPU1 frame runs empty command buffers. This is
+  why the twin, and with it routing, is locked to the test driver.
+
+### Present path (step 5)
+
+`src/image_link.h` is the interface the present path uses to move an image
+from GPU1 to GPU0; `afr_layer.cpp` has the present hooks and, for now, one
+implementation of it, `LoopbackLink`.
+
+- **Stand-in images.** At `vkCreateSwapchainKHR` the layer makes, for each
+  swapchain image, an image on GPU1 (same size, format and usage, plus
+  transfer source, in device-local memory) and a binary "ready" semaphore on
+  GPU0. If one cannot be made, nothing is left behind and the device goes
+  GPU0-only (note: "the twin's images for a swapchain could not be made").
+- **A GPU1 frame's present** (routing on and the frame's last batch ran on
+  GPU1): for each swapchain in the present, the link sends the stand-in
+  image. GPU1's side waits for the frame (`twinDone`), GPU0's side waits for
+  the hand-off and for the swapchain image to be free (`twinSeen`, the order
+  lane passed the frame's relays) and signals the link's `landed` timeline.
+  Then one batch on the order lane waits for the game's present semaphores,
+  any acquire semaphore of those images the game never waited, and `landed`;
+  it signals the image's ready semaphore and the layer's present timeline.
+  The present goes down on the game's queue and swapchain (GPU0 only) and
+  waits only the ready semaphore. Its result comes back unchanged. GPU0
+  frames, and presents while routing is off or GPU0-only, go down as the game
+  made them.
+- **LoopbackLink** has the shape of core/link's FrameLink with sync_fd
+  hand-offs (a GPU1 submit signals a binary semaphore, sync_fd export,
+  temporary import on GPU0, one wait) but no copy commands yet: no pixels
+  move. The FrameLink adapter is not built.
+- **Failures.** The link failing (a submit or a hand-off) puts the device
+  GPU0-only (note: "the link failed"); that present goes down as the game
+  made it. An acquire semaphore the game waited on another queue is no longer
+  the layer's to wait. A present returning `VK_ERROR_OUT_OF_DATE_KHR`,
+  `VK_SUBOPTIMAL_KHR` or `VK_ERROR_DEVICE_LOST` is passed back as is.
+- **`vkDestroySwapchainKHR`**: the layer waits until the link landed this
+  swapchain's last image and its last ready batch ran, the driver destroys
+  the swapchain (retiring its presents), then the layer destroys the stand-in
+  images, their memory and the ready semaphores. If the wait fails they are
+  left in place.
+- **Teardown** at `vkDestroyDevice`, in core/link/teardown.h's order: drain
+  the link, the presenter (its last ready batch, then the stand-ins of
+  swapchains the game left), the link's objects, (no quiet step, no
+  KeepAlive), then routing and the twin. A swapchain the game left keeps its
+  ready semaphores: a queued present may still wait them and no wait covers a
+  present. A failed drain leaves the link's and the presenter's objects in
+  place (rule 2). The steps taken are in the layer's counters
+  (`lastTeardown`).
+- **Not yet:** pixels; the copy into the swapchain image; the frame is shown
+  as soon as its semaphores allow (no pacing).
+
+## Tests (no GPU used)
+
+- `tests/layer_logic_test.cpp`: the pure logic. Gate (env values, 40 engine
+  names including look-alikes), routing (loading screens, fence-only submits,
+  1000 frames), swapchain book (acquire ahead, double acquire, present of an
+  image not held, recreation), twin plan (one GPU, different models, missing
+  extensions), the visible GPU list, the game's extension list. No Vulkan library at all.
+- `tests/layer_unit.cpp`: the test is the loader and the driver. It opens the
+  layer with `dlopen`, negotiates, builds the chain info by hand and checks
+  exports, chain advance, the gate, pass-through pointers for every hookable
+  command when the gate is off, the hooks when it is on (same arguments, the
+  driver's results including errors), queue and submit records, the twin plan
+  (and that the driver sees exactly the game's `vkCreateDevice` calls),
+  swapchain bookkeeping, presents from 4 threads, and that with the gate off
+  the layer asks the driver nothing beyond the game's own calls.
+- `tests/layer_steps_test.cpp` + `tests/fake_env.h`: a fake loader and a fake
+  driver that log every call, and a small game (instance, GPU list, device
+  with a feature chain, swapchain, frames). With the gate off (7 ways) the
+  driver's call log equals the log of the same game without the layer, byte
+  for byte, and no loader callback is used. With it on: the twin device (its
+  create info, queue, teardown order, and every way it is not created), and
+  the GPU list the game sees (same model, different models, one GPU, counts,
+  `VK_INCOMPLETE`, the caller's `pNext`), and the link's extensions on the
+  game's device (checked against the list the fake driver reports; the game
+  enabling some itself, a GPU without one, a driver refusing one, the lock).
+  The fake chain has a layer below the tested one, so a chain that is not
+  advanced or not reset shows up. Submit routing runs on simulated GPUs
+  (`tests/gpu_sim.h`: queues in order, binary and timeline semaphores,
+  fences, sync_fd export and temporary import, a random completion order):
+  a richer game (3 frame slots with 2 command buffers each, acquire and
+  render-done semaphores, a timeline across frames, fences, 12 frames;
+  `vkQueueSubmit` and `vkQueueSubmit2`, 12 completion orders each) checks
+  that odd frames run on the twin's queue, every signal and fence the game
+  sees comes in app order after all earlier work on both GPUs, every wait is
+  honoured, `vkQueueWaitIdle` covers the layer's queues, the fake driver sees
+  no misuse (binary semaphore rules, cross-GPU semaphores, command buffer
+  states, imports) and the layer's objects are gone after teardown. Also:
+  routing off byte for byte (no timeline semaphores, no spare queue, no
+  semaphore fd on GPU1), a submit struct the plan does not know, the twin's
+  submit failing, a hand-off failing either way, and no twin command buffers.
+  With the gate off the richer game's log is also byte for byte the same.
+  The present path (16 completion orders): every GPU1 frame crosses once,
+  after its frame and before its present; every present goes to the game's
+  queue and swapchain; stand-ins on GPU1 only, in device-local memory, gone
+  after teardown; the teardown order. Also: swapchain recreation,
+  minimising (acquire out of date), a present returning out of date or
+  device lost, the link failing, the acquire waited on another queue, a slow
+  presentation engine, the device destroyed with its swapchain still there
+  and with GPU1 hung (nothing in use is destroyed), no stand-in images, and
+  DXVK and vkd3d staying off.
+- `tests/submit_plan_test.cpp`: the plan alone on the simulated GPUs: a
+  random game (1-3 submits per frame, binary chains, a timeline across
+  frames, fence-only submits, submits without signals, acquire and present),
+  40 seeds plus a 20000-frame run, strict order checked per batch.
+- `tests/loader_load_test.cpp` + `tests/fake_icd.cpp`: the system Vulkan
+  loader with a fake CPU-only driver (one or two GPUs, a headless surface,
+  a 3-image swapchain) and this layer as the only implicit layer. Each case
+  runs 4 frames (acquire, submit, present) in a fresh process:
+
+  | Case | Environment / engine | Expected |
+  |---|---|---|
+  | active | `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, one GPU | hooks on, no twin |
+  | active_two_gpus | same, two GPUs | hooks on, the game sees one GPU and one group, twin planned (not created), frames 1 and 3 would go to GPU1 |
+  | afr_only | `OPEN2GPU_AFR=1` | loaded, pure pass-through |
+  | no_env | (unset) | not loaded |
+  | disabled | `OPEN2GPU_AFR=1 DISABLE_OPEN2GPU_AFR=1` | not loaded |
+  | dxvk / vkd3d | `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, engine `DXVK` / `vkd3d` | loaded, pure pass-through |
+  | loader_disable | `OPEN2GPU_AFR=1`, `VK_LOADER_LAYERS_DISABLE=VK_LAYER_OPEN2GPU_afr` | not loaded |
+  | twin_created | `OPEN2GPU_AFR=1 OPEN2GPU_AFR_TEST_HOOKS=1`, two GPUs reporting the test vendor ID | the game's device gets `VK_EXT_external_memory_host` (a name the fake driver reports), twin created through the real loader's callbacks, its queue dispatch set |
+  | routed | as twin_created, the fake driver with a second queue, semaphores and `VK_KHR_external_semaphore_fd`; the game enables timeline semaphores and uses a command buffer, a fence and two semaphores | submit routing on through the real loader: the order queue and the twin's command buffers get their dispatch pointers, frames 1 and 3 run on the twin's queue and cross over the loopback link (3 stand-in images), no wait the fake driver sees is unmet, every object is gone after teardown |
+
+  Every case also checks that each acquire, submit and present reached the
+  driver exactly once, the driver's results came back unchanged, everything
+  was destroyed, no other driver or layer library is mapped and no GPU device
+  node is open. The loader is pointed at the fake driver and the layer with
+  `VK_DRIVER_FILES`, `VK_ADD_IMPLICIT_LAYER_PATH`,
+  `VK_LOADER_LAYERS_DISABLE=~implicit~` and
+  `VK_LOADER_LAYERS_ALLOW=VK_LAYER_OPEN2GPU_afr`.
+- `tests/run_loader_test.sh`: runs the load test in a bubblewrap sandbox: a
+  minimal `/dev` without GPU nodes, empty system driver and layer manifest
+  folders, private `HOME` and `/tmp` (a build folder under `/tmp` is mounted
+  back in, read-only). The test refuses to run (exit 77, skipped) when it can
+  see a GPU device node or a system driver manifest.
+- `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
+  programs shows no Vulkan loader or GPU driver library; the layer exports
+  exactly its four symbols and imports no `vk*` symbol.
+
+```sh
+cmake -S layer -B build/layer -G Ninja
+cmake --build build/layer
+ctest --test-dir build/layer --output-on-failure   # the load test needs bwrap
+```
+
+`layer_unit` includes a stress test (two submit threads, a frame loop, queue
+lookups and swapchain churn at once). Run it under the sanitizers with a
+separate build folder each:
+
+```sh
+for san in thread address,undefined; do
+  cmake -S layer -B build/layer-$san -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_CXX_FLAGS="-fsanitize=$san -fno-omit-frame-pointer" \
+    -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=$san -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=$san
+  cmake --build build/layer-$san && build/layer-$san/layer_unit && build/layer-$san/layer_logic_test
+done
+```
+
+## Not done yet
+
+- The twin device, and so submit routing and the present path, exist only
+  on the fake driver; commands are not copied into the twin command buffers;
+  the link moves no pixels (loopback, no FrameLink adapter).
+- Nothing has run with a real driver or a real game.

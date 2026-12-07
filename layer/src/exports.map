@@ -1,0 +1,11 @@
+/* Open2GPU layer: the only symbols the library exports. Everything else,
+   including C++ template instances, stays local to the library. */
+{
+  global:
+    vkNegotiateLoaderLayerInterfaceVersion;
+    o2gAfrLayerCounters;
+    o2gAfrLayerDeviceInfo;
+    o2gAfrLayerInstanceInfo;
+  local:
+    *;
+};

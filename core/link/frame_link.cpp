@@ -4,22 +4,30 @@
 #include "metrics/submit_trace.h"
 #include "vk/check.h"
 #include "vk/clock.h"
+#ifndef O2G_LINK_NO_CORE
+#include "vk/device.h"
+#endif
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef CreateSemaphore  // LinkFns::CreateSemaphore, not the Win32 macro
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
 
 namespace o2g::link {
 
-using core::Device;
-
-std::vector<std::string> requiredDeviceExtensions() {
-    return {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
-}
+using Device = LinkDevice;
 
 struct FrameLink::Slot {
     uint32_t index = 0;
@@ -48,31 +56,52 @@ uint64_t hostAlign(const Device& d) {
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
-    vkGetPhysicalDeviceProperties2(d.phys(), &p);
+    d.ifn().GetPhysicalDeviceProperties2(d.phys(), &p);
     return std::max<uint64_t>(hp.minImportedHostPointerAlignment, 4096);
 }
 
-bool hostQueryReset(const Device& d) {
-    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
-    vkGetPhysicalDeviceFeatures2(d.phys(), &f);
-    return f12.hostQueryReset;  // core::Device enables it whenever supported
+bool hostQueryReset(const Device& d) { return d.hostQueryResetEnabled(); }
+
+// Page-aligned, read-write, zeroed host memory of our own (never refused by
+// the host-pointer import). nullptr on failure.
+void* hostAlloc(size_t bytes) {
+#ifdef _WIN32
+    return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+
+void hostFree(void* p, size_t bytes) {
+#ifdef _WIN32
+    (void)bytes;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, bytes);
+#endif
 }
 
 bool syncFdSupported(const Device& d, bool exportIt) {
+#ifdef _WIN32
+    (void)d; (void)exportIt;
+    return false;  // sync_fd is a Linux handle type
+#else
+    if (!d.extensionEnabled(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) return false;
     VkPhysicalDeviceExternalSemaphoreInfo si{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, nullptr,
                                              VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
     VkExternalSemaphoreProperties ep{VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
-    vkGetPhysicalDeviceExternalSemaphoreProperties(d.phys(), &si, &ep);
+    d.ifn().GetPhysicalDeviceExternalSemaphoreProperties(d.phys(), &si, &ep);
     auto need = exportIt ? VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT : VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
     return ep.externalSemaphoreFeatures & need;
+#endif
 }
 
 VkCommandPool makePool(Device& d, uint32_t family) {
     VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
                                VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
     VkCommandPool p;
-    O2G_CHECK(vkCreateCommandPool(d.handle(), &ci, nullptr, &p));
+    O2G_CHECK(d.fn().CreateCommandPool(d.handle(), &ci, nullptr, &p));
     return p;
 }
 
@@ -80,7 +109,7 @@ VkCommandBuffer makeCb(Device& d, VkCommandPool pool) {
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool,
                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
     VkCommandBuffer cb;
-    O2G_CHECK(vkAllocateCommandBuffers(d.handle(), &ai, &cb));
+    O2G_CHECK(d.fn().AllocateCommandBuffers(d.handle(), &ai, &cb));
     return cb;
 }
 
@@ -88,35 +117,35 @@ VkSemaphore makeTimeline(Device& d) {
     VkSemaphoreTypeCreateInfo t{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, nullptr, VK_SEMAPHORE_TYPE_TIMELINE, 0};
     VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &t};
     VkSemaphore s;
-    O2G_CHECK(vkCreateSemaphore(d.handle(), &ci, nullptr, &s));
+    O2G_CHECK(d.fn().CreateSemaphore(d.handle(), &ci, nullptr, &s));
     return s;
 }
 
 VkQueryPool makeQp(Device& d, uint32_t n) {
     VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, n};
     VkQueryPool p;
-    O2G_CHECK(vkCreateQueryPool(d.handle(), &ci, nullptr, &p));
-    vkResetQueryPool(d.handle(), p, 0, n);
+    O2G_CHECK(d.fn().CreateQueryPool(d.handle(), &ci, nullptr, &p));
+    d.fn().ResetQueryPool(d.handle(), p, 0, n);
     return p;
 }
 
-void begin(VkCommandBuffer cb) {
-    O2G_CHECK(vkResetCommandBuffer(cb, 0));
+void begin(const LinkFns& f, VkCommandBuffer cb) {
+    O2G_CHECK(f.ResetCommandBuffer(cb, 0));
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
                                 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    O2G_CHECK(vkBeginCommandBuffer(cb, &bi));
+    O2G_CHECK(f.BeginCommandBuffer(cb, &bi));
 }
 
-void memBarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
+void memBarrier(const LinkFns& f, VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
                 VkAccessFlags2 da) {
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr, ss, sa, ds, da};
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(cb, &di);
+    f.CmdPipelineBarrier2(cb, &di);
 }
 
-void layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
+void layout(const LinkFns& f, VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
             VkAccessFlags2 sa, VkPipelineStageFlags2 ds, VkAccessFlags2 da) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = ss; b.srcAccessMask = sa; b.dstStageMask = ds; b.dstAccessMask = da;
@@ -127,7 +156,7 @@ void layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout t
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cb, &di);
+    f.CmdPipelineBarrier2(cb, &di);
 }
 
 struct HostImport {
@@ -137,8 +166,7 @@ struct HostImport {
 
 // Only ever called with our own anonymous RW mapping: never refused.
 HostImport importHost(Device& d, void* ptr, size_t bytes) {
-    auto getProps = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
-        vkGetDeviceProcAddr(d.handle(), "vkGetMemoryHostPointerPropertiesEXT"));
+    auto getProps = d.fn().GetMemoryHostPointerPropertiesEXT;
     if (!getProps) throw std::runtime_error(d.label() + ": VK_EXT_external_memory_host not enabled (see requiredDeviceExtensions())");
     VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     O2G_CHECK(getProps(d.handle(), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &hp));
@@ -148,28 +176,40 @@ HostImport importHost(Device& d, void* ptr, size_t bytes) {
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &eb, 0, bytes,
                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            VK_SHARING_MODE_EXCLUSIVE};
-    O2G_CHECK(vkCreateBuffer(d.handle(), &bci, nullptr, &h.buf));
+    O2G_CHECK(d.fn().CreateBuffer(d.handle(), &bci, nullptr, &h.buf));
     VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(d.handle(), h.buf, &req);
+    d.fn().GetBufferMemoryRequirements(d.handle(), h.buf, &req);
     req.memoryTypeBits &= hp.memoryTypeBits;
     req.size = bytes;
     VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr,
                                          VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr};
     h.mem = d.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &imp);
-    O2G_CHECK(vkBindBufferMemory(d.handle(), h.buf, h.mem, 0));
+    O2G_CHECK(d.fn().BindBufferMemory(d.handle(), h.buf, h.mem, 0));
     return h;
 }
 
 }  // namespace
 
-FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src_(src), dst_(dst), cfg_(cfg) {
+#ifndef O2G_LINK_NO_CORE
+FrameLink::FrameLink(core::Device& src, core::Device& dst, const FrameLinkConfig& cfg)
+    : src_(src), dst_(dst), cfg_(cfg) {
+    init();
+}
+#endif
+
+FrameLink::FrameLink(const ExternalDevice& src, const ExternalDevice& dst, const FrameLinkConfig& cfg)
+    : src_(src), dst_(dst), cfg_(cfg) {
+    init();
+}
+
+void FrameLink::init() {
     if (cfg_.slotBytes == 0) throw std::invalid_argument("FrameLink: slotBytes is 0");
     cfg_.slots = std::clamp<uint32_t>(cfg_.slots, 2, 8);
     for (auto* d : {&src_, &dst_})
         for (auto& e : requiredDeviceExtensions())
             if (!d->extensionEnabled(e.c_str()))
                 throw std::runtime_error("FrameLink: " + d->label() + " lacks " + e +
-                                         " (add o2g::link::requiredDeviceExtensions() to Device::Options)");
+                                         " (enable o2g::link::requiredDeviceExtensions() when creating the device)");
     if (cfg_.sync == SyncMode::SyncFd && !(syncFdSupported(src_, true) && syncFdSupported(dst_, false)))
         cfg_.sync = SyncMode::CpuWait;  // describe() says so
     if (cfg_.timestamps && !(hostQueryReset(src_) && hostQueryReset(dst_) && src_.hasCalibratedClock() &&
@@ -179,8 +219,8 @@ FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src
     const uint64_t align = std::max(hostAlign(src_), hostAlign(dst_));
     stride_ = (cfg_.slotBytes + align - 1) / align * align;
     hostBytes_ = size_t(stride_) * cfg_.slots;
-    void* p = mmap(nullptr, hostBytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
-    if (p == MAP_FAILED) throw std::runtime_error("FrameLink: mmap of " + std::to_string(hostBytes_) + " bytes failed");
+    void* p = hostAlloc(hostBytes_);
+    if (!p) throw std::runtime_error("FrameLink: host allocation of " + std::to_string(hostBytes_) + " bytes failed");
     host_ = p;
     try {
         HostImport s = importHost(src_, host_, hostBytes_);
@@ -188,7 +228,7 @@ FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src
         HostImport d = importHost(dst_, host_, hostBytes_);
         dstHostBuf_ = d.buf; dstHostMem_ = d.mem;
     } catch (...) {
-        release();
+        shutdown();
         throw;
     }
 
@@ -200,10 +240,6 @@ FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src
         srcQp_ = makeQp(src_, 2 * cfg_.slots);
         dstQp_ = makeQp(dst_, 2 * cfg_.slots);
     }
-    if (cfg_.sync == SyncMode::SyncFd) {
-        getSemFd_ = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(vkGetDeviceProcAddr(src_.handle(), "vkGetSemaphoreFdKHR"));
-        importSemFd_ = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(vkGetDeviceProcAddr(dst_.handle(), "vkImportSemaphoreFdKHR"));
-    }
     for (uint32_t i = 0; i < cfg_.slots; ++i) {
         auto s = std::make_unique<Slot>();
         s->index = i;
@@ -214,9 +250,9 @@ FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src
             VkExportSemaphoreCreateInfo es{VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, nullptr,
                                            VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
             VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &es};
-            O2G_CHECK(vkCreateSemaphore(src_.handle(), &ci, nullptr, &s->srcBin));
+            O2G_CHECK(src_.fn().CreateSemaphore(src_.handle(), &ci, nullptr, &s->srcBin));
             VkSemaphoreCreateInfo ci2{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-            O2G_CHECK(vkCreateSemaphore(dst_.handle(), &ci2, nullptr, &s->dstBin));
+            O2G_CHECK(dst_.fn().CreateSemaphore(dst_.handle(), &ci2, nullptr, &s->dstBin));
         }
         slots_.push_back(std::move(s));
     }
@@ -225,36 +261,92 @@ FrameLink::FrameLink(Device& src, Device& dst, const FrameLinkConfig& cfg) : src
     if (cfg_.sync == SyncMode::CpuWait) worker_ = std::thread([this] { workerLoop(); });
 }
 
-FrameLink::~FrameLink() { release(); }
+FrameLink::~FrameLink() { shutdown(); }
 
-void FrameLink::release() {
+bool FrameLink::drain(uint64_t timeoutNs, std::string* why) {
+    const uint64_t last = lastSubmitted_;
+    if (!last) return true;
+    const int64_t deadline = core::monotonicNs() + int64_t(std::min<uint64_t>(timeoutNs, uint64_t(INT64_MAX / 2)));
+    auto left = [&] { return uint64_t(std::max<int64_t>(deadline - core::monotonicNs(), 0)); };
+    auto fail = [&](const std::string& m) {
+        if (why) *why = m;
+        return false;
+    };
+    for (LinkDevice* d : {&src_, &dst_}) {
+        VkSemaphore tl = d == &src_ ? srcTl_ : dstTl_;
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &tl, &last};
+        const VkResult r = d->fn().WaitSemaphores(d->handle(), &wi, left());
+        if (r == VK_SUCCESS) continue;
+        std::string werr;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            werr = workerError_;
+        }
+        return fail(d->label() + (r == VK_ERROR_DEVICE_LOST ? ": device lost" : r == VK_TIMEOUT ? ": timeout" : ": wait failed") +
+                    " waiting for transfer " + std::to_string(last) + (werr.empty() ? "" : " (worker: " + werr + ")"));
+    }
+    return true;
+}
+
+TeardownReport FrameLink::shutdown(uint64_t timeoutNs) {
+    if (down_) return downReport_;
+    down_ = true;
+    TeardownReport r;
+    std::string why;
+    r.drained = drain(timeoutNs, &why);
     if (worker_.joinable()) {
         {
             std::lock_guard<std::mutex> lk(mu_);
             stop_ = true;
+            if (!r.drained) abort_ = true;
         }
         cv_.notify_all();
         worker_.join();
     }
-    if (src_.handle()) vkDeviceWaitIdle(src_.handle());
-    if (dst_.handle()) vkDeviceWaitIdle(dst_.handle());
+    if (r.drained) {
+        destroyAll();
+    } else {
+        const size_t mib = hostBytes_ >> 20;
+        abandonAll();
+        r.released = false;
+        r.detail = "FrameLink: " + why + "; abandoned on purpose (not destroyed): semaphores, command pools, query pools, the " +
+                   std::to_string(mib) + " MiB host ring and its imports on both devices";
+    }
+    downReport_ = r;
+    return r;
+}
+
+void FrameLink::abandonAll() {
+    for (auto& s : slots_) s->srcBin = s->dstBin = VK_NULL_HANDLE;
+    slots_.clear();
+    srcQp_ = dstQp_ = VK_NULL_HANDLE;
+    srcTl_ = dstTl_ = VK_NULL_HANDLE;
+    srcPool_ = dstPool_ = VK_NULL_HANDLE;
+    srcHostBuf_ = dstHostBuf_ = VK_NULL_HANDLE;
+    srcHostMem_ = dstHostMem_ = VK_NULL_HANDLE;
+    host_ = nullptr;  // still mapped: the GPU may still write it
+}
+
+void FrameLink::destroyAll() {
+    const LinkFns& sf = src_.fn();
+    const LinkFns& df = dst_.fn();
     for (auto& s : slots_) {
-        if (s->srcBin) vkDestroySemaphore(src_.handle(), s->srcBin, nullptr);
-        if (s->dstBin) vkDestroySemaphore(dst_.handle(), s->dstBin, nullptr);
+        if (s->srcBin) sf.DestroySemaphore(src_.handle(), s->srcBin, nullptr);
+        if (s->dstBin) df.DestroySemaphore(dst_.handle(), s->dstBin, nullptr);
     }
     slots_.clear();
-    if (srcQp_) vkDestroyQueryPool(src_.handle(), srcQp_, nullptr);
-    if (dstQp_) vkDestroyQueryPool(dst_.handle(), dstQp_, nullptr);
-    if (srcTl_) vkDestroySemaphore(src_.handle(), srcTl_, nullptr);
-    if (dstTl_) vkDestroySemaphore(dst_.handle(), dstTl_, nullptr);
-    if (srcPool_) vkDestroyCommandPool(src_.handle(), srcPool_, nullptr);
-    if (dstPool_) vkDestroyCommandPool(dst_.handle(), dstPool_, nullptr);
-    if (srcHostBuf_) vkDestroyBuffer(src_.handle(), srcHostBuf_, nullptr);
-    if (dstHostBuf_) vkDestroyBuffer(dst_.handle(), dstHostBuf_, nullptr);
+    if (srcQp_) sf.DestroyQueryPool(src_.handle(), srcQp_, nullptr);
+    if (dstQp_) df.DestroyQueryPool(dst_.handle(), dstQp_, nullptr);
+    if (srcTl_) sf.DestroySemaphore(src_.handle(), srcTl_, nullptr);
+    if (dstTl_) df.DestroySemaphore(dst_.handle(), dstTl_, nullptr);
+    if (srcPool_) sf.DestroyCommandPool(src_.handle(), srcPool_, nullptr);
+    if (dstPool_) df.DestroyCommandPool(dst_.handle(), dstPool_, nullptr);
+    if (srcHostBuf_) sf.DestroyBuffer(src_.handle(), srcHostBuf_, nullptr);
+    if (dstHostBuf_) df.DestroyBuffer(dst_.handle(), dstHostBuf_, nullptr);
     if (srcHostMem_) src_.free(srcHostMem_);
     if (dstHostMem_) dst_.free(dstHostMem_);
     // memory must be freed on both devices before the pages go away
-    if (host_) munmap(host_, hostBytes_);
+    if (host_) hostFree(host_, hostBytes_);
     srcQp_ = dstQp_ = VK_NULL_HANDLE;
     srcTl_ = dstTl_ = VK_NULL_HANDLE;
     srcPool_ = dstPool_ = VK_NULL_HANDLE;
@@ -278,15 +370,15 @@ FrameLink::Slot& FrameLink::acquire(uint64_t id) {
     if (s.lastId) {
         core::SubmitTrace::Call trace(core::SubmitCall::LinkSlotWait, core::traceKey(dst_.handle()));
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &dstTl_, &s.lastId};
-        VkResult r = vkWaitSemaphores(dst_.handle(), &wi, 5'000'000'000ull);
+        VkResult r = dst_.fn().WaitSemaphores(dst_.handle(), &wi, 5'000'000'000ull);
         if (r != VK_SUCCESS) throw std::runtime_error("FrameLink: slot still busy after 5 s (transfer " + std::to_string(s.lastId) + ")");
         collect(s);
     }
     s.lastId = id;
     s.collected = false;
     if (cfg_.timestamps) {
-        vkResetQueryPool(src_.handle(), srcQp_, 2 * s.index, 2);
-        vkResetQueryPool(dst_.handle(), dstQp_, 2 * s.index, 2);
+        src_.fn().ResetQueryPool(src_.handle(), srcQp_, 2 * s.index, 2);
+        dst_.fn().ResetQueryPool(dst_.handle(), dstQp_, 2 * s.index, 2);
     }
     s.submitted = core::monotonicNs();
     return s;
@@ -299,8 +391,8 @@ void FrameLink::collect(Slot& s) {
     t.submitted = s.submitted;
     if (cfg_.timestamps) {
         uint64_t a[2] = {}, b[2] = {};
-        if (vkGetQueryPoolResults(src_.handle(), srcQp_, 2 * s.index, 2, sizeof a, a, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            vkGetQueryPoolResults(dst_.handle(), dstQp_, 2 * s.index, 2, sizeof b, b, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        if (src_.fn().GetQueryPoolResults(src_.handle(), srcQp_, 2 * s.index, 2, sizeof a, a, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+            dst_.fn().GetQueryPoolResults(dst_.handle(), dstQp_, 2 * s.index, 2, sizeof b, b, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             t.srcBegin = src_.ticksToMonotonicNs(a[0]);
             t.srcEnd = src_.ticksToMonotonicNs(a[1]);
             t.dstBegin = dst_.ticksToMonotonicNs(b[0]);
@@ -315,10 +407,11 @@ void FrameLink::collect(Slot& s) {
 void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t srcWaitValue) {
     // command buffer was recorded by the caller of this function up to the copy
     VkCommandBuffer cb = s.srcCb;
-    memBarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+    const LinkFns& f = src_.fn();
+    memBarrier(f, cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
                VK_ACCESS_2_HOST_READ_BIT);
-    if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, srcQp_, 2 * s.index + 1);
-    O2G_CHECK(vkEndCommandBuffer(cb));
+    if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, srcQp_, 2 * s.index + 1);
+    O2G_CHECK(f.EndCommandBuffer(cb));
     if (core::SubmitTrace* tr = core::SubmitTrace::active(); tr && s.traceRecordStart)
         tr->record(core::SubmitCall::LinkRecordSrc, s.traceRecordStart, tr->now(), core::traceKey(src_.handle()), 0);
 
@@ -338,7 +431,7 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
     {
         core::SubmitTrace::Call trace(core::SubmitCall::LinkSubmitSrc, core::traceKey(src_.handle()),
                                       core::traceKey(src_.transfer().queue));
-        O2G_CHECK(vkQueueSubmit2(src_.transfer().queue, 1, &si, VK_NULL_HANDLE));
+        O2G_CHECK(src_.submitTransfer(si));
     }
 
     if (cfg_.sync == SyncMode::SyncFd) {
@@ -347,7 +440,7 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
                                    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
         {
             core::SubmitTrace::Call trace(core::SubmitCall::SemFdExport, core::traceKey(src_.handle()));
-            O2G_CHECK(getSemFd_(src_.handle(), &gi, &fd));
+            O2G_CHECK(f.GetSemaphoreFdKHR(src_.handle(), &gi, &fd));
         }
         // fd == -1 means "already signaled"; importing -1 is valid for sync_fd.
         VkImportSemaphoreFdInfoKHR ii{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, s.dstBin,
@@ -355,10 +448,12 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
         VkResult r;
         {
             core::SubmitTrace::Call trace(core::SubmitCall::SemFdImport, core::traceKey(dst_.handle()));
-            r = importSemFd_(dst_.handle(), &ii);
+            r = dst_.fn().ImportSemaphoreFdKHR(dst_.handle(), &ii);
         }
         if (r != VK_SUCCESS) {
+#ifndef _WIN32
             if (fd >= 0) close(fd);
+#endif
             O2G_CHECK(r);
         }
         submitDst(s, id);
@@ -373,27 +468,28 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
 
 void FrameLink::submitDst(Slot& s, uint64_t id) {
     VkCommandBuffer cb = s.dstCb;
+    const LinkFns& f = dst_.fn();
     core::SubmitTrace* tr = core::SubmitTrace::active();
     const int64_t rec0 = tr ? tr->now() : 0;
-    begin(cb);
-    if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstQp_, 2 * s.index);
+    begin(f, cb);
+    if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstQp_, 2 * s.index);
     if (s.isImage) {
-        layout(cb, s.dstImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        layout(f, cb, s.dstImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         VkBufferImageCopy r{};
         r.bufferOffset = s.offset;
         r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.imageExtent = {s.extent.width, s.extent.height, 1};
-        vkCmdCopyBufferToImage(cb, dstHostBuf_, s.dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+        f.CmdCopyBufferToImage(cb, dstHostBuf_, s.dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
         if (s.dstFinal != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
-            layout(cb, s.dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, s.dstFinal, VK_PIPELINE_STAGE_2_COPY_BIT,
+            layout(f, cb, s.dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, s.dstFinal, VK_PIPELINE_STAGE_2_COPY_BIT,
                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
     } else {
         VkBufferCopy c{s.offset, s.dstOffset, s.bytes};
-        vkCmdCopyBuffer(cb, dstHostBuf_, s.dstBuffer, 1, &c);
+        f.CmdCopyBuffer(cb, dstHostBuf_, s.dstBuffer, 1, &c);
     }
-    if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dstQp_, 2 * s.index + 1);
-    O2G_CHECK(vkEndCommandBuffer(cb));
+    if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dstQp_, 2 * s.index + 1);
+    O2G_CHECK(f.EndCommandBuffer(cb));
     if (tr) tr->record(core::SubmitCall::LinkRecordDst, rec0, tr->now(), core::traceKey(dst_.handle()), 0);
 
     VkSemaphoreSubmitInfo waits[2];
@@ -415,7 +511,7 @@ void FrameLink::submitDst(Slot& s, uint64_t id) {
     si.pSignalSemaphoreInfos = &sig;
     core::SubmitTrace::Call trace(core::SubmitCall::LinkSubmitDst, core::traceKey(dst_.handle()),
                                   core::traceKey(dst_.transfer().queue));
-    O2G_CHECK(vkQueueSubmit2(dst_.transfer().queue, 1, &si, VK_NULL_HANDLE));
+    O2G_CHECK(dst_.submitTransfer(si));
 }
 
 void FrameLink::workerLoop() {
@@ -429,9 +525,18 @@ void FrameLink::workerLoop() {
             pending_.pop_front();
         }
         try {
+            // wait in 100 ms slices (5 s in total) so a shutdown can abort it
             VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &srcTl_, &id};
-            if (vkWaitSemaphores(src_.handle(), &wi, 5'000'000'000ull) != VK_SUCCESS)
-                throw std::runtime_error("source copy " + std::to_string(id) + " not done after 5 s");
+            const int64_t until = core::monotonicNs() + 5'000'000'000ll;
+            VkResult r;
+            for (;;) {
+                r = src_.fn().WaitSemaphores(src_.handle(), &wi, 100'000'000ull);
+                if (r != VK_TIMEOUT || core::monotonicNs() >= until) break;
+                std::lock_guard<std::mutex> lk(mu_);
+                if (abort_) return;
+            }
+            if (r != VK_SUCCESS)
+                throw std::runtime_error("source copy " + std::to_string(id) + (r == VK_ERROR_DEVICE_LOST ? ": device lost" : " not done after 5 s"));
             submitDst(*slots_[(id - 1) % slots_.size()], id);
         } catch (const std::exception& e) {
             std::lock_guard<std::mutex> lk(mu_);
@@ -454,15 +559,17 @@ Ticket FrameLink::send(VkImage srcImage, VkImageLayout srcLayout, VkSemaphore sr
     s.dstWait = dstWait;
     s.dstWaitValue = dstWaitValue;
     VkCommandBuffer cb = s.srcCb;
+    const LinkFns& f = src_.fn();
     core::SubmitTrace* tr = core::SubmitTrace::active();
     s.traceRecordStart = tr ? tr->now() : 0;
-    begin(cb);
-    if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
+    begin(f, cb);
+    if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
     VkBufferImageCopy r{};
     r.bufferOffset = s.offset;
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageExtent = {extent.width, extent.height, 1};
-    vkCmdCopyImageToBuffer(cb, srcImage, srcLayout, srcHostBuf_, 1, &r);
+    f.CmdCopyImageToBuffer(cb, srcImage, srcLayout, srcHostBuf_, 1, &r);
+    lastSubmitted_ = id;  // counted before the submit: if it fails half-way, drain() errs on the safe side
     submitSrc(s, id, srcWait, srcWaitValue);
     return {id, dstTl_, id};
 }
@@ -480,19 +587,21 @@ Ticket FrameLink::sendBuffer(VkBuffer srcBuffer, VkDeviceSize srcOffset, VkSemap
     s.dstWait = dstWait;
     s.dstWaitValue = dstWaitValue;
     VkCommandBuffer cb = s.srcCb;
+    const LinkFns& f = src_.fn();
     core::SubmitTrace* tr = core::SubmitTrace::active();
     s.traceRecordStart = tr ? tr->now() : 0;
-    begin(cb);
-    if (cfg_.timestamps) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
+    begin(f, cb);
+    if (cfg_.timestamps) f.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, srcQp_, 2 * s.index);
     VkBufferCopy c{srcOffset, s.offset, bytes};
-    vkCmdCopyBuffer(cb, srcBuffer, srcHostBuf_, 1, &c);
+    f.CmdCopyBuffer(cb, srcBuffer, srcHostBuf_, 1, &c);
+    lastSubmitted_ = id;  // counted before the submit: if it fails half-way, drain() errs on the safe side
     submitSrc(s, id, srcWait, srcWaitValue);
     return {id, dstTl_, id};
 }
 
 VkResult FrameLink::wait(uint64_t id, uint64_t timeoutNs) {
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &dstTl_, &id};
-    VkResult r = vkWaitSemaphores(dst_.handle(), &wi, timeoutNs);
+    VkResult r = dst_.fn().WaitSemaphores(dst_.handle(), &wi, timeoutNs);
     if (r < 0) O2G_CHECK(r);
     return r;
 }
@@ -505,7 +614,7 @@ void FrameLink::waitIdle() {
 
 bool FrameLink::timing(uint64_t id, Timing& t) {
     uint64_t v = 0;
-    vkGetSemaphoreCounterValue(dst_.handle(), dstTl_, &v);
+    dst_.fn().GetSemaphoreCounterValue(dst_.handle(), dstTl_, &v);
     if (v < id) return false;
     for (auto& s : slots_)
         if (s->lastId == id) collect(*s);
@@ -534,32 +643,45 @@ LinkImage createLinkImage(Device& d, VkExtent2D extent, VkFormat format, VkImage
     ci.queueFamilyIndexCount = two ? 2 : 0;
     ci.pQueueFamilyIndices = two ? fams : nullptr;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    O2G_CHECK(vkCreateImage(d.handle(), &ci, nullptr, &li.image));
+    const LinkFns& f = d.fn();
+    O2G_CHECK(f.CreateImage(d.handle(), &ci, nullptr, &li.image));
     VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(d.handle(), li.image, &req);
+    f.GetImageMemoryRequirements(d.handle(), li.image, &req);
     try {
         li.memory = d.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     } catch (...) {
-        vkDestroyImage(d.handle(), li.image, nullptr);
+        f.DestroyImage(d.handle(), li.image, nullptr);
         throw;
     }
-    O2G_CHECK(vkBindImageMemory(d.handle(), li.image, li.memory, 0));
+    O2G_CHECK(f.BindImageMemory(d.handle(), li.image, li.memory, 0));
     if (usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = li.image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        O2G_CHECK(vkCreateImageView(d.handle(), &vi, nullptr, &li.view));
+        O2G_CHECK(f.CreateImageView(d.handle(), &vi, nullptr, &li.view));
     }
     return li;
 }
 
 void destroy(Device& d, LinkImage& img) {
-    if (img.view) vkDestroyImageView(d.handle(), img.view, nullptr);
-    if (img.image) vkDestroyImage(d.handle(), img.image, nullptr);
+    if (img.view) d.fn().DestroyImageView(d.handle(), img.view, nullptr);
+    if (img.image) d.fn().DestroyImage(d.handle(), img.image, nullptr);
     if (img.memory) d.free(img.memory);
     img = LinkImage{};
 }
+
+#ifndef O2G_LINK_NO_CORE
+LinkImage createLinkImage(core::Device& d, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) {
+    LinkDevice ld(d);
+    return createLinkImage(ld, extent, format, usage);
+}
+
+void destroy(core::Device& d, LinkImage& img) {
+    LinkDevice ld(d);
+    destroy(ld, img);
+}
+#endif
 
 }  // namespace o2g::link

@@ -1,0 +1,92 @@
+// Open2GPU implicit Vulkan layer (P5): what the library exports besides the
+// loader entry point. SPDX-License-Identifier: MIT
+#pragma once
+
+#include <stdint.h>
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Read-only counters, for tests and diagnostics. Exported as
+// "o2gAfrLayerCounters"; look it up with dlsym on the loaded library.
+typedef struct O2gAfrLayerCounters {
+    uint64_t instancesCreated;  // vkCreateInstance calls that succeeded below the layer
+    uint64_t activeInstances;   // live instances the layer is active on
+    uint64_t devicesCreated;    // vkCreateDevice calls that succeeded below the layer
+    uint64_t activeDevices;     // live devices the layer is active on
+    uint64_t presents;          // vkQueuePresentKHR calls that went through the layer's hook
+    uint64_t liveInstances;     // instances the layer still tracks
+    uint64_t liveDevices;       // devices the layer still tracks
+    char lastTeardown[192];     // the steps of the last device teardown with routing, in order
+} O2gAfrLayerCounters;
+
+typedef void (*PFN_o2gAfrLayerCounters)(O2gAfrLayerCounters* out);
+
+// What the layer recorded for one device. Exported as "o2gAfrLayerDeviceInfo";
+// returns 0, or -1 for a device the layer does not know.
+typedef struct O2gAfrDeviceInfo {
+    uint32_t active;                // hooks installed on this device
+    uint32_t gate;                  // o2g::layer::Gate of its instance (0 = on)
+    uint32_t twinPlanned;           // a second GPU of the same model with every needed extension
+    uint32_t twinCreated;           // the layer created its device on the second GPU
+    uint32_t twinQueueReady;        // the twin's queue has its dispatch pointer (loader data callback)
+    uint32_t twinLive;              // the twin device still exists
+    uint32_t physicalDeviceCount;   // GPUs the instance lists
+    uint32_t gameGpuIndex;          // the game's GPU in that list (UINT32_MAX = unknown)
+    uint32_t twinGpuIndex;          // the twin's GPU in that list (UINT32_MAX = none)
+    uint32_t twinRequestedExtensions;
+    uint32_t twinMissingExtensions;
+    uint32_t gameExtensionsAdded;   // link extensions the layer added to the game's device
+    uint32_t queuesSeen;            // distinct queues from vkGetDeviceQueue / vkGetDeviceQueue2
+    uint64_t frame;                 // presents seen = index of the current frame
+    uint64_t submits;               // vkQueueSubmit / vkQueueSubmit2(KHR) calls
+    uint64_t submitBatches;
+    uint64_t submitsWouldGpu0;      // AFR rule: frame N on GPU N % 2
+    uint64_t submitsWouldGpu1;
+    uint64_t submitsForwarded;      // calls sent down to the game's device (all of them)
+    uint64_t swapchainsLive;
+    uint64_t swapchainImages;       // images of live swapchains
+    uint64_t acquires;
+    uint64_t presentedImages;
+    uint64_t swapchainAnomalies;    // odd acquire/present sequences (counted, never changed)
+    uint32_t routeState;            // 0 off (pass-through), 1 on (frames split), 2 GPU0 only (twin failed)
+    uint32_t routeReserved;
+    uint64_t routedGpu0;            // game submit calls planned for GPU0 (strict path)
+    uint64_t routedGpu1;            // game submit calls sent to the twin
+    uint64_t bridges;               // GPU1 batches that wait a game semaphore through the order queue
+    uint64_t handoffs;              // sync_fd hand-offs between the GPUs
+    uint64_t acquireWaitsMoved;     // acquire semaphores waited on GPU0 instead of GPU1
+    uint64_t twinCmdBuffers;        // live twin command buffers
+    uint64_t fallbacks;             // GPU1 frames' submits kept on GPU0 (a command buffer without a twin)
+    uint64_t otherQueueSubmits;     // submits on queues that are not routed (passed through)
+    uint64_t crossings;             // GPU1 frames' images sent to GPU0 over the link before their present
+    uint64_t crossSkipped;          // GPU1 frames presented without crossing (see routeNote)
+    uint64_t twinImages;            // live images on GPU1 that stand for swapchain images
+    char routeNote[128];
+    char twinNote[256];
+} O2gAfrDeviceInfo;
+
+typedef int (*PFN_o2gAfrLayerDeviceInfo)(void* device, O2gAfrDeviceInfo* out);
+
+// What the layer recorded for one instance: the GPU list below the layer and
+// what the game sees. Exported as "o2gAfrLayerInstanceInfo"; returns 0, or -1
+// for an instance the layer does not know.
+typedef struct O2gAfrInstanceInfo {
+    uint32_t gate;              // o2g::layer::Gate (0 = on)
+    uint32_t enumerateCalls;    // vkEnumeratePhysicalDevices calls through the layer's hook
+    uint32_t groupCalls;        // vkEnumeratePhysicalDeviceGroups(KHR) calls through the hook
+    uint32_t gpusBelow;         // GPUs the layer below lists (last call)
+    uint32_t gpusShown;         // GPUs the game sees (last call)
+    uint32_t groupsBelow;       // device groups below (last call)
+    uint32_t groupsShown;       // device groups the game sees (last call)
+} O2gAfrInstanceInfo;
+
+typedef int (*PFN_o2gAfrLayerInstanceInfo)(void* instance, O2gAfrInstanceInfo* out);
+
+#ifdef __cplusplus
+}
+#endif
