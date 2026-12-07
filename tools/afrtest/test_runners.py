@@ -10,7 +10,8 @@ Runs the real runners (run_f5.sh and run_p1b_common.sh's run(), tools/bench/run-
 Every NVML call and nvidia-smi query lands in one log. Checks: the default run makes 0 calls of any kind
 (0 to GPU1); the GPU_SAMPLING_CLEARED gate refuses rates it has not cleared with exit 2 and 0 calls;
 nothing but none while the stop file exists; GUARD_NVML is 0 under none; the guard's query is kept
-GPU_SAMPLING s away from the sampler. No GPU, no driver: the real libnvidia-ml is never loaded.
+GPU_SAMPLING s away from the sampler; GPU1_IN_VM / GPU1_VM_ONLY next to the stop file refuses with exit 2
+before anything starts (no run folder), and one that appears mid-series stops it (exit 3). No GPU, no driver: the real libnvidia-ml is never loaded.
 
 Usage: tools/afrtest/test_runners.py [--keep DIR]      SPDX-License-Identifier: MIT
 """
@@ -126,16 +127,20 @@ class Env:
         write(self.guard, GUARD)
         self.stop = os.path.join(self.testing, "GPU_STOP")
         self.cleared = os.path.join(self.testing, "GPU_SAMPLING_CLEARED")
+        self.in_vm = os.path.join(self.testing, "GPU1_IN_VM")
+        self.vm_only = os.path.join(self.testing, "GPU1_VM_ONLY")
         self.sys_pci = fake_sysfs(os.path.join(base, "sysfs"))
         self.fake_nvml = fake_nvml
         self.n = 0
 
-    def reset(self, stop=False, cleared=None):
-        for p in (self.stop, self.cleared):
+    def reset(self, stop=False, cleared=None, vm=None):
+        for p in (self.stop, self.cleared, self.in_vm, self.vm_only):
             if os.path.exists(p):
                 os.remove(p)
         if stop:
             write(self.stop, "test\n", 0o644)
+        if vm:
+            write(vm, "test\n", 0o644)
         if cleared is not None:
             write(self.cleared, cleared, 0o644)
 
@@ -266,6 +271,35 @@ run probe single --gpu gpu1 --steps 10 --frames 20 --warmup 2
         e.reset()
         r = e.run(P1 + [out("p1-bad")], {"GPU_SAMPLING": "gpu0"})
         check(r.rc == 2 and r.nvml_total() == 0 and not r.bench_runs, f"run_p1b_common gpu0: not a mode here, {r.describe()}")
+
+        # --- second GPU in (or kept for) a virtual machine: refused before anything starts
+        vm_why = "GPU1_IN_VM exists (the second GPU is in a virtual machine)"
+        e.reset(vm=e.in_vm)
+        r = e.run(F5 + [out("f5-vm")], {"SPLITS": "1:1"})
+        refused(e, r, "run_f5.sh while GPU1_IN_VM exists")
+        check(vm_why in r.out and not os.path.exists(out("f5-vm")),
+              "run_f5.sh while GPU1_IN_VM exists: says why (same wording as run-stage.sh), no run folder")
+        r = e.run(P1 + [out("p1-vm")])
+        refused(e, r, "run_p1b_common while GPU1_IN_VM exists")
+        check(vm_why in r.out and not os.path.exists(out("p1-vm")), "run_p1b_common while GPU1_IN_VM exists: says why, no run folder")
+        e.reset(vm=e.in_vm, cleared="1\n")
+        r = e.run(P1 + [out("p1-vm-1")], {"GPU_SAMPLING": "1"})
+        refused(e, r, "run_p1b_common 1 (cleared) while GPU1_IN_VM exists")
+        e.reset(vm=e.vm_only)
+        r = e.run(F5 + [out("f5-vmonly")], {"SPLITS": "1:1"})
+        refused(e, r, "run_f5.sh while GPU1_VM_ONLY exists")
+        check("GPU1_VM_ONLY exists (the second GPU is kept for a virtual machine)" in r.out
+              and not os.path.exists(out("f5-vmonly")), "run_f5.sh while GPU1_VM_ONLY exists: says why, no run folder")
+        e.reset()
+        seen = os.path.join(tmp, "prerun-seen")     # the file appears before the second run of the series
+        r = e.run(F5 + [out("f5-vm-mid")], {"SPLITS": "1:1",
+                  "O2G_PRERUN": f'if [ -e "{seen}" ]; then : > "{e.in_vm}"; fi; : > "{seen}"'})
+        check(r.rc == 3 and len(r.bench_runs) == 1 and len(r.guard) == 2 and "STOP: " in r.out and vm_why in r.out
+              and not os.path.exists(os.path.join(out("f5-vm-mid"), "6ms-gpu1")),
+              f"run_f5.sh, GPU1_IN_VM appears mid-series: the next run does not start (exit 3), {r.describe()}")
+        e.reset()
+        r = e.run(P1 + [out("p1-after-vm")])
+        check(r.rc == 0 and len(r.bench_runs) == 1, f"run_p1b_common after the file is gone: runs, {r.describe()}")
 
         # --- run-afr-compare.sh
         e.reset()

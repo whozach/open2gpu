@@ -43,7 +43,7 @@ The claims the series may support are fixed in advance in
 | Variable | Value |
 |---|---|
 | `O2G_GUARD` | `$T/tools/gpu-guard.sh` (pre and post around every run; post looks again 2 s and 10 s after the end) |
-| `O2G_STOP_FILE` | `$T/GPU_STOP` (no run starts while it exists) |
+| `O2G_STOP_FILE` | `$T/GPU_STOP` (no run starts while it exists; nor while `$T/GPU1_IN_VM` or `$T/GPU1_VM_ONLY` exists: the runner refuses with exit 2 before anything starts, or stops the series with exit 3 if one appears mid-series) |
 | `O2G_PRERUN` | `'[ -e "$T/IDLE_PAIR_READY" ] \|\| { echo "STOP: GPU pair not idle"; exit 3; }'` (checked before every run; a busy pair ends the series, never a headline number) |
 | `GPU_SAMPLING` | `none` (the default: no NVML call at all; utilisation, VRAM and power are not measured, the bus, journal and AER still are). `5`, `2` or `1` only if the test lead asks for second-GPU sampling and `$T/GPU_SAMPLING_CLEARED` holds that rate or a faster one (one word; missing = `5`). The runner refuses an uncleared rate, and any rate while the stop file exists, with exit 2 before any NVML call |
 | `GUARD_NVML` | unset (the runners set 0 under `none`: the guard makes no NVML query; else 1, spaced by `GUARD_NVML_GAP`, at least the sampling interval, and kept `GPU_SAMPLING` s from the sampler) |

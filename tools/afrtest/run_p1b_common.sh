@@ -1,6 +1,10 @@
 # Open2GPU: shared helpers for the afrtest runner scripts (sourced).
 # Env: O2G_GUARD (required: path to the team's GPU guard script),
 #      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
+#        Second GPU: these runs use it, so while GPU1_IN_VM (the second GPU is in a virtual
+#        machine) or GPU1_VM_ONLY (kept for one) exists next to the stop file, sourcing this file
+#        refuses with exit 2 before anything starts (no guard, no bench, no NVML call, no run
+#        folder); if one appears during a series, the next run does not start (exit 3).
 #      O2G_PRERUN,
 #      RAMP_S (1.5), IDLE_GAP (10), BENCH_IDLE_S (3: s the bench samples before each run), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
@@ -24,6 +28,16 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 B=${O2G_AFRTEST:-$ROOT/build/afrtest/afrtest}
 BENCH=${O2G_BENCH:-$ROOT/tools/bench/o2g-bench}
 export O2G_BENCH_PROCS=${O2G_BENCH_PROCS:-0}
+# Second GPU in (or kept for) a virtual machine: same files and wording as tools/layerprobe/run-stage.sh.
+gpu1_vm() {  # prints why the second GPU is not usable, or nothing
+  local t
+  [ -n "${O2G_STOP_FILE:-}" ] || return 0
+  t=$(dirname "$O2G_STOP_FILE")
+  if [ -e "$t/GPU1_IN_VM" ]; then echo "$t/GPU1_IN_VM exists (the second GPU is in a virtual machine)"; return; fi
+  if [ -e "$t/GPU1_VM_ONLY" ]; then echo "$t/GPU1_VM_ONLY exists (the second GPU is kept for a virtual machine)"; fi
+}
+GPU1_VM_WHY=$(gpu1_vm)
+[ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
 # GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited; docs/nvml-policy.md).
@@ -87,6 +101,8 @@ guard_pre() {  # dir: refuse to start (and end the series) unless the guard says
   [ -n "$GUARD" ] || { echo "FAILED: O2G_GUARD is not set (path to the GPU guard script) - stopping"; exit 3; }
   [ -n "$STOP_FILE" ] || { echo "FAILED: O2G_STOP_FILE is not set (crash watcher's stop file) - stopping"; exit 3; }
   [ ! -e "$STOP_FILE" ] || { echo "STOP: $STOP_FILE exists - no GPU run starts, stopping the series"; exit 3; }
+  GPU1_VM_WHY=$(gpu1_vm)
+  [ -z "$GPU1_VM_WHY" ] || { echo "STOP: $GPU1_VM_WHY - no GPU run starts, stopping the series"; exit 3; }
   mkdir -p "$1"
   "$GUARD" pre "$1" > "$1/guard.pre.txt" 2>&1 \
     || { echo "FAILED: guard refused to start $1 - stopping: $(tr '\n' ' ' < "$1/guard.pre.txt")"; exit 3; }

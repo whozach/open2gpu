@@ -7,6 +7,8 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 # GPU safety: run() from run_p1b_common.sh (guard around every run, idle gap, ramp).
+# Sourcing it comes first: while GPU1_IN_VM or GPU1_VM_ONLY exists next to the stop file it
+# refuses with exit 2 before this script makes its folder or starts anything.
 source "$(dirname "$0")/run_p1b_common.sh"
 OUT=$(realpath -m "${1:-$ROOT/build/f5}")
 mkdir -p "$OUT"
