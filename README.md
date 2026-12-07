@@ -39,6 +39,13 @@ Frame pacing: Open2GPU uses a fixed-tick pacer by default. A second pacer (`ema`
 
 **Warning: games with anti-cheat.** Open2GPU replaces or wraps graphics libraries (a modified DXVK and, later, other layers). Some anti-cheat systems treat modified graphics DLLs or extra layers as tampering, and your account may be banned. Use it at your own risk. Open2GPU does not hide from, spoof or bypass anti-cheat, and it still loads in games that have it: the decision is yours. If a game's rules or its anti-cheat vendor say third-party graphics layers are not allowed, don't use it there.
 
+Also:
+
+- A game with anti-cheat may refuse to start or kick you, not only ban you.
+- This applies to single-player games with an online part too.
+- Open2GPU is not tested with any game that has anti-cheat, and no anti-cheat vendor has approved it.
+- Vanguard, Ricochet and EA Javelin have no Linux support; on Linux, use Open2GPU only with games without anti-cheat.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) (build, tests, rules for changes) and

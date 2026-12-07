@@ -76,6 +76,13 @@ Rebuild after a change: `nice -n 10 ninja -C build.win64 install` (same for `bui
 
 ## 5. Using the build
 
+**Anti-cheat:** read the [warning](../README.md#warning) before you put these DLLs into any game. In short:
+
+- A game with anti-cheat may refuse to start or kick you, not only ban you.
+- This applies to single-player games with an online part too.
+- Open2GPU is not tested with any game that has anti-cheat, and no anti-cheat vendor has approved it.
+- Vanguard, Ricochet and EA Javelin have no Linux support; on Linux, use Open2GPU only with games without anti-cheat.
+
 - **Proton/Wine:** put our `d3d11.dll` and `dxgi.dll` next to the game's `.exe` and set
   `WINEDLLOVERRIDES="d3d11,dxgi=n"`, or copy them into the prefix's
   `drive_c/windows/system32`. Proton Experimental ships its own DXVK (3.1.1-based); with

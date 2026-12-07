@@ -35,6 +35,13 @@ tools/app/install.sh --uninstall   # removes those three files; profiles and run
 
 The menu entry points at this folder; run the installer again if the folder moves.
 
+**Anti-cheat:** read the [warning](../../README.md#warning) before you launch a game through the app. In short:
+
+- A game with anti-cheat may refuse to start or kick you, not only ban you.
+- This applies to single-player games with an online part too.
+- Open2GPU is not tested with any game that has anti-cheat, and no anti-cheat vendor has approved it.
+- Vanguard, Ricochet and EA Javelin have no Linux support; on Linux, use Open2GPU only with games without anti-cheat.
+
 ## First steps
 
 1. **Settings:** set the DXVK build folder (our `d3d11.dll` and `dxgi.dll`, the fork's
