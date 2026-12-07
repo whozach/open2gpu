@@ -117,15 +117,41 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
 - With `--watch-port`, a side watch writes the port's link speed and width
   once a second (never GPU1's own) and follows the kernel journal.
-- The run folder gets `run.log` (stage, commit, gamescope version, command,
-  `guard_pre`, `rc`, `guard`), `probe.log`, the probe's JSON and CSV, and the
-  side-watch logs. The runner holds the GPU slot; the script does not take it.
+- The run folder gets `run.log`, `stage.json`, `probe.log`, the probe's JSON
+  and CSV, and the side-watch logs. The runner holds the GPU slot; the script
+  does not take it.
+- What was run and when, recorded in the folder (no file times needed, so it
+  survives a copy):
+  - `run.log`: `stage=`, `commit=` (`--commit`, else the script's git),
+    `probe_commit=`, `probe_sha256=`, `layer_commit=`, `layer_sha256=`,
+    `gamescope_version=`, `start_utc=`, `command:`, `guard_pre=`,
+    `probe_start_utc=`, `probe_end_utc=`, `rc=` (or `hung`), `end_utc=`,
+    `guard=`.
+  - `stage.json` (`"format":"o2g-run-stage","version":1`): the same plus the
+    arguments, with `times` (`stageStartUtc`, `probeStartUtc`, `probeEndUtc`,
+    `stageEndUtc`, each also as `...UnixMs`) and `result` (`guardPre`, `rc`,
+    `probeEnded`, `guard`). Written when the stage starts and again when it
+    ends; a stage stopped half-way leaves the first, with its end times null.
+    The gap between two stages is the next one's `stageStartUnixMs` minus
+    this one's `stageEndUnixMs`.
+  - The commits are read from the files that run: the probe and the layer
+    keep `o2g-source-commit=<commit>` as one string (`layer/src/source_commit.h`;
+    the build writes the hash of HEAD, `-dirty` when tracked files differ,
+    `unknown` without git). The layer's library is the one its manifest in
+    `--layer-dir` names. `none`: a build from before the stamp (or a library
+    the manifest names without a path). The probe's JSON (`build.commit`) and
+    the layer's dump (`layer.build.commit`) carry the same commit.
 
 `run_stage_test.sh` (ctest `layer_run_stage`) checks it with stand-ins for
 gamescope, the probe and the guard: every stage's dry run (nothing started or
 written, no layer variable before gamescope's `--`, TERM only), the refusals,
-the environment gamescope and the probe really get, and a probe that ignores
-TERM (one TERM, then `STOP`, no other signal).
+the environment gamescope and the probe really get, a probe that ignores
+TERM (one TERM, then `STOP`, no other signal), and the record: the commits
+and hashes read from the stand-ins' files, `stage.json` parsed (quotes and a
+backslash in the gamescope version), the times in order and matching their
+milliseconds, the probe's run time and the gap to the next stage measured
+from the records, a copied folder, a hung probe and a guard that stops the
+stage before the probe.
 
 ## Tests (no GPU)
 
