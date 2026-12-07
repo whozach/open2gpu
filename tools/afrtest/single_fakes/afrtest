@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# FAKE afrtest for run_single_gpu.sh tests and the single-GPU rehearsal: runs o2g_simrun ($O2G_FAKE_SIMRUN) with the
+# same arguments plus simulation settings taken from the run (cost from --steps, seed from the run folder name,
+# arm B = OPEN2GPU_AFR=1 costs more), and prints a loader line for the layer when the loader would load it.
+# Test switches (files in $O2G_FAKE_T): AFR_RC (exit code), AFR_SLEEP (s before the run), AFR_IGNORE_TERM.
+# SPDX-License-Identifier: MIT
+T=${O2G_FAKE_T:?}
+steps= out=
+args=("$@")
+while [ $# -gt 0 ]; do case $1 in --steps) steps=$2; shift 2 ;; --out) out=$2; shift 2 ;; *) shift ;; esac; done
+echo "afrtest AFR=${OPEN2GPU_AFR:-} ${out#*/series/}" >> "$T/calls.log"
+echo "$$" >> "$T/afr_started"   # tests wait for this before changing anything "during a run"
+case $steps in 291) ci=0 pct=9 jit=0.25 ;; 584) ci=1 pct=5.5 jit=0.03 ;; 1169) ci=2 pct=5 jit=0.03 ;; *) ci=3 pct=5 jit=0.03 ;; esac
+run=$(basename "$(dirname "$out")"); stage=$(basename "$(dirname "$(dirname "$out")")")
+i=$((10#$(echo "$run" | sed -n 's/^r\([0-9][0-9]\).*/\1/p')))
+if [ "$stage" = g3 ]; then seed=$((1000 * ci + i)); else seed=$((1000 * ci + 100 + 2 * i)); fi
+if [ "${OPEN2GPU_AFR:-}" = 1 ]; then seed=$((seed + 1)); else pct=5; fi
+if [ "${VK_LOADER_DEBUG:-}" = layer ]; then
+  echo "SIMULATED loader output"
+  if [ "${OPEN2GPU_AFR:-}" = 1 ] && ls "${VK_ADD_IMPLICIT_LAYER_PATH:-/nonexistent}"/*.json >/dev/null 2>&1; then
+    echo 'LAYER: Insert instance layer "VK_LAYER_OPEN2GPU_afr" (simulated)'
+  fi
+fi
+[ -e "$T/AFR_IGNORE_TERM" ] && trap '' TERM
+if [ -e "$T/AFR_SLEEP" ]; then sleep "$(cat "$T/AFR_SLEEP")" & wait $! 2>/dev/null; while [ -e "$T/AFR_IGNORE_TERM" ]; do sleep 0.2; done; fi
+[ -e "$T/AFR_RC" ] && exit "$(cat "$T/AFR_RC")"
+exec "${O2G_FAKE_SIMRUN:?}" "${args[@]}" --sim-desktop-pct "$pct" --sim-jitter "$jit" --sim-seed "$seed"

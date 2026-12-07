@@ -69,7 +69,7 @@ different commit are a separate series).
 cmake --build build/afrtest && ctest --test-dir build/afrtest
 ```
 
-Pass: all 26 tests pass (list in [docs/testing.md](../../docs/testing.md)),
+Pass: all 27 tests pass (list in [docs/testing.md](../../docs/testing.md)),
 among them `afrtest_rehearsal`, which runs every runner of this plan end to
 end on simulated timings and checks every report refuses the result. Then the
 real binary's settings, with the Vulkan loader pointed at no driver:

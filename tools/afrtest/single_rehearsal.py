@@ -1,43 +1,48 @@
 #!/usr/bin/env python3
-"""Open2GPU: a SIMULATED single-GPU overhead series (G3 + G5 layout of single_report.py) from o2g_simrun,
-for rehearsing the report and checking that independent readers give the same numbers. No GPU, no driver.
-Every run folder is marked SIMULATED (o2g_simrun writes it); every report refuses it as evidence.
+"""Open2GPU: a SIMULATED single-GPU overhead series, written by the real runner (run_single_gpu.sh) with the fake
+team tools and the fake afrtest of single_fakes/ (o2g_simrun underneath). Used to rehearse the runner and the
+report, and to check that independent readers give the same numbers. No GPU, no driver, no real guard.
+Every run folder is marked SIMULATED (o2g_simrun writes it), and so is the series; every report refuses it.
 
 usage: single_rehearsal.py PATH/TO/o2g_simrun OUTDIR
   6ms:  arm B costs about +3.8% (--sim-desktop-pct 9 against 5) with a +-25% jitter: an overhead in noise.
   12ms: arm B costs about +0.5% (--sim-desktop-pct 5.5 against 5): a small overhead.
   24ms: arm B costs the same as A: no overhead.
-G5 runs in ABBA order (pair 1 A then B, pair 2 B then A, ...); seeds are fixed, so the series is reproducible.
-The guard files and the loader log are written by this script (guard rc 0, no VM, layer inserted in B only):
-they stand in for the real runner's files, and the folder is SIMULATED.
+Seeds come from the run folder names (single_fakes/afrtest), so the series is reproducible.
 SPDX-License-Identifier: MIT
 """
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
-COSTS = {"6ms": (291, "9", "0.25"), "12ms": (584, "5.5", "0.03"), "24ms": (1169, "5", "0.03")}
-FIXED = ["--gpu", "gpu0", "--frames", "2000", "--warmup", "60", "--inflight", "2", "--ramp-s", "1.5"]
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAKES = os.path.join(HERE, "single_fakes")
 
 
-def one(sim, run, steps, pct, jit, seed, arm):
-    os.makedirs(run, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("O2G_", "VK_"))}
-    env.update({"VK_DRIVER_FILES": "/nonexistent/none.json", "VK_ICD_FILENAMES": "/nonexistent/none.json",
-                "VK_LOADER_LAYERS_DISABLE": "~all~"})
-    p = subprocess.run([sim, *FIXED, "--steps", str(steps), "--sim-desktop-pct", pct, "--sim-jitter", jit, "--sim-seed", str(seed),
-                        "--out", os.path.join(run, "app")], env=env, capture_output=True, text=True, timeout=120)
-    if p.returncode != 0:
-        raise SystemExit(f"o2g_simrun failed for {run}: {p.stdout[-400:]}{p.stderr[-400:]}")
-    with open(os.path.join(run, "guard.rc"), "w") as f:
-        f.write("guard rc=0\n")
-    with open(os.path.join(run, "guard.vm_running"), "w") as f:
-        f.write("no\n")
-    if arm in "ab":
-        with open(os.path.join(run, "loader.log"), "w") as f:
-            f.write("SIMULATED loader log (written by single_rehearsal.py)\n")
-            if arm == "b":
-                f.write('LAYER: Insert instance layer "VK_LAYER_OPEN2GPU_afr" (simulated)\n')
+def fake_testing(tmp):
+    """A testing folder with the fake team tools and a layer folder with one manifest."""
+    t = os.path.join(tmp, "testing")
+    shutil.copytree(os.path.join(FAKES, "tools"), os.path.join(t, "tools"))
+    layer = os.path.join(tmp, "layer")
+    os.makedirs(layer)
+    with open(os.path.join(layer, "o2g_layer.json"), "w") as f:
+        f.write('{"file_format_version": "1.0.0", "layer": {"name": "VK_LAYER_OPEN2GPU_afr", '
+                '"library_path": "libo2g_afr_layer.so"}}\n')
+    with open(os.path.join(layer, "libo2g_afr_layer.so"), "w") as f:
+        f.write("SIMULATED layer library stand-in\n")
+    return t, layer
+
+
+def runner_env(t, layer, sim, **extra):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("O2G_", "VK_", "OPEN2GPU_", "DISABLE_OPEN2GPU", "GPU_SAMPLING", "GUARD_"))}
+    env.update({"O2G_TESTING": t, "O2G_SLOT_OWNER": "rehearsal", "O2G_LAYER_PATH": layer,
+                "O2G_AFRTEST": os.path.join(FAKES, "afrtest"), "O2G_FAKE_SIMRUN": sim, "O2G_FAKE_T": t,
+                "IDLE_GAP": "0", "VK_DRIVER_FILES": "/nonexistent/none.json", "VK_ICD_FILENAMES": "/nonexistent/none.json"})
+    env.update(extra)
+    return env
 
 
 def main():
@@ -48,18 +53,18 @@ def main():
     if os.path.exists(out):
         print(f"{out} exists: give a new folder")
         return 64
-    for ci, (cost, (steps, b_pct, jit)) in enumerate(COSTS.items()):
-        base = os.path.join(out, cost)
-        for i in range(1, 11):
-            one(sim, os.path.join(base, "g3", f"r{i:02d}"), steps, "5", jit, 1000 * ci + i, "g")
-        for i in range(1, 11):
-            order = "ab" if i % 2 else "ba"
-            for arm in order:
-                pct = b_pct if arm == "b" else "5"
-                one(sim, os.path.join(base, "g5", f"r{i:02d}-{arm}"), steps, pct, jit, 1000 * ci + 100 + 2 * i + (arm == "b"), arm)
+    with tempfile.TemporaryDirectory() as tmp:
+        t, layer = fake_testing(tmp)
+        env = runner_env(t, layer, sim)
+        for cost in ("6ms", "12ms", "24ms"):
+            p = subprocess.run(["bash", os.path.join(HERE, "run_single_gpu.sh"), "--cost", cost, "--stage", "both",
+                                "--out", out], env=env, capture_output=True, text=True, timeout=900)
+            if p.returncode != 0:
+                print(f"run_single_gpu.sh {cost} failed (exit {p.returncode}):\n{p.stdout[-1500:]}{p.stderr[-800:]}")
+                return 1
     with open(os.path.join(out, "SIMULATED"), "w") as f:
-        f.write("single-GPU overhead rehearsal from o2g_simrun: simulated timings, never evidence\n")
-    print(f"wrote {out} (3 costs x 30 runs, SIMULATED)")
+        f.write("single-GPU overhead rehearsal: run_single_gpu.sh with fake team tools and o2g_simrun; never evidence\n")
+    print(f"wrote {out} (3 costs x 30 runs through run_single_gpu.sh, SIMULATED)")
     return 0
 
 

@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Open2GPU single-GPU runner: G3 (noise gate N0) and G5 (layer pass-through overhead, ABBA) of the single-GPU
+# runbook. Writes verdict INPUTS only (run folders); tools/afrtest/single_report.py reads them. GPU0 only, no AFR.
+#
+# Usage: tools/afrtest/run_single_gpu.sh --cost 6ms|12ms|24ms --stage g3|g5|both --out SERIES [--dry-run]
+#   Layout: SERIES/<cost>/g3/r01..r10 (A-arm command), SERIES/<cost>/g5/rNN-a, rNN-b (ABBA: r01 a,b; r02 b,a; ...)
+#   --dry-run prints every check, command and environment and runs nothing (no slot, no guard, no afrtest).
+# Env:
+#   O2G_TESTING      (required) the team's testing folder: tools/single-gpu-refuse.sh, tools/gpu-guard.sh,
+#                    tools/gpu-slot.sh (they read GPU_STOP, GPU1_IN_VM and the game check themselves)
+#   O2G_SLOT_OWNER   (required) the name the slot lock is taken under
+#   O2G_LAYER_PATH   (required) folder of the layer's manifest: VK_ADD_IMPLICIT_LAYER_PATH in BOTH arms; the
+#                    loader loads the layer only where OPEN2GPU_AFR=1 (arm B)
+#   O2G_AFRTEST      afrtest binary (default build/afrtest/afrtest)
+#   O2G_DESKTOP_SHARED  yes|no (default yes: GPU0 drives the desktop), recorded in run-meta.json
+#   O2G_PRERUN       optional command run before every run (non-zero ends the series with its exit code)
+#   IDLE_GAP         s of idle between runs, after the guard's post returned (default 10)
+#   RUN_TIMEOUT_S    s a run may take before it gets ONE TERM (default 300); still alive 30 s later = stuck:
+#                    the runner stops (exit 3) and leaves it (never kill -9)
+#   GUARD_NVML, GUARD_NVML_GAP  passed to the guard unchanged
+# Per run: single-gpu-refuse.sh (RUN_KIND=perf) -> gpu-guard.sh pre -> afrtest in the background ->
+#   gpu-guard.sh watch <run> <pid> & (a game appearing: guard.invalid, the guard sends one TERM) ->
+#   gpu-guard.sh post -> guard.rc, run-meta.json, loader.log (the run's whole output, VK_LOADER_DEBUG=layer).
+# The fixed command (runbook): afrtest --gpu gpu0 --pacer off --steps S --frames 2000 --warmup 60 --inflight 2
+#   --ramp-s 1.5 --out <run>/app; arm B adds OPEN2GPU_AFR=1 to the environment, nothing else differs.
+# No NVML sampling of its own (GPU_SAMPLING other than none is refused). The environment must not set what
+# would change a run: O2G_PACER*, O2G_GPU0/1, OPEN2GPU_*, DISABLE_OPEN2GPU_AFR, VK_INSTANCE_LAYERS,
+# VK_LOADER_LAYERS_*, VK_ADD_IMPLICIT_LAYER_PATH, VK_IMPLICIT_LAYER_PATH, VK_LOADER_DEBUG.
+# Exit: 0 done; 1 a run's program failed; 2 refused (single-gpu rule, environment, sampling); 3 stopped
+#   (GPU_STOP, guard pre or post rc >= 3, a game or VM mark, timeout, slot held, tools missing);
+#   4 a game is running (slot busy: queue the series); 64 usage or the stage folder exists (no re-runs).
+# SPDX-License-Identifier: MIT
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+COST= STAGE=both OUT= DRY=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cost) COST=${2:-}; shift 2 ;;
+    --stage) STAGE=${2:-}; shift 2 ;;
+    --out) OUT=${2:-}; shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 64 ;;
+  esac
+done
+case $COST in 6ms) STEPS=291 ;; 12ms) STEPS=584 ;; 24ms) STEPS=1169 ;; *) echo "--cost must be 6ms|12ms|24ms" >&2; exit 64 ;; esac
+case $STAGE in g3|g5|both) ;; *) echo "--stage must be g3|g5|both" >&2; exit 64 ;; esac
+[ -n "$OUT" ] || { echo "--out SERIES is required" >&2; exit 64; }
+OUT=$(realpath -m "$OUT")
+B=${O2G_AFRTEST:-$ROOT/build/afrtest/afrtest}
+T=${O2G_TESTING:-}
+OWNER=${O2G_SLOT_OWNER:-}
+LAYER_PATH=${O2G_LAYER_PATH:-}
+DESKTOP=${O2G_DESKTOP_SHARED:-yes}
+IDLE_GAP=${IDLE_GAP:-10}
+RUN_TIMEOUT_S=${RUN_TIMEOUT_S:-300}
+
+# --- checks that need nothing started
+bad_env=()
+for v in O2G_PACER O2G_PACER_HZ O2G_PACER_DIV O2G_GPU0 O2G_GPU1 DISABLE_OPEN2GPU_AFR VK_INSTANCE_LAYERS \
+         VK_ADD_IMPLICIT_LAYER_PATH VK_IMPLICIT_LAYER_PATH VK_LOADER_DEBUG; do
+  [ -z "${!v+x}" ] || bad_env+=("$v")
+done
+while IFS= read -r v; do [ -n "$v" ] && bad_env+=("$v"); done < <(compgen -e | grep -E '^(OPEN2GPU_|VK_LOADER_LAYERS_)' || true)
+case ${GPU_SAMPLING:-none} in none) ;; *) echo "REFUSED: GPU_SAMPLING=$GPU_SAMPLING: this runner samples nothing (none only)"; exit 2 ;; esac
+case $DESKTOP in yes|no) ;; *) echo "O2G_DESKTOP_SHARED must be yes|no" >&2; exit 64 ;; esac
+case $IDLE_GAP$RUN_TIMEOUT_S in *[!0-9]*) echo "IDLE_GAP and RUN_TIMEOUT_S are whole seconds" >&2; exit 64 ;; esac
+
+runs=()   # stage name arm
+if [ "$STAGE" != g5 ]; then for i in $(seq 1 10); do runs+=("g3 $(printf 'r%02d' "$i") a"); done; fi
+if [ "$STAGE" != g3 ]; then
+  for i in $(seq 1 10); do
+    n=$(printf 'r%02d' "$i")
+    if [ $((i % 2)) -eq 1 ]; then runs+=("g5 $n-a a" "g5 $n-b b"); else runs+=("g5 $n-b b" "g5 $n-a a"); fi
+  done
+fi
+cmd_for() { echo "--gpu gpu0 --pacer off --steps $STEPS --frames 2000 --warmup 60 --inflight 2 --ramp-s 1.5 --out $1/app"; }
+arm_env() { # arm -> ENVW, the environment of that arm (the only difference between A and B: OPEN2GPU_AFR=1)
+  ENVW=(RUN_KIND=perf GPU_SAMPLING=none VK_LOADER_DEBUG=layer "VK_ADD_IMPLICIT_LAYER_PATH=$LAYER_PATH")
+  if [ "$1" = b ]; then ENVW+=(OPEN2GPU_AFR=1); fi
+}
+
+if [ "$DRY" = 1 ]; then
+  echo "DRY RUN: nothing is started, no slot, no guard, no afrtest"
+  echo "series: $OUT/$COST ($STAGE), steps $STEPS, ${#runs[@]} runs, idle gap ${IDLE_GAP} s, timeout ${RUN_TIMEOUT_S} s"
+  [ ${#bad_env[@]} -eq 0 ] || echo "WOULD REFUSE (exit 2): the environment sets ${bad_env[*]}"
+  for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do [ -n "${!v:-}" ] || echo "WOULD STOP (exit 3): $v is not set"; done
+  [ -x "$B" ] || echo "WOULD STOP (exit 3): $B is not executable"
+  for s in g3 g5; do [ "$STAGE" = both ] || [ "$STAGE" = "$s" ] || continue
+    [ ! -e "$OUT/$COST/$s" ] || echo "WOULD REFUSE (exit 64): $OUT/$COST/$s exists (no re-runs into a series)"; done
+  echo "slot: $T/tools/gpu-slot.sh take ${OWNER:-<owner>}   (released at the end)"
+  for r in "${runs[@]}"; do
+    read -r s n a <<<"$r"
+    run="$OUT/$COST/$s/$n"
+    echo "--- $s/$n (arm $a)"
+    [ -z "${O2G_PRERUN:-}" ] || echo "  prerun: $O2G_PRERUN"
+    arm_env "$a"
+    echo "  env ${ENVW[*]} $T/tools/single-gpu-refuse.sh $(cmd_for "$run")"
+    echo "  $T/tools/gpu-guard.sh pre $run"
+    echo "  env ${ENVW[*]} $B $(cmd_for "$run") > $run/loader.log 2>&1 &"
+    echo "  $T/tools/gpu-guard.sh watch $run <pid> &"
+    echo "  $T/tools/gpu-guard.sh post $run   -> $run/guard.rc, $run/run-meta.json"
+  done
+  exit 0
+fi
+
+[ ${#bad_env[@]} -eq 0 ] || { echo "REFUSED: the environment sets ${bad_env[*]} (would change a run); nothing started"; exit 2; }
+for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do
+  [ -n "${!v:-}" ] || { echo "STOP: $v is not set; nothing started"; exit 3; }
+done
+for f in single-gpu-refuse.sh gpu-guard.sh gpu-slot.sh; do
+  [ -x "$T/tools/$f" ] || { echo "STOP: $T/tools/$f missing or not executable; nothing started"; exit 3; }
+done
+[ -d "$LAYER_PATH" ] || { echo "STOP: O2G_LAYER_PATH $LAYER_PATH is not a folder; nothing started"; exit 3; }
+[ -x "$B" ] || { echo "STOP: $B is not executable (build first); nothing started"; exit 3; }
+for s in g3 g5; do
+  [ "$STAGE" = both ] || [ "$STAGE" = "$s" ] || continue
+  [ ! -e "$OUT/$COST/$s" ] || { echo "REFUSED: $OUT/$COST/$s exists (no re-runs into a series; use a new SERIES)"; exit 64; }
+done
+[ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists; nothing started"; exit 3; }
+
+# What every run records: one build for the whole series (single_report.py checks they are equal).
+COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
+[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || COMMIT="$COMMIT-dirty"
+AFR_SHA=$(sha256sum "$B" | cut -d' ' -f1)
+LAYER_SHA=$(python3 -I - "$LAYER_PATH" <<'EOF'
+import hashlib, json, os, sys
+d = sys.argv[1]
+h = hashlib.sha256()
+for name in sorted(os.listdir(d)):
+    p = os.path.join(d, name)
+    if not (os.path.isfile(p) and name.endswith(".json")):
+        continue
+    h.update(name.encode() + b"\n" + open(p, "rb").read())
+    try:
+        lib = json.load(open(p)).get("layer", {}).get("library_path", "")
+    except (OSError, ValueError, AttributeError):
+        lib = ""
+    lp = os.path.join(d, lib) if lib else ""
+    h.update(b"lib\n" + (open(lp, "rb").read() if lp and os.path.isfile(lp) else b"(none)"))
+print(h.hexdigest())
+EOF
+)
+
+SLOT=0
+release() { [ "$SLOT" = 1 ] && "$T/tools/gpu-slot.sh" release "$OWNER" >/dev/null 2>&1; SLOT=0; }
+trap release EXIT
+src=0; slot_out=$("$T/tools/gpu-slot.sh" take "$OWNER" 2>&1) || src=$?
+case $src in
+  0) SLOT=1 ;;
+  4) echo "$slot_out (queued; nothing started)"; exit 4 ;;
+  *) echo "STOP: slot not taken (rc $src): $slot_out"; exit 3 ;;
+esac
+echo "slot taken by $OWNER; series $OUT/$COST ($STAGE), commit $COMMIT"
+
+LAST_END=0
+for r in "${runs[@]}"; do
+  read -r s n a <<<"$r"
+  run="$OUT/$COST/$s/$n"
+  w=$(( LAST_END + IDLE_GAP - $(date +%s) ))
+  [ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || sleep "$w"
+  [ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists - stopping before $s/$n"; exit 3; }
+  if [ -n "${O2G_PRERUN:-}" ]; then
+    prc=0; ( eval "$O2G_PRERUN" ) || prc=$?
+    [ "$prc" = 0 ] || { echo "STOP: O2G_PRERUN ended with $prc before $s/$n"; exit "$prc"; }
+  fi
+  read -r -a cmd <<<"$(cmd_for "$run")"
+  arm_env "$a"
+  rrc=0; rout=$(env "${ENVW[@]}" "$T/tools/single-gpu-refuse.sh" "${cmd[@]}" 2>&1) || rrc=$?
+  [ "$rrc" = 0 ] || { echo "REFUSED before $s/$n: $rout"; exit 2; }
+  mkdir -p "$run"
+  grc=0; env RUN_KIND=perf "$T/tools/gpu-guard.sh" pre "$run" > "$run/guard.pre.txt" 2>&1 || grc=$?
+  [ "$grc" = 0 ] || { echo "STOP: guard pre refused $s/$n (rc $grc): $(tr '\n' ' ' < "$run/guard.pre.txt")"; exit 3; }
+  t0=$(date +%s.%N)
+  env "${ENVW[@]}" "$B" "${cmd[@]}" > "$run/loader.log" 2>&1 &
+  pid=$!
+  env RUN_KIND=perf "$T/tools/gpu-guard.sh" watch "$run" "$pid" > "$run/guard.watch.txt" 2>&1 &
+  wpid=$!
+  start=$SECONDS termed=0 stuck=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$termed" = 0 ] && [ $((SECONDS - start)) -ge "$RUN_TIMEOUT_S" ]; then
+      termed=1; echo "timeout after ${RUN_TIMEOUT_S} s" > "$run/timeout"
+      [ -e "$run/guard.invalid" ] || kill -TERM "$pid" 2>/dev/null   # one TERM, and none if the watch sent one
+      tstart=$SECONDS
+    fi
+    if [ "$termed" = 1 ] && [ $((SECONDS - tstart)) -ge 30 ]; then stuck=1; break; fi
+    sleep 0.2
+  done
+  if [ "$stuck" = 1 ]; then
+    echo "STOP: afrtest (pid $pid) still runs 30 s after its TERM; left as it is (no kill -9): tell the test lead"
+    echo "stuck after TERM" > "$run/STOP"
+    SLOT=0   # keep the slot lock: nothing else may start while it runs
+    exit 3
+  fi
+  arc=0; wait "$pid" || arc=$?
+  wrc=0; wait "$wpid" || wrc=$?
+  t1=$(date +%s.%N)
+  prc=0; env RUN_KIND=perf "$T/tools/gpu-guard.sh" post "$run" > "$run/guard.post.txt" 2>&1 || prc=$?
+  echo "guard rc=$prc" > "$run/guard.rc"
+  LAST_END=$(date +%s)
+  python3 -I - "$run/run-meta.json" <<EOF
+import json, sys
+json.dump({"exit_code": $arc, "kind": "perf", "arm": "$a", "stage": "$s", "cost": "$COST", "steps": $STEPS,
+           "commit": "$COMMIT", "afrtest_sha256": "$AFR_SHA", "layer_sha256": "$LAYER_SHA",
+           "desktop_shared": "$DESKTOP", "watch_rc": $wrc, "timeout": bool($termed),
+           "t_start": $t0, "t_end": $t1, "command": "$(cmd_for "$run")", "env": "${ENVW[*]}"},
+          open(sys.argv[1], "w"), indent=1)
+EOF
+  echo "$s/$n arm $a: exit $arc, guard post rc $prc"
+  if [ "$prc" -ge 3 ]; then echo "STOP: guard post rc $prc after $s/$n: $(tr '\n' ' ' < "$run/guard.post.txt")"; exit 3; fi
+  if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then echo "STOP: $s/$n marked invalid ($(cat "$run/guard.invalid" 2>/dev/null)); the series stops"; exit 3; fi
+  if [ "$termed" = 1 ]; then echo "STOP: $s/$n timed out"; exit 3; fi
+  if [ "$arc" != 0 ]; then echo "FAILED: $s/$n exit $arc (see $run/loader.log); the series stops"; exit 1; fi
+done
+echo "done: $OUT/$COST ($STAGE), ${#runs[@]} runs; verdict inputs only (tools/afrtest/single_report.py reads them)"

@@ -57,17 +57,28 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("N0 ignored", "if not n0_ok or hi - lo > 2 * margin:", "if hi - lo > 2 * margin:"),
     ("interval width ignored", "if not n0_ok or hi - lo > 2 * margin:", "if not n0_ok:"),
     ("upper end not tested", "if hi > margin:", "if False:"),
-    ("difference relative to B", '100.0 * (got["b"][m] - got["a"][m]) / got["a"][m]', '100.0 * (got["b"][m] - got["a"][m]) / got["b"][m]'),
-    ("N0 spread over the mean", "spread = 100.0 * (max(vals) - min(vals)) / median(vals)",
-     "spread = 100.0 * (max(vals) - min(vals)) / (sum(vals) / len(vals))"),
-    ("N0 gate inclusive of a failed spread", "n0_ok = spread < N0_GATES[m]", "n0_ok = True"),
+    ("difference relative to B", '100.0 * (b[m] - a[m]) / a[m]', '100.0 * (b[m] - a[m]) / b[m]'),
+    ("N0 spread over the mean", "return 100.0 * (max(vals) - min(vals)) / median(vals)",
+     "return 100.0 * (max(vals) - min(vals)) / (sum(vals) / len(vals))"),
+    ("N0 gate always passes", "n0_ok = s3 < N0_GATES[m] and sa < N0_GATES[m]", "n0_ok = True"),
+    ("N0 on the G5 A-runs ignored", "n0_ok = s3 < N0_GATES[m] and sa < N0_GATES[m]", "n0_ok = s3 < N0_GATES[m]"),
     ("B without the layer accepted", 'if arm == "b" and not inserted:', "if False:"),
-    ("A with the layer accepted", 'if arm == "a" and named:', "if False:"),
+    ("an A-arm run with the layer accepted", 'if arm != "b" and named:', "if False:"),
     ("a running VM accepted", 'if vm != "no":', "if False:"),
+    ("VM state at the end ignored", 'for name in ("guard.vm_running", "guard.vm_running.post"):', 'for name in ("guard.vm_running",):'),
     ("marks ignored", 'for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):', "for mark in ():"),
     ("guard rc 3 accepted", "if g not in (0, 2):", "if g > 3:"),
     ("config not checked", "        if not same:\n            return f\"config", "        if False:\n            return f\"config"),
-    ("replacement runs accepted", "if name not in want5:", "if False:"),
+    ("a failed program accepted", "    if rc != 0:\n        return f\"exit code", "    if False:\n        return f\"exit code"),
+    ("a missing exit code accepted", "    if not isinstance(rc, int) or isinstance(rc, bool):\n        return \"exit code not recorded\"",
+     "    if False:\n        return \"exit code not recorded\""),
+    ("run kind ignored", 'if meta.get("kind") != "perf":', "if False:"),
+    ("desktop tag ignored", 'if meta.get("desktop_shared") not in ("yes", "no"):', "if False:"),
+    ("two builds in one series accepted", "if len(seen) > 1:", "if False:"),
+    ("replacement runs accepted", "            if name not in want:", "            if False:"),
+    ("6ms always a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if True:"),
+    ("6ms never a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if c in VERDICT_COSTS:"),
+    ("a verdict scene may be missing", "    elif missing:", "    elif False:"),
     ("simulated input not refused", "if sim and not allow_sim:", "if False:"),
     ("simulated rules give a verdict", "        rc = 8\n", "        pass\n"),
     ("counted frames from frames-detail.csv", "t = [pres[x] for x in counted]", "t = [pres[x] for x in sorted(pres)]"),
@@ -78,17 +89,30 @@ def mutants(sim):
     src = open(os.path.join(HERE, "single_report.py")).read()
     survivors = []
     with tempfile.TemporaryDirectory() as tmp:
-        for f in ("single_report.py", "single_rehearsal.py", "test_single_report.py"):
+        for f in ("single_report.py", "single_rehearsal.py", "test_single_report.py", "run_single_gpu.sh"):
             shutil.copy(os.path.join(HERE, f), tmp)
+        shutil.copytree(os.path.join(HERE, "single_fakes"), os.path.join(tmp, "single_fakes"))
 
-        def run(text):
+        series = os.path.join(tmp, "series")
+        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_rehearsal.py"), sim, series],
+                           capture_output=True, text=True, timeout=600)
+        if p.returncode != 0:
+            print(f"single_rehearsal.py failed: {p.stdout[-800:]}{p.stderr[-800:]}")
+            return 1
+        env = dict(os.environ, O2G_TEST_SINGLE_SERIES=series)
+
+        def run(text, show=False):
             with open(os.path.join(tmp, "single_report.py"), "w") as f:
                 f.write(text)
-            return subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_report.py"), sim],
-                                  capture_output=True, text=True, timeout=900).returncode
+            q = subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_report.py"), sim],
+                               capture_output=True, text=True, timeout=900, env=env)
+            if show:
+                print("\n".join(x for x in (q.stdout + q.stderr).splitlines() if not x.startswith("ok"))[-3000:])
+            return q.returncode
 
         if run(src) != 0:
-            print("the unmutated report does not pass")
+            print("the unmutated report does not pass in the copy:")
+            run(src, show=True)
             return 1
         for name, old, new in MUTANTS:
             if src.count(old) != 1:
@@ -134,14 +158,20 @@ def main():
     tmp = tempfile.mkdtemp(prefix="o2g-single-")
     try:
         base = os.path.join(tmp, "base")
-        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_rehearsal.py"), sim, base],
-                           capture_output=True, text=True, timeout=600)
-        check(p.returncode == 0, f"single_rehearsal.py wrote a series: {p.stdout.strip()[-200:]}")
+        pre = os.environ.get("O2G_TEST_SINGLE_SERIES")  # the mutation check builds the series once for every mutant
+        if pre:
+            shutil.copytree(pre, base)
+            check(True, "the series built once by the mutation check")
+        else:
+            p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_rehearsal.py"), sim, base],
+                               capture_output=True, text=True, timeout=600)
+            check(p.returncode == 0, f"single_rehearsal.py wrote a series: {p.stdout.strip()[-200:]}")
         rc, out = report(base)
         check(rc == 7 and "REFUSED - simulated input" in out and not os.path.exists(os.path.join(base, "numbers.tsv")),
               f"simulated series refused (exit {rc}), no numbers written")
         rc, out = report(base, "--allow-simulated")
-        check(rc == 8 and "Verdict: SIMULATED (rules computed: NOT PASS" in out and "\nVerdict: PASS" not in out,
+        check(rc == 8 and "Verdict: SIMULATED (rules computed: PASS" in out and "\nVerdict: PASS" not in out
+              and "for the record, no verdict: 6ms (NOT PASS)" in out,
               f"--allow-simulated: rules computed, never a verdict (exit {rc})")
         for needle in ("6ms median:", "FAIL (overhead shown)", "N0 spread", "12ms p99:", "24ms low1:"):
             check(needle in out, f"the report names {needle!r}")
@@ -173,17 +203,21 @@ def main():
                        / ind_metrics(os.path.join(base, cost, "g5", f"r{i:02d}-a"))[m] for i in range(1, 11))
             g3 = [ind_metrics(os.path.join(base, cost, "g3", f"r{i:02d}"))[m] for i in range(1, 11)]
             spread = 100 * (max(g3) - min(g3)) / statistics.median(g3)
-            same = all(abs(float(x) - y) < 5e-7 for x, y in zip(r[2:12], d)) and abs(float(r[14]) - spread) < 5e-7
+            ga = [ind_metrics(os.path.join(base, cost, "g5", f"r{i:02d}-a"))[m] for i in range(1, 11)]
+            spread_a = 100 * (max(ga) - min(ga)) / statistics.median(ga)
+            same = (all(abs(float(x) - y) < 5e-7 for x, y in zip(r[2:12], d)) and abs(float(r[14]) - spread) < 5e-7
+                    and abs(float(r[15]) - spread_a) < 5e-7)
             if not same:
                 print(f"     {cost} {m}: report {r[2:12]} {r[14]} vs independent {[f'{x:.6f}' for x in d]} {spread:.6f}")
             agree = agree and same
-        check(agree, "numbers.tsv equals an independent recomputation (all 10 differences and the N0 spread, 6 decimals)")
+        check(agree, "numbers.tsv equals an independent recomputation (all 10 differences and both N0 spreads, 6 decimals)")
         real = os.path.join(tmp, "real")
         shutil.copytree(base, real)
         unsimulate(real)
         rc, out = report(real)
-        check(rc == 1 and "Verdict: NOT PASS (single GPU) - 6ms: NOT PASS, 12ms: PASS, 24ms: PASS" in out,
-              f"unmarked copy: read as input, 6 ms not passed (exit {rc})")
+        check(rc == 0 and "Verdict: PASS (single GPU, pass-through costs nothing within the margins) at 12ms, 24ms; "
+              "for the record, no verdict: 6ms (NOT PASS)" in out,
+              f"unmarked copy: 12 and 24 ms decide; 6 ms (its N0 fails) is for the record only (exit {rc})")
         only = os.path.join(tmp, "only")
         shutil.copytree(real, only)
         shutil.rmtree(os.path.join(only, "6ms"))
@@ -234,7 +268,9 @@ def main():
         broken("B without the layer inserted", write(f"{B}/loader.log", "no layer here\n"), 2,
                "layer-loaded proof: VK_LAYER_OPEN2GPU_afr not inserted in arm B")
         broken("A naming the layer", write(f"{A}/loader.log", 'LAYER: Insert instance layer "VK_LAYER_OPEN2GPU_afr"\n'), 2,
-               "named in arm A's loader log")
+               "named in an A-arm run's loader log")
+        broken("a G3 run naming the layer", write(f"{G}/loader.log", "VK_LAYER_OPEN2GPU_afr\n"), 2,
+               "named in an A-arm run's loader log")
         broken("no loader log", rm(f"{B}/loader.log"), 2, "loader.log missing")
         broken("a VM running", write(f"{A}/guard.vm_running", "yes\n"), 2, "a VM was running")
         broken("VM state not recorded", rm(f"{G}/guard.vm_running"), 2, "guard.vm_running not recorded")
@@ -276,6 +312,57 @@ def main():
         check(rc == 1 and "24ms median:" in out and "(FAIL < 1.0%): INCONCLUSIVE" in out
               and "Verdict: NOT PASS (single GPU) - 12ms: PASS, 24ms: NOT PASS" in out,
               f"a noisy G3 (one run 2% slower): the 24 ms median is INCONCLUSIVE, never PASS (exit {rc})")
+
+        def meta(rel, **kw):
+            def f(t):
+                p = os.path.join(t, rel, "run-meta.json")
+                d = json.load(open(p))
+                for k, v in kw.items():
+                    if v is None:
+                        d.pop(k, None)
+                    else:
+                        d[k] = v
+                json.dump(d, open(p, "w"))
+            return f
+
+        broken("exit code 1", meta(A, exit_code=1), 2, "invalid (exit code 1)")
+        broken("exit code not recorded", meta(G, exit_code=None), 2, "exit code not recorded")
+        broken("a correctness run in a timing series", meta(B, kind="correctness"), 2, "run kind 'correctness'")
+        broken("desktop tag missing", meta(G, desktop_shared=None), 2, "desktop-shared tag not recorded")
+        broken("another commit in one run", meta(A, commit="0" * 40), 2, "runs differ in commit")
+        broken("another layer build in one run", meta(B, layer_sha256="f" * 64), 2, "runs differ in layer_sha256")
+        broken("a VM at the end of a run", write(f"{B}/guard.vm_running.post", "yes\n"), 2, "guard.vm_running.post 'yes'")
+        broken("a verdict scene missing", lambda t: shutil.rmtree(os.path.join(t, "24ms")), 2, "verdict scene missing: 24ms")
+        t = os.path.join(tmp, "noisy-g5a")
+        shutil.copytree(only, t)
+        slower("12ms/g5/r06-a")(t)  # both runs of pair 6 2% slower: its difference stays, only the A-run spread grows
+        slower("12ms/g5/r06-b")(t)
+        rc, out = report(t)
+        ln = [x for x in out.splitlines() if x.startswith("12ms median:")]
+        check(rc == 1 and ln and "G5-A 2." in ln[0] and "(FAIL < 1.0%): INCONCLUSIVE" in ln[0] and "12ms: NOT PASS" in out,
+              f"a noisy G5 A-arm (pair 6 2% slower in both arms): N0 fails on the A-runs only, INCONCLUSIVE (exit {rc})")
+
+        def as_6ms(t, b_slower=None):  # a 6 ms scene whose N0 passes: the 12 ms runs relabelled
+            shutil.copytree(os.path.join(t, "12ms"), os.path.join(t, "6ms"))
+            for dp, dn, fn in os.walk(os.path.join(t, "6ms")):
+                if "run-meta.json" in fn:
+                    cfg(os.path.relpath(dp, t), steps=291)(t)
+                    meta(os.path.relpath(dp, t), steps=291, cost="6ms")(t)
+            if b_slower:
+                for i in range(1, 11):
+                    slower(f"6ms/g5/r{i:02d}-b", b_slower)(t)
+
+        t = os.path.join(tmp, "six-pass")
+        shutil.copytree(only, t)
+        as_6ms(t)
+        rc, out = report(t)
+        check(rc == 0 and "at 6ms, 12ms, 24ms" in out, f"6 ms with its N0 passing is a verdict scene (exit {rc})")
+        t = os.path.join(tmp, "six-fail")
+        shutil.copytree(only, t)
+        as_6ms(t, 1.05)
+        rc, out = report(t)
+        check(rc == 1 and "Verdict: NOT PASS (single GPU) - 6ms: NOT PASS, 12ms: PASS, 24ms: PASS" in out
+              and "for the record" not in out, f"6 ms verdict scene with an overhead: NOT PASS (exit {rc})")
 
         def sim_summary(t):
             p = os.path.join(t, G, "app", "summary.json")

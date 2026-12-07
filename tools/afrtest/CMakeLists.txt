@@ -60,6 +60,9 @@ add_test(NAME afrtest_rehearsal COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test
 set_tests_properties(afrtest_rehearsal PROPERTIES TIMEOUT 600)
 # The single-GPU overhead report (exact [d(2), d(9)] interval) on a simulated series, then its mutation check.
 add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants)
-set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 1500)
+set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 3600)
+# The single-GPU G3/G5 runner with fake team tools and o2g_simrun, then its mutation check.
+add_test(NAME afrtest_single_runner COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun> --mutants)
+set_tests_properties(afrtest_single_runner PROPERTIES TIMEOUT 3600)
 set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal afrtest_single_report PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")
