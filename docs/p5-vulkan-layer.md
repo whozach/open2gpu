@@ -234,6 +234,54 @@ Details and test lists are in `layer/README.md`.
 4. AFR on our own headless test app, then on open-source Vulkan games without
    anti-cheat, in headless gamescope only.
 
+## Open items
+
+### A failed submit on GPU0 during routing leaves waits that never finish
+
+Found while testing the present path (step 6); the cause is in submit routing
+(step 4), not in the link. Not fixed yet.
+
+- **What happens.** `emitPlan` (`layer/src/afr_layer.cpp`) makes one
+  frame's plan as several submits, one per lane (twin queue, game queue,
+  order queue). If a submit on the game's device fails, it returns the
+  driver's error at once. Lanes submitted before it stay submitted (GPU1
+  work, signals of the layer's timelines), the lanes after it are never
+  made, and the planner does not commit the plan. The signals the game
+  expects from the missing lane never come, the next plan reuses timeline
+  values already submitted (a timeline would go backwards), and later
+  batches wait on semaphores nobody signals.
+- **How it shows.** The fake test driver failing one order-queue submit
+  once, at 10 of the first 12 (`layer_steps_test`, option
+  `failSubmitOnce` with `failSubmitOnQueue = 100`; the two clean ones are the
+  present path's gate and ready batches): stuck acquires, waits on
+  binary semaphores with no signal, timelines signalled out of order, pools
+  destroyed with pending command buffers. The same happens when the game
+  waits its acquires in its submits (no gate batch).
+- **How much it matters.** On a real GPU this submit fails with
+  `VK_ERROR_DEVICE_LOST` (GPU0 is gone and the game ends) or, rarely, with
+  `VK_ERROR_OUT_OF_HOST_MEMORY` / `VK_ERROR_OUT_OF_DEVICE_MEMORY`. Only the
+  second case can be survived, and then the layer must not leave the game
+  hanging.
+- **Proposed fix.**
+  1. Make the plan's lanes in this order: twin lane first, then the game and
+     order lanes, so a failure on GPU0 comes after everything on GPU1 is
+     known, and record the twin timeline values actually submitted
+     (`twinSubmitted`) before any GPU0 submit, so no value is used twice.
+  2. On a failed GPU0 submit with `VK_ERROR_DEVICE_LOST`: route state "lost"
+     (no more submits to the twin; every later call goes down unchanged),
+     wait with a timeout for the twin's queue, return the error unchanged.
+  3. On a failed GPU0 submit with an out-of-memory error: Vulkan guarantees
+     the failed call changed no semaphore, so wait on the host for the GPU1
+     work already submitted (as the hand-off failure does today), then
+     replay the game's batches unrouted on the order queue
+     (`replayOnOrder`) and go GPU0-only; if the replay fails too, return
+     its error.
+  4. Tests: the fake driver gets a choice of error for `failSubmitOnce`;
+     every one of the first 12 order-queue submits and of the game-queue
+     submits failing once, for both errors and 8 completion orders: no
+     misuse, no violation, every present returns, and with out-of-memory
+     every signal the game expects is made.
+
 ## Not checked
 
 - Whether calling the next `vkCreateDevice` twice works in the real loader
