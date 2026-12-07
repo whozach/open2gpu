@@ -86,7 +86,8 @@ if(BUILD_TESTING)
     COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_deps.sh
             $<TARGET_FILE:VkLayer_open2gpu_afr> $<TARGET_FILE:layer_unit>
             $<TARGET_FILE:loader_load_test> $<TARGET_FILE:o2g_fake_icd> $<TARGET_FILE:layer_logic_test>
-            $<TARGET_FILE:layer_steps_test> $<TARGET_FILE:submit_plan_test>)
+            $<TARGET_FILE:layer_steps_test> $<TARGET_FILE:submit_plan_test> $<TARGET_FILE:o2g_layer_probe>
+            $<TARGET_FILE:probe_logic_test> $<TARGET_FILE:layer_probe_test>)
 
   # The system Vulkan loader with a fake driver and this layer only, in a
   # sandbox without GPU device nodes (tests/run_loader_test.sh).
@@ -110,3 +111,7 @@ if(BUILD_TESTING)
     COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_loader_test.sh $<TARGET_FILE:loader_load_test>)
   set_tests_properties(layer_loader_load PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
+
+# The bring-up probe (tools/layerprobe): a small Vulkan program that turns the
+# layer's AFR path on; its tests run it on the fake driver above.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../tools/layerprobe/CMakeLists.txt)

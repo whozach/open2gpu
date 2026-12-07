@@ -455,8 +455,14 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   back in, read-only). The test refuses to run (exit 77, skipped) when it can
   see a GPU device node or a system driver manifest.
 - `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
-  programs shows no Vulkan loader or GPU driver library; the layer exports
-  exactly its four symbols and imports no `vk*` symbol.
+  programs (the probe's too) shows no Vulkan loader or GPU driver library;
+  the layer exports exactly its five symbols and imports no `vk*` symbol.
+- `../tools/layerprobe/`: the bring-up probe and its tests (`layer_probe_logic`,
+  and `layer_probe`, which runs the probe on the system loader with the fake
+  driver above and this layer, in the same sandbox); see its README. The fake
+  driver's probe switches (`O2G_FAKE_ICD_PCI`, `O2G_FAKE_ICD_EXEC`,
+  `O2G_FAKE_ICD_CORRUPT`, `O2G_FAKE_ICD_LOSE_AT_SUBMIT`) are off in every
+  test above.
 
 ```sh
 cmake -S layer -B build/layer -G Ninja

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Open2GPU: include hygiene of core/, tools/afrtest/src and layer/ (CPU only).
+# Open2GPU: include hygiene of core/, tools/afrtest/src, layer/ and tools/layerprobe (CPU only).
 #
 # 1. include_lint.py: every standard name used has its standard header included
 #    by the file (or a project header it includes); never through another
 #    standard header (that differs between standard libraries and versions).
 # 2. Every .cpp compiled alone (-fsyntax-only).
 # 3. Every .h compiled alone (-fsyntax-only): each header includes what it needs.
-# The layer (layer/src, layer/tests) is checked with its own include paths and
+# The layer (layer/src, layer/tests, and the probe in tools/layerprobe) is checked with its own include paths and
 # defines, as layer/CMakeLists.txt builds it; the core/link sources the layer
 # builds in are checked once more that way (O2G_LINK_NO_CORE).
 #
@@ -70,20 +70,21 @@ done < <(find "$R/core" "$R/tools/afrtest/src" -name '*.h' | sort)
 
 # The layer: include paths and defines as in layer/CMakeLists.txt (the paths the
 # tests are given at build time only need to be string literals here).
-INC=(-I"$R/layer/src" -I"$R/layer/tests" -I"$R/core")
-DEFS=(-DO2G_LINK_NO_CORE -DO2G_LAYER_PATH='"x"' -DO2G_FAKE_ICD_JSON='"x"' -DO2G_LAYER_MANIFEST_DIR='"x"')
+INC=(-I"$R/layer/src" -I"$R/layer/tests" -I"$R/core" -I"$R/tools/layerprobe")
+DEFS=(-DO2G_LINK_NO_CORE -DO2G_LAYER_PATH='"x"' -DO2G_FAKE_ICD_JSON='"x"' -DO2G_LAYER_MANIFEST_DIR='"x"'
+      -DO2G_PROBE_BIN='"x"' -DO2G_LAYER_LIB='"x"')
 while IFS= read -r f; do
   rel=${f#"$R"/}
   tus=$((tus + 1))
   check_one "$rel" "$f"
-done < <({ find "$R/layer/src" "$R/layer/tests" -name '*.cpp'
+done < <({ find "$R/layer/src" "$R/layer/tests" "$R/tools/layerprobe" -name '*.cpp'
            printf '%s\n' "$R/core/link/frame_link.cpp" "$R/core/link/link_device.cpp"; } | sort)
 while IFS= read -r h; do
   rel=${h#"$R"/}
   hdrs=$((hdrs + 1))
   printf '#include "%s"\n#include "%s"\n' "$h" "$h" > "$tmp/one.cpp"
   check_one "$rel (alone)" "$tmp/one.cpp"
-done < <(find "$R/layer/src" "$R/layer/tests" -name '*.h' | sort)
+done < <(find "$R/layer/src" "$R/layer/tests" "$R/tools/layerprobe" -name '*.h' | sort)
 rm -rf "$tmp"
 
 for s in "${skipped[@]}"; do echo "skip $s (generated shader include; give BUILD_DIR)"; done

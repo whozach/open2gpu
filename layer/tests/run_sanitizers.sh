@@ -4,8 +4,8 @@
 #
 # usage: run_sanitizers.sh <source dir of layer/> <build root> [runs]
 # Each sanitizer gets its own build folder under <build root>. The sandboxed
-# loader test also runs under ASan/UBSan (the system loader is not
-# instrumented, so it is left out of the TSan run).
+# loader test and the probe test also run under ASan/UBSan (the system loader
+# is not instrumented, so they are left out of the TSan run).
 set -u
 src=$1
 root=$2
@@ -17,7 +17,7 @@ for san in thread address,undefined; do
         -DCMAKE_CXX_FLAGS="-fsanitize=$san -fno-omit-frame-pointer" \
         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=$san" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=$san" >/dev/null || exit 1
     cmake --build "$dir" >/dev/null || { echo "build failed: $san"; exit 1; }
-    for t in layer_unit layer_logic_test layer_steps_test submit_plan_test; do
+    for t in layer_unit layer_logic_test layer_steps_test submit_plan_test probe_logic_test; do
         i=0
         while [ "$i" -lt "$runs" ]; do
             out=$(TSAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -34,6 +34,12 @@ for san in thread address,undefined; do
         rc=$?
         [ $rc -ne 0 ] && { echo "$san loader_load_test: FAIL ($rc)"; printf '%s\n' "$out" | tail -20; fail=1; }
         echo "$san loader_load_test: $(printf '%s\n' "$out" | tail -1)"
+        # the bring-up probe on the same loader and fake driver (tools/layerprobe)
+        out=$(ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+              sh "$src/tests/run_loader_test.sh" "$dir/layer_probe_test" 2>&1)
+        rc=$?
+        [ $rc -ne 0 ] && { echo "$san layer_probe_test: FAIL ($rc)"; printf '%s\n' "$out" | tail -20; fail=1; }
+        echo "$san layer_probe_test: $(printf '%s\n' "$out" | tail -1)"
     fi
 done
 exit $fail

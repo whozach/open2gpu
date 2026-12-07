@@ -78,9 +78,10 @@ every Qt test and still pass. Any skip other than the render build's source
 `-Wall -Wextra`), `gcc-asan`, `clang-asan` (AddressSanitizer +
 UndefinedBehaviorSanitizer, leaks checked, any report fails the test),
 `gcc-tsan`, `clang-tsan` (ThreadSanitizer, run with address randomization off
-for the process). The layer's loader test runs only where bubblewrap is
-installed (otherwise ctest reports it skipped) and not under TSan (the
-system loader is not instrumented). The sanitizer variants also run
+for the process). The layer's loader test and the probe test
+(`tools/layerprobe`) run only where bubblewrap is installed (otherwise ctest
+reports them skipped) and not under TSan (the system loader is not
+instrumented). The sanitizer variants also run
 `o2g_tick_study` and a 120-minute `o2g_soak`. `gcc` and `clang` build with `_FORTIFY_SOURCE=2`, as
 distribution compilers do by default, and also run the include check
 (`tools/ci/include-check.sh [CXX] [BUILD_DIR]`): every source and every header

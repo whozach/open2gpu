@@ -92,7 +92,7 @@ for v in "${VARIANTS[@]}"; do
     grep 'warning:' "$d/layer-build.log" | sort -u >>"$d/warnings.txt"
     lrun=(ctest --test-dir "$d/layer" --output-on-failure)
     case $v in *tsan)
-      lrun+=(-E '^layer_loader_load$')
+      lrun+=(-E '^(layer_loader_load|layer_probe)$')
       command -v setarch >/dev/null && lrun=(setarch "$(uname -m)" -R "${lrun[@]}") ;;
     esac
     if "${lrun[@]}" >"$d/layer-ctest.log" 2>&1; then lres=pass; else lres=FAIL; rc=1; fi

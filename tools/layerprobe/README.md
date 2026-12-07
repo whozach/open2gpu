@@ -1,0 +1,104 @@
+# Layer probe (`o2g_layer_probe`)
+
+The smallest Vulkan program that turns the layer's alternate-frame path on:
+the app for the first real-GPU runs of the layer. It is built with the layer
+(`layer/CMakeLists.txt` includes this folder) and tested on the layer's fake
+driver; it has not run on a GPU.
+
+What it does per frame: acquire, clear the swapchain image to a colour that
+encodes the frame number, submit (signalling a timeline semaphore, which the
+layer needs for routing), present. Every n-th even frame the same command
+buffer also copies a 32x32 square from the image's centre to a host buffer,
+checked after the frame's fence. Odd frames are never checked: under the
+layer's 1:1 rule they run on GPU1, where the layer does not copy the app's
+commands yet. Before and after the main frames it runs a ramp (2 s at
+10 fps by default). One queue, one swapchain (FIFO, 3 images, B8G8R8A8 or
+R8G8B8A8 unorm), no shaders, no NVML, no sysfs, no threads.
+
+```
+o2g_layer_probe [--afr=off|pass|hooks --layer-dir=<manifest folder>] [--no-timeline]
+                [--frames=600] [--ramp-s=2] [--ramp-fps=10] [--surface=xcb|headless]
+                [--width=1280] [--height=720] [--pci=0000:01:00.0] [--check-every=30]
+                [--out=<folder>] [--preflight]
+```
+
+| Option | Meaning |
+|---|---|
+| `--afr=off` | the layer is not asked for (bring-up S0) |
+| `--afr=pass` | `OPEN2GPU_AFR=1`: the layer loads and passes everything through (S1) |
+| `--afr=hooks` | also `OPEN2GPU_AFR_TEST_HOOKS=1`: twin device and routing where the layer allows them (S2 with `--no-timeline`, S3 without) |
+| `--layer-dir` | the folder with the layer manifest, set as `VK_ADD_IMPLICIT_LAYER_PATH` |
+| `--pci` | the GPU the probe must see (`VK_EXT_pci_bus_info`); empty = the first one |
+| `--check-every` | read back every n-th even frame; 0 = never |
+| `--preflight` | the safety decision only: no Vulkan, exit 0 or 5 |
+
+## Safety rules (decided before the Vulkan loader is loaded)
+
+- The probe sets the layer's variables (`OPEN2GPU_AFR`,
+  `OPEN2GPU_AFR_TEST_HOOKS`, `VK_ADD_IMPLICIT_LAYER_PATH`) for its own process
+  only. If any of them is already in its environment, it refuses: then its
+  parent (gamescope) has it too and would load the layer into its compositor.
+  It also refuses when its parent process has the layer library mapped.
+- It turns every other implicit layer off for itself
+  (`VK_LOADER_LAYERS_DISABLE=~implicit~`,
+  `VK_LOADER_LAYERS_ALLOW=VK_LAYER_OPEN2GPU_afr`).
+- `--surface=xcb` (the default) runs only inside a headless gamescope
+  (`GAMESCOPE_WAYLAND_DISPLAY` set): never a window on the desktop.
+- Only the test driver may load unless two switches allow a real one. "Only
+  the test driver" means `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) lists
+  nothing but manifests whose library is `o2g_fake_icd`, and
+  `VK_ADD_DRIVER_FILES` is unset; anything else counts as real. A real driver
+  needs `O2G_PROBE_REAL=1` **and** `O2G_PROBE_STOP_FILE=<path of the GPU stop
+  flag>` naming a file that does not exist, and `--surface=xcb`. After
+  instance creation, in test-driver mode, any GPU that is not the test
+  driver stops the run.
+
+## Outputs
+
+`<out>/layer_probe.json` (written in every case once the arguments are valid
+and the folder is writable) and `<out>/layer_probe.csv` (one row per presented
+frame: `frame,phase,afr_gpu,acquire_ns,present_ns,present_result,checked,check_ok`;
+times are `CLOCK_MONOTONIC`). The JSON holds the exit code and reason, the
+arguments, the safety decision and its notes, the GPU (name, PCI address, the
+PCI addresses shown), the swapchain, the frame counts, the pixel checks and,
+when the layer was loaded, its counters from `o2gAfrLayerDumpJson`: `layer`
+taken after `vkDeviceWaitIdle` and before anything of the device is destroyed,
+`layerAfter` after `vkDestroyDevice` (its `counters.lastTeardown` is the
+teardown record).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | a Vulkan call failed (not device lost), or the GPU lacks what the probe needs; also a frame the GPU did not finish in 10 s |
+| 2 | bad arguments (no output files) |
+| 3 | `VK_ERROR_DEVICE_LOST` from any call |
+| 4 | a GPU0 frame read back with the wrong colour |
+| 5 | refused by a safety rule |
+| 6 | the GPU asked for (`--pci`) is not shown, or shows no PCI address |
+| 7 | the JSON or CSV could not be written |
+| 8 | SIGTERM or SIGINT: stopped between frames, torn down, outputs written |
+
+A probe that hangs inside a driver call does not react to SIGTERM; the
+bring-up plan's rule is to leave it alone and report it, not to kill it.
+
+## Tests (no GPU)
+
+- `probe_logic_test.cpp`: arguments (every bad form refused), the safety
+  decision (inherited variables, the parent's map, gamescope, seven kinds of
+  "not only the test driver", the two real-driver switches and the stop
+  flag), the frame schedule and colours, the JSON and CSV writers.
+- `layer_probe_test.cpp`: the probe binary on the system Vulkan loader with
+  only the fake driver (`layer/tests/fake_icd.cpp` with its probe switches:
+  PCI addresses, executed clears and copies, a corrupted copy, a lost device)
+  and the layer, in the GPU-free sandbox of `layer/tests/run_loader_test.sh`.
+  One fresh process per case: S0-S3 (layer off, pass-through, twin without
+  routing, routing 1:1 with every GPU0 frame read back right through the
+  layer), device lost with and without routing, a wrong read-back, the
+  GPU order, a GPU kept for the twin, no PCI information, each inherited
+  variable, xcb outside gamescope, the real-driver switches and stop flag, a
+  parent with the layer loaded, SIGTERM, bad arguments, an unwritable output
+  folder. Seen there: the loader sorts GPUs by PCI address below the layer
+  (loader 1.4.363), so a driver that lists the second GPU first still leaves
+  the layer showing 0000:01:00.0.
