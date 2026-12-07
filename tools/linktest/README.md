@@ -49,7 +49,20 @@ Common options: `--out=file.json`, `--gpu0=BB:DD.F --gpu1=BB:DD.F` (or env
 `--path=hostptr|memcpy`, `--rate=0` (max) or copies/s, `--seconds`
 (≤ 20), `--slots=3`, `--load=none|gpu0|gpu1`, `--verify-every=32`,
 `--w=2560 --h=1440`, `--csv` (GPU samples, specs/METRICS.md format),
-`--frames-csv` (METRICS frame format), `--copy-csv` (per-frame copy times + link gen).
+`--frames-csv` (METRICS frame format), `--copy-csv` (per-frame copy times;
+the link generation columns only with `--per-frame-link`, which reads the
+link state of the port above GPU1 twice per frame).
+
+GPU sampler and NVML (`bw`; docs/link-aer-risks.md items 1 to 3): by
+default no NVML call reaches either GPU. The sampler writes one row per GPU
+every `--monitor-ms=1000` with the link state read from the PCIe port above
+the GPU (at most once a second; never the GPU's own link registers).
+`--nvml-gpu0-ms` / `--nvml-gpu1-ms` (default 0 = none) give a GPU NVML
+samples (memory, utilisation, power; `--pcie-counters` adds the PCIe
+throughput counters); intervals below `--nvml-min-ms=5000` are refused.
+`info`, `import` and `bw` take free VRAM from `VK_EXT_memory_budget`;
+`--nvml-at-start` asks NVML instead. `bw` results record the sampler's
+settings and `nvml_calls`, `info` results `nvml_calls`.
 
 ## Safety
 

@@ -176,14 +176,16 @@ J gpuJ(o2g::Gpu& g, o2g::Nvml* nvml) {
     return j;
 }
 
-bool checkVram(o2g::Context& ctx, uint64_t need0, uint64_t need1, std::string& msg) {
+bool checkVram(o2g::Context& ctx, uint64_t need0, uint64_t need1, std::string& msg, bool useNvml) {
+    // Free VRAM from Vulkan (VK_EXT_memory_budget): no firmware call at the
+    // run's start (docs/link-aer-risks.md item 2). NVML only when asked.
     o2g::Nvml nv;
-    nv.load();
+    if (useNvml) nv.load();
     for (auto& g : ctx.gpus) {
         uint64_t need = g.index == 0 ? need0 : need1;
         uint64_t freeMiB = 0;
         uint64_t t, f, u;
-        if (nv.memInfo(nv.handle(g.pci.str()), t, f, u)) freeMiB = f >> 20;
+        if (useNvml && nv.memInfo(nv.handle(g.pci.str()), t, f, u)) freeMiB = f >> 20;
         else { uint64_t b, us; g.vramBudget(b, us); freeMiB = (b - std::min(b, us)) >> 20; }
         if (freeMiB < need + 256) {  // keep 256 MiB margin for the driver / other apps
             msg = "GPU" + std::to_string(g.index) + " has " + std::to_string(freeMiB) + " MiB free, test needs " +
@@ -192,6 +194,29 @@ bool checkVram(o2g::Context& ctx, uint64_t need0, uint64_t need1, std::string& m
         }
     }
     return true;
+}
+
+o2g::MonitorOptions monitorOptions(const Args& a) {
+    o2g::MonitorOptions o;
+    o.periodMs = int(a.num("monitor-ms", 1000));
+    o.nvmlIntervalMs = {int(a.num("nvml-gpu0-ms", 0)), int(a.num("nvml-gpu1-ms", 0))};
+    o.minNvmlIntervalMs = int(a.num("nvml-min-ms", 5000));
+    o.pcieCounters = a.flag("pcie-counters");
+    return o;
+}
+
+J monitorJ(const o2g::MonitorOptions& o, o2g::GpuMonitor& mon) {
+    J iv = J::arr();
+    for (int ms : o.nvmlIntervalMs) iv.push(J(ms));
+    return J::obj()
+        .set("period_ms", o.periodMs)
+        .set("link_every_ms", o.linkEveryMs)
+        .set("nvml_interval_ms", iv)
+        .set("nvml_min_interval_ms", o.minNvmlIntervalMs)
+        .set("pcie_counters", o.pcieCounters)
+        .set("nvml", mon.nvmlOk())
+        .set("nvml_calls", (long long)mon.nvmlCalls())
+        .set("link_sysfs_files", (long long)mon.linkFiles());
 }
 
 void emit(const Args& a, const J& j) {
@@ -238,11 +263,13 @@ int cmdInfo(const Args& a) {
         emit(a, j);
         return 2;
     }
+    // NVML (a firmware call to each GPU) only with --nvml-at-start
+    const bool useNvml = a.flag("nvml-at-start");
     o2g::Nvml nv;
-    nv.load();
+    if (useNvml) nv.load();
     J gs = J::arr();
     for (auto& g : ctx.gpus) {
-        J gj = gpuJ(g, &nv);
+        J gj = gpuJ(g, useNvml ? &nv : nullptr);
         for (auto& kv : pre.o) if (kv.first == g.pci.str()) gj.set("pcie_before_vulkan_open", kv.second);
         gs.push(gj);
     }
@@ -250,7 +277,8 @@ int cmdInfo(const Args& a) {
     j.set("same_device_uuid", memcmp(ctx.gpus[0].deviceUUID, ctx.gpus[1].deviceUUID, 16) == 0);
     j.set("same_driver_uuid", memcmp(ctx.gpus[0].driverUUID, ctx.gpus[1].driverUUID, 16) == 0);
     std::string msg;
-    bool vramOk = checkVram(ctx, uint64_t(a.num("need-mib", 512)), uint64_t(a.num("need-mib", 512)), msg);
+    bool vramOk = checkVram(ctx, uint64_t(a.num("need-mib", 512)), uint64_t(a.num("need-mib", 512)), msg, useNvml);
+    j.set("nvml_calls", (long long)nv.calls());
     j.set("vram_ok_for_tests", vramOk);
     if (!vramOk) j.set("vram_message", msg);
     j.set("ok", true);

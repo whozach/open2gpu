@@ -90,7 +90,15 @@ J gpuJ(o2g::Gpu& g, o2g::Nvml* nvml);  // per-GPU facts (no PCI address, no UUID
 J preVulkanLinks();
 std::string memFlagsStr(VkMemoryPropertyFlags f);
 // Fails (returns false + message) if free VRAM on any GPU is below needMiB.
-bool checkVram(o2g::Context& ctx, uint64_t needMiB0, uint64_t needMiB1, std::string& msg);
+// Free VRAM from VK_EXT_memory_budget; from NVML only with useNvml
+// (--nvml-at-start: a firmware call to each GPU at the run's start).
+bool checkVram(o2g::Context& ctx, uint64_t needMiB0, uint64_t needMiB1, std::string& msg, bool useNvml = false);
+// The GPU sampler's options from the command line (docs/link-aer-risks.md
+// items 1 and 3): --monitor-ms (1000), --nvml-gpu0-ms / --nvml-gpu1-ms
+// (0 = no NVML call to that GPU), --nvml-min-ms (5000), --pcie-counters.
+o2g::MonitorOptions monitorOptions(const Args& a);
+// The sampler's settings and call counts for a result file.
+J monitorJ(const o2g::MonitorOptions& o, o2g::GpuMonitor& mon);
 
 // ---- subcommands -------------------------------------------------------
 int cmdInfo(const Args& a);

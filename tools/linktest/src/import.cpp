@@ -251,7 +251,7 @@ int cmdImport(const Args& a) {
         return 2;
     }
     std::string msg;
-    if (!checkVram(ctx, 128, 128, msg)) { j.set("ok", false).set("error", msg); emit(a, j); return 3; }
+    if (!checkVram(ctx, 128, 128, msg, a.flag("nvml-at-start"))) { j.set("ok", false).set("error", msg); emit(a, j); return 3; }
     J res;
     if (cs == "host" || cs == "host-refused") {
         int refuseOn = a.get("refuse-on", "both") == "both" ? -1 : int(a.num("refuse-on", -1));

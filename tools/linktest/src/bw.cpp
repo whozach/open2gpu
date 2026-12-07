@@ -199,7 +199,7 @@ int cmdBw(const Args& a) {
     const VkDeviceSize stride = (frameBytes + align - 1) / align * align;
     const uint64_t needMiB = (slots * frameBytes + 64 * 1048576ull) >> 20;
     std::string msg;
-    if (!checkVram(ctx, needMiB, needMiB, msg)) { j.set("ok", false).set("error", msg); emit(a, j); return 3; }
+    if (!checkVram(ctx, needMiB, needMiB, msg, a.flag("nvml-at-start"))) { j.set("ok", false).set("error", msg); emit(a, j); return 3; }
     j.set("frame_bytes", (long long)frameBytes);
     for (auto& kv : pre.o)
         if (kv.first == S.pci.str()) j.set("gpu1_link_before_vulkan", kv.second);
@@ -208,8 +208,16 @@ int cmdBw(const Args& a) {
     readLink(S.pci.str(), opened);
     j.set("gpu1_link_after_device_open", "Gen" + std::to_string(opened.curGen) + " x" + std::to_string(opened.curWidth));
 
+    // the sampler: link state from the port above each GPU once a second, no
+    // NVML unless asked per GPU (docs/link-aer-risks.md items 1 and 3)
+    const MonitorOptions monOpt = monitorOptions(a);
     GpuMonitor mon;
-    mon.start({D.pci.str(), S.pci.str()}, 100, true);
+    std::string monErr;
+    if (!mon.start({D.pci.str(), S.pci.str()}, monOpt, &monErr)) {
+        j.set("ok", false).set("error", "GPU sampler: " + monErr);
+        emit(a, j);
+        return 2;
+    }
 
     // ---- shared / staging host memory
     HostRegion hr;
@@ -371,8 +379,10 @@ int cmdBw(const Args& a) {
     const size_t maxFrames = size_t(seconds * (rate > 0 ? rate * 1.2 : 3000) + slots + 64);
     std::vector<int64_t> tSub(maxFrames), tWake(maxFrames), g1b(maxFrames), g1e(maxFrames), g0b(maxFrames), g0e(maxFrames);
     std::vector<int8_t> genAtSub(maxFrames), genAfter(maxFrames);
-    const bool perFrameLink = a.flag("copy-csv");
+    // per-frame link reads (from the port above GPU1) only when asked
+    const bool perFrameLink = a.flag("copy-csv") && a.flag("per-frame-link");
     const std::string sPci = S.pci.str();
+    LinkReader linkAtSub(0), linkAfter(0);  // one per thread: the maximum read once, the current every call
     uint64_t verified = 0, badFrames = 0, badPixels = 0;
     J badList = J::arr();
     auto retire = [&](uint64_t m) {
@@ -432,7 +442,7 @@ int cmdBw(const Args& a) {
                     if (monoNs() > lim) { runErr = "GPU1 copy timeout"; return; }
                 }
                 tWake[m] = monoNs();
-                if (perFrameLink) { o2g::LinkState l; o2g::readLink(sPci, l); genAfter[m] = int8_t(l.curGen); }
+                if (perFrameLink) { o2g::LinkState l; linkAfter.read(sPci, l); genAfter[m] = int8_t(l.curGen); }
                 submitGpu0(m);
             }
         });
@@ -445,7 +455,7 @@ int cmdBw(const Args& a) {
                     if (waitTimeline(D, T0, m + 1, 3000000000ull) != VK_SUCCESS) { runErr = "GPU0 copy timeout"; break; }
                     retire(m);
                 }
-                if (perFrameLink) { o2g::LinkState l; o2g::readLink(sPci, l); genAtSub[n] = int8_t(l.curGen); }
+                if (perFrameLink) { o2g::LinkState l; linkAtSub.read(sPci, l); genAtSub[n] = int8_t(l.curGen); }
                 tSub[n] = monoNs();
                 submitGpu1(n);
                 n++;
@@ -525,7 +535,7 @@ int cmdBw(const Args& a) {
                                  .set("load_slowdown_pct", r3((1 - burnDuring / burnAlone) * 100, 1)));
     }
     auto ss = mon.samples();
-    j.set("monitor", J::obj().set("nvml", mon.nvmlOk())
+    j.set("monitor", monitorJ(monOpt, mon).set("per_frame_link", perFrameLink)
                          .set("gpu0", linkSummary(ss, 0, tStart, tEnd)).set("gpu1", linkSummary(ss, 1, tStart, tEnd)));
     std::string csv = a.get("csv");
     if (!csv.empty()) mon.writeCsv(csv);
@@ -537,7 +547,7 @@ int cmdBw(const Args& a) {
             fclose(f);
         }
     }
-    if (perFrameLink) {
+    if (a.flag("copy-csv")) {  // the link columns are 0 without --per-frame-link
         if (FILE* f = fopen(a.get("copy-csv").c_str(), "w")) {
             fprintf(f, "frame,submit_ns,gpu1_copy_ms,gpu0_copy_ms,handoff_ms,gpu1_gen_at_submit,gpu1_gen_after_copy\n");
             for (uint64_t m = 0; m < n; m++)
@@ -545,6 +555,8 @@ int cmdBw(const Args& a) {
                         (g0e[m] - g0b[m]) / 1e6, (g0b[m] - g1e[m]) / 1e6, genAtSub[m], genAfter[m]);
             fclose(f);
         }
+    }
+    if (perFrameLink) {
         // copy time grouped by the link generation seen at submit
         J byGen = J::obj();
         for (int gsel = 1; gsel <= 5; gsel++) {

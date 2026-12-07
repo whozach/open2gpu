@@ -53,7 +53,7 @@ done
 # (a lightly used GPU1 link can drop to a lower PCIe gen between paced copies)
 for l in none gpu0 gpu1; do
   la=""; [ "$l" = none ] || la="--load=$l"
-  run linkgen-rgba8-82-$l bw --fmt=rgba8 --mode=pipelined --seconds=10 --rate=82.5 $la --copy-csv="$OUT/linkgen-rgba8-82-$l.copies.csv"
+  run linkgen-rgba8-82-$l bw --fmt=rgba8 --mode=pipelined --seconds=10 --rate=82.5 $la --copy-csv="$OUT/linkgen-rgba8-82-$l.copies.csv" --per-frame-link
 done
 # M5
 for m in cpu-fence cpu-timeline cpu-spin syncfd opaque-timeline; do run sync-$m sync --method=$m; done
