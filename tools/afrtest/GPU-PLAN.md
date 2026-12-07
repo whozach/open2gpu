@@ -171,7 +171,9 @@ Claims (`p1b_report.py claim-pacer`, exit 0 complete / 2 incomplete): P1 tick
 is smoother and P2 tick has better 1% lows, on what a display at the tick rate
 shows, with guard rails, by the method in
 [docs/acceptance-criteria.md](../../docs/acceptance-criteria.md). Only the
-lines of `claims.txt` may be stated.
+lines of `claims.txt` may be stated. The one verdict line is in `verdict.txt`
+(`p1b_report.py --verdict "$OUT/pacer"`: exit 0 claims supported, 1 not all
+supported, 2 no verdict; only 0 or 1 is a result).
 
 Pass: verdict PASS. A failed rule stops the pacer runs; report before going
 on. Invalid pairs (listed in `claims.txt`) may be replaced once, by repeats 6
@@ -190,7 +192,8 @@ the default; `PACER` unset), 5 repeats, alternating which arm runs first (odd:
 1:1 first). Folders `$OUT/split-claim/split/<cost>-afr-<1-1|2-3>-r<N>`; claims
 in `$OUT/split-claim/claims.txt` (`p1b_report.py claim-split`, exit 0 complete
 / 2 incomplete): S1 2:3 is faster, S2 2:3 has better 1% lows, with guard rails
-([docs/acceptance-criteria.md](../../docs/acceptance-criteria.md)).
+([docs/acceptance-criteria.md](../../docs/acceptance-criteria.md)); the
+verdict in `$OUT/split-claim/verdict.txt` (`p1b_report.py --verdict`, same exits).
 Replacements: `FIRST=6 REPEATS=7 tools/afrtest/run_split_claim.sh "$OUT/split-claim"`.
 **Test lead reads before step 6.**
 

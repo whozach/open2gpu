@@ -10,6 +10,10 @@
   p1b_report.py claim-pacer OUTDIR  pre-registered claims tick vs ema (docs/acceptance-criteria.md;
                                  run_pacer_compare.sh output; exit 0 complete, 2 incomplete)
   p1b_report.py claim-split OUTDIR  pre-registered claims 2:3 vs 1:1 (run_split_claim.sh output; same exits)
+  p1b_report.py --verdict OUTDIR    the one PREREG-1 verdict for a claim series folder (either kind, found
+                                 from the folder); fails closed: exit 0 every claim supported at every cost,
+                                 1 complete but a claim not supported, 2 missing / invalid / unknown runs
+                                 or not exactly one series kind (no verdict)
 
 Reads the bench runner folders (<label>/summary.json, <label>/app/...).
 Simulated runs (o2g_simrun, docs/rehearsal.md) are refused: exit 7, no numbers. With
@@ -668,6 +672,13 @@ def guard_rail(pairs, key, kind, margin):
     return v <= margin, f"median difference {v:+.2f} (need <= {margin:+.2f})"
 
 
+CLAIM_SERIES = {  # kind: (subfolder, label pattern: cost, arm, repeat)
+    "pacer": ("repeat", r"(\d+ms)-afr-2-3-(tick|ema)-r(\d+)$"),
+    "split": ("split", r"(\d+ms)-afr-(1-1|2-3)-r(\d+)$"),
+}
+LAST_CLAIMS = {}  # the last report_claims result, for --verdict
+
+
 def claim_groups(sub, rx):
     g = {}
     for run in runs_in(sub):
@@ -680,11 +691,11 @@ def claim_groups(sub, rx):
 def report_claims(kind, outdir):
     """Pre-registered claims (docs/acceptance-criteria.md). Returns 0 complete, 2 incomplete."""
     notes, rows, incomplete = [], [], []
+    sub, rx = CLAIM_SERIES[kind]
+    groups = claim_groups(os.path.join(outdir, sub), rx)
     if kind == "pacer":
-        groups = claim_groups(os.path.join(outdir, "repeat"), r"(\d+ms)-afr-2-3-(tick|ema)-r(\d+)$")
         a_arm, b_arm, title = "ema", "tick", "tick (B) vs ema (A), AFR 2:3, 2 frames in flight"
     else:
-        groups = claim_groups(os.path.join(outdir, "split"), r"(\d+ms)-afr-(1-1|2-3)-r(\d+)$")
         a_arm, b_arm, title = "1-1", "2-3", "split 2:3 (B) vs 1:1 (A), same pacer"
     for cost in COSTS:
         want_a = {"pacer": "ema", "split": "2:3"} if kind == "pacer" else {"split": "1:1"}
@@ -758,9 +769,89 @@ def report_claims(kind, outdir):
                                       f"supported at {', '.join(costs)} only (state with those costs)" if costs else
                                       "NOT SUPPORTED (do not state it)"))
     v = 2 if incomplete else 0
+    LAST_CLAIMS.clear()
+    LAST_CLAIMS.update(kind=kind, rows=rows, incomplete=incomplete, notes=notes)
     print("\nVerdict: " + ("INCOMPLETE - not enough valid pairs, no claim may be made" if v else
                            "COMPLETE - the claims above are the result; nothing else may be claimed from this series"))
     return v
+
+
+def criteria_fingerprint():
+    """SHA-256 (first 16 hex digits) of the pre-registered constants: printed with every verdict, so a
+    verdict names the exact criteria it used (docs/acceptance-criteria.md)."""
+    import hashlib
+    blob = json.dumps({"prereg": PREREG, "pairs": PAIRS, "max_replace": MAX_REPLACE, "min_frames": MIN_FRAMES,
+                       "costs": list(COSTS), "numbers": PREREG_NUMBERS}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def verdict_problems(outdir):
+    """Why a folder cannot get a PREREG-1 verdict at all (before any metric is read): (kind, problems)."""
+    if not os.path.isdir(outdir):
+        return None, [f"{outdir}: not a folder"]
+    kinds, problems = [], []
+    for kind, (sub, rx) in CLAIM_SERIES.items():
+        d = os.path.join(outdir, sub)
+        if not os.path.isdir(d):
+            continue
+        entries = sorted(e for e in os.listdir(d) if os.path.isdir(os.path.join(d, e)))
+        matched = [e for e in entries if re.match(rx, e)]
+        if not matched:
+            continue
+        kinds.append(kind)
+        for e in entries:  # every run folder in a claim series must be one of its runs
+            m = re.match(rx, e)
+            if not m:
+                problems.append(f"{sub}/{e}: not a run of the {kind} series (label <cost>-...-r<n>)")
+            elif m.group(1) not in COSTS:
+                problems.append(f"{sub}/{e}: cost {m.group(1)} is not pre-registered ({', '.join(COSTS)})")
+            elif int(m.group(3)) < 1:
+                problems.append(f"{sub}/{e}: repeat numbers start at 1")
+    if len(kinds) != 1:
+        problems.insert(0, "no claim series (repeat/<cost>-afr-2-3-tick|ema-r<n> or split/<cost>-afr-1-1|2-3-r<n>)"
+                        if not kinds else f"more than one claim series in one folder ({', '.join(kinds)})")
+        return None, problems
+    return kinds[0], problems
+
+
+def report_verdict(outdir):
+    """The one PREREG-1 verdict for a claim series folder. 0 all claims supported at every cost, 1 complete
+    but not all supported, 2 no verdict (missing, invalid or unknown runs)."""
+    print(f"Criteria: {PREREG}, fingerprint {criteria_fingerprint()} (docs/acceptance-criteria.md)")
+    kind, problems = verdict_problems(outdir)
+    if problems:
+        print("Problems (no verdict is given from this folder):")
+        for m in problems[:50]:
+            print(f"- {m}")
+        print(f"\nVerdict: NO VERDICT ({PREREG}) - " + problems[0])
+        return 2
+    report_claims(kind, outdir)
+    res = dict(LAST_CLAIMS)
+    if res.get("kind") != kind or res.get("incomplete"):
+        why = "; ".join(res.get("incomplete") or ["the claims were not computed"])
+        print(f"\nVerdict: NO VERDICT ({PREREG}, {kind} series) - not enough valid pairs ({why})")
+        return 2
+    names = [w for _, w, _, _ in res["rows"] if not w.startswith(("rail", "OPPOSITE"))]
+    names = sorted(set(names))
+    want = 2  # every series has two primary claims (P1, P2 or S1, S2)
+    if len(names) != want:
+        print(f"\nVerdict: NO VERDICT ({PREREG}, {kind} series) - {len(names)} primary claims computed (need {want})")
+        return 2
+    parts, all_ok = [], True
+    for nm in names:
+        costs = [c for c, w, ok, _ in res["rows"] if w == nm and ok]
+        n_rows = len([1 for c, w, _, _ in res["rows"] if w == nm])
+        if n_rows != len(COSTS):
+            print(f"\nVerdict: NO VERDICT ({PREREG}, {kind} series) - claim {nm.split()[0]} computed at {n_rows} costs")
+            return 2
+        all_ok = all_ok and len(costs) == len(COSTS)
+        parts.append(f"{nm.split()[0]} " + ("at every cost" if len(costs) == len(COSTS) else
+                                           f"at {', '.join(costs)} only" if costs else "not supported"))
+    opposite = sorted({w[len("OPPOSITE of "):].split()[0] for _, w, ok, _ in res["rows"] if w.startswith("OPPOSITE") and ok})
+    tail = f"; the OPPOSITE holds for {', '.join(opposite)} at some cost" if opposite else ""
+    print(f"\nVerdict: {'CLAIMS SUPPORTED' if all_ok else 'NOT ALL CLAIMS SUPPORTED'} ({PREREG}, {kind} series) - "
+          + "; ".join(parts) + tail)
+    return 0 if all_ok else 1
 
 
 # ----------------------------------------------------------------- simulated input
@@ -808,7 +899,7 @@ def simulated_reasons(path, root=None, limit=50):
 def main():
     argv = [x for x in sys.argv[1:] if x != "--allow-simulated"]
     allow_sim = len(argv) != len(sys.argv) - 1
-    modes = ("split", "lowcost", "latency", "repeat", "accept", "pacer", "claim-pacer", "claim-split")
+    modes = ("split", "lowcost", "latency", "repeat", "accept", "pacer", "claim-pacer", "claim-split", "--verdict")
     if len(argv) != 2 or argv[0] not in modes:
         print(__doc__)
         return 64
@@ -831,7 +922,9 @@ def main():
             text = "Rules on SIMULATED input (not a verdict): " + text[len("Verdict: "):]
         print("SIMULATED INPUT - a rehearsal, not a measurement; nothing below is a result.\n")
         print(text, end="")
-        what = ({0: "COMPLETE", 2: "INCOMPLETE"} if mode.startswith("claim") else {0: "PASS", 1: "FAIL", 2: "INCOMPLETE"}).get(v, str(v))
+        what = ({0: "COMPLETE", 2: "INCOMPLETE"} if mode.startswith("claim") else
+                {0: "CLAIMS SUPPORTED", 1: "NOT ALL CLAIMS SUPPORTED", 2: "NO VERDICT"} if mode == "--verdict" else
+                {0: "PASS", 1: "FAIL", 2: "INCOMPLETE"}).get(v, str(v))
         print(f"\nVerdict: SIMULATED (rules computed: {what}; NOT an acceptance, not a measurement)")
         return 8
     return _run(mode, outdir)
@@ -839,6 +932,8 @@ def main():
 
 def _run(mode, outdir):
     try:
+        if mode == "--verdict":
+            return report_verdict(outdir)
         print(pacers_line(outdir))
         if mode == "accept":
             return report_accept(outdir)

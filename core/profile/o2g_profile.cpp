@@ -7,8 +7,8 @@
 //                     --budget-mib X|none [--tested YYYY-MM-DD] [--notes TEXT] [--into FILE] --out FILE
 //       one entry from the step F logs in ROOT/REL (the DXVK fork, O2G_DETECT=1); --into
 //       merges it into an existing file (same id replaced); the result is checked, then written
-//   o2g_profile decide FILE --exe EXE --api API
-//       what the render build does for that executable
+//   o2g_profile decide [FILE] --exe EXE --api API
+//       what the render build does for that executable (no FILE: the file in O2G_TITLE_PROFILES)
 // Exit: 0 ok, 1 invalid file or evidence mismatch, 2 unusable run folder or logs,
 //       7 simulated run (never evidence), 64 usage.
 #include "profile/title_profile.h"
@@ -30,7 +30,7 @@ static int usage() {
                  "usage: o2g_profile check FILE [--runs-root ROOT]\n"
                  "       o2g_profile build --runs-root ROOT --run REL --id ID --name NAME --exe EXE --api API\n"
                  "                         --budget-mib X|none [--tested YYYY-MM-DD] [--notes TEXT] [--into FILE] --out FILE\n"
-                 "       o2g_profile decide FILE --exe EXE --api API\n"
+                 "       o2g_profile decide [FILE] --exe EXE --api API   (no FILE: $O2G_TITLE_PROFILES)\n"
                  "exit: 0 ok, 1 invalid or mismatch, 2 unusable run folder, 7 simulated run, 64 usage\n");
     return 64;
 }
@@ -207,10 +207,16 @@ static int cmdBuild(int argc, char** argv) {
 
 static int cmdDecide(int argc, char** argv) {
     if (argc < 3) return usage();
+    bool fromEnv = std::strncmp(argv[2], "--", 2) == 0;
     std::map<std::string, std::string> o;
-    if (!opts(argc, argv, 3, o, {"--exe", "--api"}) || !o.count("--exe") || !o.count("--api")) return usage();
+    if (!opts(argc, argv, fromEnv ? 2 : 3, o, {"--exe", "--api"}) || !o.count("--exe") || !o.count("--api")) return usage();
     auto api = parseApi(o["--api"]);
     if (!api) return usage();
+    if (fromEnv) {
+        Decision d = decideFromEnv(o["--exe"], *api);
+        std::printf("afr %s: %s\n", d.afr ? "on" : "off", d.why.c_str());
+        return 0;
+    }
     LoadResult r = load(argv[2]);
     if (!r.ok) {
         std::printf("afr off: the profile file is invalid (%s)\n", r.error.c_str());

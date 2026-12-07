@@ -35,8 +35,9 @@ def check(cond, what):
         print("FAIL", what)
 
 
-def run(*args):
-    p = subprocess.run([TOOL, *args], capture_output=True, text=True, timeout=60)
+def run(*args, env=None):
+    p = subprocess.run([TOOL, *args], capture_output=True, text=True, timeout=60,
+                       env={**{k: v for k, v in os.environ.items() if k != "O2G_TITLE_PROFILES"}, **(env or {})})
     return p.returncode, p.stdout + p.stderr
 
 
@@ -79,6 +80,13 @@ def main():
         rc, o = run("decide", out, "--exe", "d3d11smoke.exe", "--api", "d3d12")
         check(rc == 0 and o.startswith("afr off: no title profile entry"), f"decide other api: {o}")
 
+        # the render build's path: the file named by O2G_TITLE_PROFILES, nothing else
+        rc, o = run("decide", "--exe", "d3d11smoke.exe", "--api", "d3d11", env={"O2G_TITLE_PROFILES": out})
+        check(rc == 0 and o.startswith("afr on"), f"decide from env: {o}")
+        rc, o = run("decide", "--exe", "d3d11smoke.exe", "--api", "d3d11")
+        check(rc == 0 and o.startswith("afr off: no valid title profile file"), f"decide, env unset: {o}")
+        rc, o = run("decide", "--exe", "d3d11smoke.exe", "--api", "d3d11", env={"O2G_TITLE_PROFILES": os.path.join(tmp, "none.json")})
+        check(rc == 0 and o.startswith("afr off: no valid title profile file"), f"decide, file missing: {o}")
         # the evidence changed after the entry was written
         write(log, HISTORY + "info: one more line\n")
         rc, o = run("check", out, "--runs-root", root)

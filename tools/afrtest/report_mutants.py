@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Mutation check of p1b_report.py's pre-registered rules and --verdict: each mutant breaks one
+rule in a copy of the report; test_report.py (run on that copy) must fail for every one.
+
+usage: python3 -I report_mutants.py
+SPDX-License-Identifier: MIT
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+MUTANTS = [  # name, original (must occur exactly once), replacement
+    ("verdict ignores missing pairs", 'if res.get("kind") != kind or res.get("incomplete"):', 'if res.get("kind") != kind:'),
+    ("verdict accepts stray run folders", "            if not m:\n                problems.append(",
+     "            if False:\n                problems.append("),
+    ("verdict accepts costs not pre-registered", "elif m.group(1) not in COSTS:", "elif False:"),
+    ("verdict accepts two series in one folder", "if len(kinds) != 1:", "if len(kinds) < 1:"),
+    ("verdict passes a claim held at some costs", "all_ok = all_ok and len(costs) == len(COSTS)",
+     "all_ok = all_ok and len(costs) > 0"),
+    ("verdict exit code always 0", "return 0 if all_ok else 1", "return 0"),
+    ("verdict names no criteria", 'print(f"Criteria: {PREREG}, fingerprint {criteria_fingerprint()} (docs/acceptance-criteria.md)")',
+     "pass"),
+    ("simulated input not refused", "if sim and not allow_sim:", "if False:"),
+    ("simulated rules give a verdict", "        return 8\n", "        return v\n"),
+    ("pairs per cost", "PAIRS = 5 ", "PAIRS = 4 "),
+    ("sign test level", 'p <= PREREG_NUMBERS["alpha"] and', "p <= 0.2 and"),
+    ("one replacement too many", "if r > PAIRS + MAX_REPLACE:", "if r > PAIRS + MAX_REPLACE + 1:"),
+    ("guard rc 2 accepted", "if g >= 2:", "if g >= 3:"),
+    ("config mismatch accepted", "if str(cfg.get(k)) != str(v):", "if False:"),
+    ("a failed guard rail does not stop the claim", "rows.append((cost, nm, ok and rail_ok,", "rows.append((cost, nm, ok,"),
+    ("a missing run is not a missing pair", "if r not in ra or r not in rb:", "if False:"),
+    ("display model without FIFO order", "if last is not None and k <= last:", "if False:"),
+    ("tick runt margin", '(y - x) / 1e6 < per - PREREG_NUMBERS["runt_margin_ms"]', "(y - x) / 1e6 < per"),
+]
+
+
+def main():
+    src = open(os.path.join(HERE, "p1b_report.py")).read()
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in ("p1b_report.py", "test_report.py"):
+            shutil.copy(os.path.join(HERE, f), tmp)
+
+        def run(text):
+            with open(os.path.join(tmp, "p1b_report.py"), "w") as f:
+                f.write(text)
+            p = subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_report.py")], capture_output=True,
+                               text=True, timeout=600)
+            return p.returncode
+
+        if run(src) != 0:
+            print("the unmutated report does not pass test_report.py")
+            return 1
+        caught, survivors = 0, []
+        for name, old, new in MUTANTS:
+            if src.count(old) != 1:
+                print(f"STALE mutant '{name}': its text occurs {src.count(old)} times")
+                survivors.append(name)
+                continue
+            if run(src.replace(old, new)) == 0:
+                print(f"SURVIVED '{name}'")
+                survivors.append(name)
+            else:
+                caught += 1
+        print(f"report mutants: {caught}/{len(MUTANTS)} caught")
+        return 1 if survivors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

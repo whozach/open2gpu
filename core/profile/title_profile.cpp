@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -792,6 +793,29 @@ Decision decide(const Profiles& p, std::string_view exe, Api api) {
             return d;
         }
     d.why = "no title profile entry: one GPU";
+    return d;
+}
+
+LoadResult loadFromEnv() {
+    const char* p = std::getenv("O2G_TITLE_PROFILES");
+    if (!p || !*p) {
+        LoadResult r;
+        r.error = "$: O2G_TITLE_PROFILES is not set";
+        return r;
+    }
+    return load(p);
+}
+
+Decision decideFromEnv(std::string_view exe, Api api) {
+    static_assert(std::string_view(kEnvPath) == "O2G_TITLE_PROFILES", "the name read above");
+    LoadResult r = loadFromEnv();
+    if (!r.ok) {
+        Decision d;
+        d.why = "no valid title profile file (" + r.error + "): one GPU";
+        return d;
+    }
+    Decision d = decide(r.profiles, exe, api);
+    d.title = nullptr;  // the profiles do not outlive this call
     return d;
 }
 

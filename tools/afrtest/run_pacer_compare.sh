@@ -87,5 +87,6 @@ python3 "$HERE/p1b_report.py" pacer "$OUT" | tee "$OUT/pacer-report.txt"
 rc=${PIPESTATUS[0]}
 set -e
 python3 "$HERE/p1b_report.py" claim-pacer "$OUT" > "$OUT/claims.txt" 2>&1 || true
+python3 "$HERE/p1b_report.py" --verdict "$OUT" > "$OUT/verdict.txt" 2>&1 || true  # the one PREREG-1 verdict line
 grep -h "guard rc=" "$OUT"/*/*/guard.rc 2>/dev/null | sort | uniq -c | sed 's/^/guard: /' | tee -a "$OUT/pacer-report.txt"
 exit "$rc"

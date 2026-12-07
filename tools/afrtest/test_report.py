@@ -224,6 +224,99 @@ for name, mode, fn, kw, want_rc, needles, absent in claim_cases:
         fails += not ok
     finally:
         shutil.rmtree(root)
+# --verdict: the one PREREG-1 verdict for a series folder; fails closed on anything it cannot judge
+
+
+def with_extra(fn, extra):
+    def build(root, **kw):
+        fn(root, **kw)
+        extra(root)
+    return build
+
+
+def stray_run(root):
+    mkc(f"{root}/repeat/12ms-afr-2-3-tick-extra", "tick", "2:3", 82.5, 70.0, 0.0, 20.0, ticks=[2])
+
+
+def other_cost(root):
+    mkc(f"{root}/repeat/3ms-afr-2-3-tick-r1", "tick", "2:3", 165.0, 150.0, 0.0, 20.0, ticks=[1])
+
+
+def broken_frames(root):
+    with open(f"{root}/repeat/24ms-afr-2-3-ema-r3/app/frames.csv", "w") as f:
+        f.write("frame,present_ns,gpu\n1,x,0\n")
+
+
+def simulated(root):
+    open(f"{root}/repeat/6ms-afr-2-3-ema-r2/SIMULATED", "w").close()
+
+
+def no_summary(root):
+    os.unlink(f"{root}/repeat/12ms-afr-2-3-ema-r4/summary.json")
+
+
+def both(root, **kw):
+    build_pacer_claims(root)
+    build_split_claims(root)
+
+
+VERDICT_OK = "Verdict: CLAIMS SUPPORTED"
+verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
+    ("verdict: tick claims hold at every cost", build_pacer_claims, {}, [], 0,
+     ["Criteria: PREREG-1, fingerprint ", VERDICT_OK + " (PREREG-1, pacer series) - P1 at every cost; P2 at every cost"], []),
+    ("verdict: split claims hold at every cost", build_split_claims, {}, [], 0,
+     [VERDICT_OK + " (PREREG-1, split series) - S1 at every cost; S2 at every cost"], []),
+    ("verdict: one claim only at some costs", build_pacer_claims, {"against": ("12ms", 3)}, [], 1,
+     ["Verdict: NOT ALL CLAIMS SUPPORTED (PREREG-1, pacer series) - P1 at 6ms, 24ms only"], [VERDICT_OK]),
+    ("verdict: the opposite is named", build_pacer_claims, {"opposite": True}, [], 1,
+     ["P1 not supported", "the OPPOSITE holds for P1"], [VERDICT_OK]),
+    ("verdict: split slower at 24 ms", build_split_claims, {"slower_at": "24ms"}, [], 1,
+     ["S1 at 6ms, 12ms only", "the OPPOSITE holds for S1"], [VERDICT_OK]),
+    ("verdict: an invalid pair, no replacement", build_pacer_claims, {"guard": {("12ms", 2): 2}}, [], 2,
+     ["Verdict: NO VERDICT (PREREG-1, pacer series) - not enough valid pairs (12ms: 4 valid pairs (need 5))"], [VERDICT_OK]),
+    ("verdict: an invalid pair, replaced", build_pacer_claims, {"guard": {("12ms", 2): 2}, "repeats": 6}, [], 0,
+     ["- 12ms r2: pair dropped (guard rc=2)", VERDICT_OK], []),
+    ("verdict: a run without summary is a missing pair", with_extra(build_pacer_claims, no_summary), {}, [], 2,
+     ["12ms r4: no pair (ema missing)", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: a stray run folder in the series", with_extra(build_pacer_claims, stray_run), {}, [], 2,
+     ["repeat/12ms-afr-2-3-tick-extra: not a run of the pacer series", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: a cost that is not pre-registered", with_extra(build_pacer_claims, other_cost), {}, [], 2,
+     ["repeat/3ms-afr-2-3-tick-r1: cost 3ms is not pre-registered", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: two series in one folder", both, {}, [], 2,
+     ["Verdict: NO VERDICT (PREREG-1) - more than one claim series in one folder (pacer, split)"], [VERDICT_OK]),
+    ("verdict: an empty folder", lambda root: None, {}, [], 2, ["Verdict: NO VERDICT (PREREG-1) - no claim series"], [VERDICT_OK]),
+    ("verdict: a broken frame log in a used pair", with_extra(build_pacer_claims, broken_frames), {}, [], 2,
+     ["broken input"], [VERDICT_OK]),
+    ("verdict: simulated input is refused", with_extra(build_pacer_claims, simulated), {}, [], 7,
+     ["Verdict: REFUSED - simulated input"], [VERDICT_OK]),
+    ("verdict: simulated with --allow-simulated is never a verdict", with_extra(build_pacer_claims, simulated), {},
+     ["--allow-simulated"], 8, ["Rules on SIMULATED input (not a verdict): CLAIMS SUPPORTED",
+                                "Verdict: SIMULATED (rules computed: CLAIMS SUPPORTED; NOT an acceptance"],
+     ["\nVerdict: CLAIMS SUPPORTED"]),
+]
+for name, fn, kw, extra, want_rc, needles, absent in verdict_cases:
+    root = tempfile.mkdtemp(prefix="o2g-verdict-")
+    try:
+        fn(root, **kw)
+        p = subprocess.run([sys.executable, REPORT, "--verdict", root, *extra], capture_output=True, text=True)
+        rc, out = p.returncode, p.stdout + p.stderr
+        missing = [n for n in needles if n not in out]
+        present = [n for n in absent if n in out]
+        ok = rc == want_rc and not missing and not present
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: rc {rc} (want {want_rc})" + (f", missing {missing}" if missing else "")
+              + (f", should not say {present}" if present else ""))
+        if not ok:
+            print(out)
+        fails += not ok
+    finally:
+        shutil.rmtree(root)
+for name, args, want_rc in (("verdict: a folder that does not exist", ["--verdict", "/nonexistent/o2g-verdict"], 2),
+                            ("verdict: a file, not a folder", ["--verdict", REPORT], 2),
+                            ("verdict: no folder given", ["--verdict"], 64)):
+    p = subprocess.run([sys.executable, REPORT, *args], capture_output=True, text=True)
+    ok = p.returncode == want_rc and (want_rc == 64 or "Verdict: NO VERDICT" in p.stdout)
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: rc {p.returncode} (want {want_rc})")
+    fails += not ok
 sys.path.insert(0, HERE)
 import p1b_report  # noqa: E402
 sp = [p1b_report.sign_p(k, 5) for k in range(6)]
@@ -243,6 +336,6 @@ try:
     fails += not ok
 finally:
     shutil.rmtree(fd)
-n = len(cases) + len(claim_cases) + 2
+n = len(cases) + len(claim_cases) + len(verdict_cases) + 3 + 2
 print(f"report test: {n - fails} passed, {fails} failed")
 sys.exit(1 if fails else 0)

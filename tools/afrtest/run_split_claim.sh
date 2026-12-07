@@ -33,4 +33,5 @@ python3 "$HERE/p1b_report.py" claim-split "$OUT" | tee "$OUT/claims.txt"
 rc=${PIPESTATUS[0]}
 set -e
 grep -h "guard rc=" "$O"/*/guard.rc 2>/dev/null | sort | uniq -c | sed 's/^/guard: /' | tee -a "$OUT/claims.txt"
+python3 "$HERE/p1b_report.py" --verdict "$OUT" > "$OUT/verdict.txt" 2>&1 || true  # the one PREREG-1 verdict line
 exit "$rc"

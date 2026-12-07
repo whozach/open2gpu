@@ -47,6 +47,7 @@ add_test(NAME afrtest_pacer_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_pa
 add_test(NAME afrtest_runners COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_runners.py)
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
+add_test(NAME afrtest_report_mutants COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/report_mutants.py)
 add_test(NAME afrtest_docs COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_docs.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_frame_columns COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_frame_columns.py)
 add_test(NAME afrtest_reader_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_reader_fuzz.py --cases 120)

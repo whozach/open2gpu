@@ -44,7 +44,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 B = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "afrtest", "afrtest")
 DOCS = ["docs/using-open2gpu.md", "docs/troubleshooting.md", "docs/glossary.md",
         "docs/architecture.md", "docs/portability.md", "docs/rehearsal.md", "docs/acceptance-criteria.md",
-        "CONTRIBUTING.md"]
+        "docs/title-profiles.md", "CONTRIBUTING.md"]
 SIM = os.path.join(os.path.dirname(B), "o2g_simrun")
 
 NO_DRIVER = {"VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
@@ -64,6 +64,12 @@ OTHER_TOOL_OPTS = {"--summary": "vulkaninfo", "--query-gpu": "nvidia-smi", "--fo
                    "--history": "prepush-scan"}
 # Options of the repo's Python tools quoted in the docs: option -> the source files that must have it.
 SCRIPT_OPTS = {"--allow-simulated": ["tools/afrtest/p1b_report.py", "tools/afrtest/frame_log_analysis.py"],
+               "--verdict": ["tools/afrtest/p1b_report.py"], "--runs-root": ["core/profile/o2g_profile.cpp"],
+               "--budget-mib": ["core/profile/o2g_profile.cpp"], "--into": ["core/profile/o2g_profile.cpp"],
+               "--exe": ["core/profile/o2g_profile.cpp"], "--api": ["core/profile/o2g_profile.cpp"],
+               "--run": ["core/profile/o2g_profile.cpp"], "--id": ["core/profile/o2g_profile.cpp"],
+               "--name": ["core/profile/o2g_profile.cpp"], "--tested": ["core/profile/o2g_profile.cpp"],
+               "--out": ["core/profile/o2g_profile.cpp"],
                "--simrun": ["tools/afrtest/rehearse.py"], "--parts": ["tools/afrtest/rehearse.py"],
                "--repeats": ["tools/afrtest/rehearse.py"], "--realtime": ["tools/afrtest/rehearse.py"],
                "--help": ["tools/afrtest/src/simrun.cpp"]}

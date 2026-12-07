@@ -29,6 +29,7 @@ Rules for the rules:
 |---|---|---|
 | runner | `tools/afrtest/run_pacer_compare.sh` (part `repeat`) | `tools/afrtest/run_split_claim.sh` |
 | report | `p1b_report.py claim-pacer OUTDIR` | `p1b_report.py claim-split OUTDIR` |
+| verdict | `p1b_report.py --verdict OUTDIR` (`verdict.txt`) | the same command |
 | arm A (reference) | ema | 1:1 |
 | arm B (claimed better) | tick at the tick rate (`--tick-hz 165`) | 2:3 |
 | fixed | AFR on both GPUs, split 2:3, 2 frames in flight | AFR on both GPUs, 2 frames in flight, the same pacer in both arms |
@@ -142,3 +143,25 @@ and the verdict: COMPLETE (exit 0: these rows are the result, nothing else
 may be claimed from the series) or INCOMPLETE (exit 2: not enough valid
 pairs, no claim). The report never reads a number to decide which runs to
 use.
+
+## The verdict command
+
+`p1b_report.py --verdict OUTDIR` gives the one PREREG-1 verdict for a series
+folder; the runners write it to `OUTDIR/verdict.txt`. It finds the series from
+the folder and fails closed:
+
+- exit 0 `CLAIMS SUPPORTED`: both primary claims hold at every cost;
+- exit 1 `NOT ALL CLAIMS SUPPORTED`: the series is complete, the line says at
+  which costs each claim holds and whether the opposite holds anywhere (only
+  those statements may be made);
+- exit 2 `NO VERDICT`: the folder is missing or not a folder, holds no claim
+  series or both kinds, holds a run folder that is not a run of its series
+  (another label, a cost not pre-registered, repeat 0), a cost has fewer than
+  5 valid pairs after the allowed replacements, or a used run's files are
+  broken;
+- exit 7 simulated input, exit 8 with `--allow-simulated` (rules computed,
+  never a verdict).
+
+Every verdict starts with `Criteria: PREREG-1, fingerprint <16 hex digits>`:
+the SHA-256 of the constants above as the report holds them, so two verdicts
+with the same fingerprint used the same criteria.

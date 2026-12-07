@@ -124,8 +124,8 @@ evidence's max_copy_mib`), when:
 
 ## Building an entry from a detection run
 
-Run the title with the DXVK fork's step F detection (`O2G_DETECT=1`, AFR mode;
-docs/dxvk-real-game-plan.md, R4), then:
+Run the title with the DXVK fork's step F detection on, in AFR mode (run R4 of
+docs/dxvk-real-game-plan.md), then:
 
 ```sh
 o2g_profile build --runs-root RUNS --run p2/title-r4 --id title-id --name "Title" \
@@ -159,6 +159,7 @@ O2G: mirrored writes per frame: constant <x> MiB, vertex-index <x> MiB, texture 
 o2g_profile check titles.json                    # the loader's rules
 o2g_profile check titles.json --runs-root RUNS   # and every entry's evidence
 o2g_profile decide titles.json --exe Title.exe --api d3d11
+o2g_profile decide --exe Title.exe --api d3d11   # the file in O2G_TITLE_PROFILES, as the render build reads it
 ```
 
 With `--runs-root` each entry's run folder must exist (exit 2), must not be
@@ -171,8 +172,8 @@ simulated, 64 usage.
 - The render build reads one file, the path in `O2G_TITLE_PROFILES`. It does
   not search anywhere else. It splits a title only when the entry for its exe
   and API says `allowed`. No file, an invalid file, no entry, `untested` or
-  `refused` all mean one GPU. (The loader is in the core; wiring it into the
-  layer and the forks is a later step.)
+  `refused` all mean one GPU. The core's `decideFromEnv` does exactly this;
+  calling it from the layer and the forks is a later step.
 - `refused` is a decision, not a warning: the title still starts, on one GPU.
   The app shows the reason and offers no override in version 1.
 - The app keeps the user's copy and passes its path in `O2G_TITLE_PROFILES`.

@@ -103,6 +103,10 @@ struct Decision {
     std::string why;
 };
 Decision decide(const Profiles&, std::string_view exe, Api api);
+// The file named by O2G_TITLE_PROFILES (kEnvPath); unset or empty = not ok, no titles.
+LoadResult loadFromEnv();
+// What the render build does: AFR only with a valid file whose entry allows it.
+Decision decideFromEnv(std::string_view exe, Api api);
 
 // ---- step F detection logs (the DXVK fork, O2G_DETECT=1) ----
 struct Cross {
