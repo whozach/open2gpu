@@ -2,8 +2,9 @@
 
 What the core gives the app's overlay model (`tools/app/o2gapp/overlay.py`,
 [overlay-design.md](overlay-design.md), "Data model"): one record per shown
-frame, while the game runs, with the copy time when it is measured. Design
-note; only the copy-time column below is built so far.
+frame, while the game runs, with the copy time when it is measured. The
+copy-time column and the ring below are built and tested on the CPU; the DXVK
+build does not write either yet.
 
 ## The record
 
@@ -49,26 +50,33 @@ Rules for the format:
   that value as `copy_ns` at the end of each row. Left to the DXVK build's
   owner (that tree is not changed from here).
 
-## Live transport (proposal, not built)
+## Live transport: frame ring (built, CPU-tested)
 
 Today the app tails the frame CSV while the game writes it (`FramesTail` in
 `tools/app/o2gapp/live.py`). The DXVK build flushes every 16 frames, so the
-panel is at most 16 frames plus one poll behind (about 0.1 s at 165 fps). That
-is enough for an out-of-game panel and needs nothing new.
-
-If lower delay is wanted later, the proposal is a ring of fixed-size records
-in a memory-mapped file in the run folder, next to the CSV:
+panel is at most 16 frames plus one poll behind (about 0.1 s at 165 fps). The
+ring removes that delay and does not depend on flushes.
 
 | Part | Choice | Why |
 |---|---|---|
-| Medium | a file in the run folder, mapped by both sides | works from the DXVK build inside Wine (a Windows file mapping of that file is a real mapping of the same file) and from native code; no socket, no server, nothing to connect to |
-| Layout | header (magic, version, record size, slot count, write counter) + N slots of 64 bytes | the reader checks magic and version and ignores what it does not know |
-| Record | the CSV columns as fixed 64-bit fields, plus a sequence number written last | the reader takes a slot only when its sequence number matches what it expects; a torn or overwritten slot is skipped and counted as lost |
-| Writer | never waits: writes the slot, then the sequence number, then the write counter | the game's present path can never block on the panel |
-| Reader | polls the write counter (for example every 50 ms) | no wake-ups inside the game |
-| Size | 4,096 slots (256 KiB): about 25 s at 165 fps | a stalled panel loses old frames, never the game's |
-| The CSV file | stays, unchanged | records and reports keep using it |
+| Medium | a file mapped by both sides (`--feed FILE` in afrtest, `FrameLog::openFeed`) | works from native code and, via a Windows file mapping of the same file, from the DXVK build inside Wine; no socket, no server |
+| Layout | 64-byte header (magic `O2GFEED1`, version 1, record size 64, slot count, generation, write count) + N slots of 64 bytes | a reader checks magic, version, record size and size and refuses anything else |
+| Record | sequence number, frame, present_ns, gpu, present_call_ns, gpu_done_ns, copy_ns, a bit mask of which optional values are set | unset values read as "not measured" |
+| Writer | `core/metrics/frame_ring.h` `FrameRingWriter`; never waits: marks the slot "being written", stores the record, marks it complete, then bumps the write count | the present path never blocks on a reader |
+| Readers | C++ `FrameRingReader`; Python `tools/framefeed/frame_ring.py` (`RingReader`, and `FrameFeed` with the CSV as fallback) | a record is taken only if its slot's sequence number is the expected one before and after the copy; torn or overwritten ones are counted as lost, never returned |
+| Slow reader | a reader more than N records behind skips to the oldest record still there and counts the rest as lost | a stalled panel loses old frames, never the game's |
+| Writer restart | a new file is built next to the old one and renamed over it; readers notice the new file and start over | a reader never maps a shrinking file |
+| Size | 4,096 slots (256 KiB) by default: about 25 s at 165 fps | |
+| The CSV file | stays, unchanged; `FrameFeed` uses it when there is no valid ring and switches to the ring when one appears, without repeating frames | records and reports keep using it |
 
-Open: who writes it in the DXVK build (its owner), whether the app needs less
-than about 0.1 s of delay at all, and Windows builds (the same file mapping
-works there).
+Tests (ctest): `o2g_frame_ring_tests` (order and fields; wrap; a slow reader,
+read + lost = written; a slot lapped while it is read and a slot caught half
+written, both skipped; writer restart; empty, random, short and wrong-version
+files refused; a writer and a reader thread at full speed with no torn record
+returned, also under ThreadSanitizer; the frame log publishing to the ring) and
+`framefeed_ring_py` (the Python reader on rings the C++ writer made, the same
+cases, and the CSV fallback in the old and new column sets). The pacer
+firewall test fails if any pacing source refers to the frame log or the feed.
+
+Open: the DXVK build's writer (its owner), the app switching its live page from
+the CSV tail to `FrameFeed` (the app's owner), Windows builds.

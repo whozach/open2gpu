@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 9 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns
+ctest --test-dir build/afrtest          # 11 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python)
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -23,6 +23,8 @@ ctest --test-dir build/afrtest          # 9 tests: core, edge, soak, firewall, C
 | `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
 | `afrtest_docs` | `tools/afrtest/test_docs.py` | <1 s | the user docs are real: every `O2G_*` name is read by the code, every option and command line parses (`--print-config`, no Vulkan driver), documented values and defaults, the app's `env` dry run, links and anchors, quoted figures are in their cited result file |
 | `afrtest_frame_columns` | `tools/afrtest/test_frame_columns.py` | <1 s | frame CSV format: older columns keep their names and positions, `copy_ns` appended; the overlay model, the app's live tail and run summary, the bench reader and `csv.DictReader` read the new and the old format (docs/frame-feed.md) |
+| `o2g_frame_ring_tests` | `core/tests/frame_ring_tests.cpp` | <1 s | live frame ring: order, wrap, slow reader, torn and half-written slots, writer restart, invalid files, writer and reader threads at full speed, frame log publishing (docs/frame-feed.md) |
+| `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, and the CSV fallback |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.

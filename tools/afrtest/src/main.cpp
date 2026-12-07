@@ -77,6 +77,7 @@ struct Args {
     uint32_t hashEvery = 0;
     int64_t dumpFrame = -1;
     std::string out = "afrtest-out";
+    std::string feed;                       // live frame ring file (docs/frame-feed.md), empty = none
     uint64_t vramCapMiB = 1024;
     bool validation = false;
 };
@@ -124,6 +125,8 @@ void usage() {
         "  --hash-every N         read back + hash every Nth shown frame on the display GPU (adds a copy)\n"
         "  --dump-frame N         write shown frame N as frame-N.ppm into --out\n"
         "  --out DIR              output folder (default ./afrtest-out)\n"
+        "  --feed FILE            also publish every shown frame to a live frame ring (memory-mapped\n"
+        "                         file, docs/frame-feed.md) for the app's overlay panel\n"
         "  --vram-cap-mib N       VRAM cap per GPU (default 1024)\n"
         "  --validation           enable the Khronos validation layer if installed\n"
         "Env O2G_GPU0 / O2G_GPU1 = PCI address remaps the gpu0/gpu1 aliases.\n");
@@ -262,6 +265,9 @@ bool parseArgs(int argc, char** argv, Args& a) {
         } else if (k == "--out") {
             a.out = val();
             if (a.out.empty()) return false;
+        } else if (k == "--feed") {
+            a.feed = val();
+            if (a.feed.empty()) return false;
         } else if (k == "--vram-cap-mib") {
             const char* t = val();
             int64_t v = 0;
@@ -648,6 +654,7 @@ int main(int argc, char** argv) {
         std::atomic<uint64_t> countFrom{rampNs > 0 ? ~0ull : uint64_t(a.warmup)}, countTo{mainEnd};
         FrameLog log;  // streams the CSVs; memory stays flat for long runs
         log.open(a.out + "/frames.csv", a.out + "/frames-detail.csv", rampNs > 0 ? ~0ull : uint64_t(a.warmup));
+        if (!a.feed.empty()) log.openFeed(a.feed);  // display only: nothing in the frame loop reads it
         bool logRangeSet = rampNs <= 0;
         std::deque<InFlight> q;
         Dist copyMs, holdMs, latMs, readyLatMs, waitRMs, waitCMs, lateMs;  // fixed-size per-frame stats

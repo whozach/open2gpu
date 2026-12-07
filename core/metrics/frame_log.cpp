@@ -153,6 +153,17 @@ void FrameLog::open(const std::string& csvPath, const std::string& detailPath, u
 
 void FrameLog::add(const FrameRecord& r) {
     ++added_;
+    if (feed_.isOpen()) {
+        FeedRecord fr;
+        fr.frame = r.frame;
+        fr.presentNs = r.presentNs;
+        fr.gpu = r.gpu;
+        if (r.copyNs > 0) {
+            fr.copyNs = r.copyNs;
+            fr.fields |= FeedRecord::kCopy;
+        }
+        feed_.publish(fr);
+    }
     char copy[24] = "";  // empty = not measured
     if (r.copyNs > 0) std::snprintf(copy, sizeof copy, "%lld", (long long)r.copyNs);
     if (detail_)
@@ -181,6 +192,7 @@ void FrameLog::setRange(uint64_t firstFrame, uint64_t endFrame) {
 }
 
 void FrameLog::close() {
+    feed_.close();
     for (FILE** f : {&csv_, &detail_})
         if (*f) {
             if (std::fclose(*f) != 0) throw std::runtime_error("frame log: write failed");

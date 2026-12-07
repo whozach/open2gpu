@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "metrics/dist.h"
+#include "metrics/frame_ring.h"
 
 namespace o2g::core {
 
@@ -74,6 +75,10 @@ public:
     // Count (CSV + stats) only frames in [first, end); before any counted frame arrived.
     void setRange(uint64_t firstFrame, uint64_t endFrame);
     void close();                     // flushes and closes the files (also done by the destructor)
+    // Also publish every added record (warmup and ramp frames too) to a live
+    // frame ring at 'path' (docs/frame-feed.md). Throws if it cannot be created.
+    void openFeed(const std::string& path, uint64_t slots = feed::kDefaultSlots) { feed_.open(path, slots); }
+    uint64_t fedRecords() const { return feed_.written(); }
 
     // Stats over records whose frame >= firstFrame (skip warmup).
     FrameStats stats() const;
@@ -95,6 +100,7 @@ private:
     size_t counted_ = 0;                     // records >= first_
     int64_t firstPresent_ = 0, lastPresent_ = 0;
     Dist intervals_;                         // ms between consecutive counted records
+    FrameRingWriter feed_;                   // optional live feed
 };
 
 std::string jsonEscape(const std::string& s);

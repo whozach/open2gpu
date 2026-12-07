@@ -67,6 +67,7 @@ OPTS = {
     "--hash-every": (["0", "1", "60"], ["", "-1", "x", "100000001"]),
     "--dump-frame": (["-1", "0", "500"], ["", "-2", "x", "1000000001", "--"]),
     "--out": (["out", "/tmp/o2g-fuzz-out-unused", "a b"], [""]),
+    "--feed": (["frames.ring", "/tmp/o2g-fuzz-feed-unused.ring"], [""]),
     "--vram-cap-mib": (["64", "1024", "1048576"], ["", "0", "63", "1048577", "-1", "1G"]),
     "--validation": (None, None),
     "--list": (None, None),  # harmless here: --print-config exits first

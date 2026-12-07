@@ -29,7 +29,8 @@ add_library(o2g_core STATIC
   afr/split.cpp
   afr/cpu_transport.cpp
   metrics/dist.cpp
-  metrics/frame_log.cpp)
+  metrics/frame_log.cpp
+  metrics/frame_ring.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads)
@@ -52,6 +53,14 @@ if(O2G_CORE_TESTS)
   target_link_libraries(o2g_soak PRIVATE o2g_core)
   target_compile_options(o2g_soak PRIVATE -Wall -Wextra)
   add_test(NAME o2g_soak COMMAND o2g_soak --minutes 10)
+  add_executable(o2g_frame_ring_tests tests/frame_ring_tests.cpp)
+  target_link_libraries(o2g_frame_ring_tests PRIVATE o2g_core)
+  target_compile_options(o2g_frame_ring_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_frame_ring_tests COMMAND o2g_frame_ring_tests)
+  # writes rings for the Python reader's test (tools/framefeed)
+  add_executable(o2g_frame_ring_tool tests/frame_ring_tool.cpp)
+  target_link_libraries(o2g_frame_ring_tool PRIVATE o2g_core)
+  target_compile_options(o2g_frame_ring_tool PRIVATE -Wall -Wextra)
   # CPU study of pacing with simulated GPUs (not a test; prints tables): docs/tick-pacing.md
   add_executable(o2g_tick_study tests/tick_study.cpp)
   target_link_libraries(o2g_tick_study PRIVATE o2g_core)
