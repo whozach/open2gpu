@@ -53,7 +53,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self._env = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-                                                     "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE",
+                                                     "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE", "O2G_GPU1_IN_VM_FILE",
                                                      "O2G_SYS_PCI", "O2G_SYS_MODULE")}
         # a made-up sysfs: no test reads the machine's PCI devices
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +61,7 @@ class Base(unittest.TestCase):
         os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = make_sysfs(Path(self.tmp.name) / "sysfs")
         os.environ.pop("O2G_GPU_GUARD", None)
         os.environ.pop("O2G_GPU_STOP_FILE", None)
+        os.environ.pop("O2G_GPU1_IN_VM_FILE", None)
         os.environ["HOME"] = str(self.root / "home")           # nothing may fall back to the real home
         (self.root / "home").mkdir()
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "c")

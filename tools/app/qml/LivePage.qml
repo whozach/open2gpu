@@ -63,11 +63,12 @@ Item {
                 }
             }
 
-            // GPU state: work stopped (GPU_STOP) or a GPU down
+            // GPU state: work stopped (GPU_STOP), GPU1 in a virtual machine (GPU1_IN_VM) or a GPU down
             Rectangle {
                 id: gpuBanner
+                objectName: "liveGpuBanner"
                 readonly property string st: app.gpuState.state || "ok"
-                readonly property bool shown: st === "stop" || st === "down"
+                readonly property bool shown: st === "stop" || st === "down" || st === "vm"
                 width: body.width
                 height: shown ? bannerRow.height + 2 * Theme.s12 : 0
                 visible: height > 0
@@ -87,7 +88,7 @@ Item {
                     Chip {
                         id: bannerChip
                         anchors.verticalCenter: parent.verticalCenter
-                        text: gpuBanner.st === "down" ? qsTr("GPU down") : qsTr("GPU work stopped")
+                        text: gpuBanner.st === "down" ? qsTr("GPU down") : gpuBanner.st === "vm" ? qsTr("GPU1 in a VM") : qsTr("GPU work stopped")
                         tint: gpuBanner.st === "down" ? Theme.red : Theme.amber
                     }
                     Txt {

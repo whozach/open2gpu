@@ -40,9 +40,10 @@ def _rd(path):
         return ""
 
 
-def display_gpus(sys_pci=None):
+def display_gpus(sys_pci=None, gpu0_only=False):
     """[{pci, vendor, driver}] for every display-class PCI device, in PCI address order.
-    Reads only the class, vendor and driver link of each device: cached by the kernel, no device access."""
+    Reads only the class, vendor and driver link of each device: cached by the kernel, no device access.
+    gpu0_only (GPU1_IN_VM is set): the scan stops at the first NVIDIA one (GPU0), so no file of GPU1 is read."""
     sys_pci = sys_pci or globals()["sys_pci"]()
     out = []
     try:
@@ -59,6 +60,8 @@ def display_gpus(sys_pci=None):
         except OSError:
             driver = ""
         out.append({"pci": n, "vendor": VENDORS.get(vendor, vendor or "unknown"), "driver": driver})
+        if gpu0_only and vendor == "0x10de":
+            break
     return out
 
 
@@ -96,9 +99,13 @@ def run(s=None, sys_pci=None, free_bytes=None):
     from_settings("gamescope", t("doctor.title_gamescope"), t("doctor.fix_gamescope"))
     from_settings("smoke_exe", t("doctor.title_smoke"), t("doctor.fix_smoke"))
 
-    gpus = display_gpus(sys_pci)
+    vm = checks.gpu1_vm_state(s)
+    gpus = display_gpus(sys_pci, gpu0_only=vm["set"])
     names = ", ".join(f"{g['pci']} {g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
-    if len(gpus) >= EXPECTED_GPUS:
+    if vm["set"]:
+        rows.append(_row("gpus", t("doctor.title_gpus"), WARN, t("doctor.gpus_vm", names=names or "-"),
+                         t("doctor.fix_vm")))
+    elif len(gpus) >= EXPECTED_GPUS:
         rows.append(_row("gpus", t("doctor.title_gpus"), OK, t("doctor.gpus_ok", count=len(gpus), names=names)))
     elif gpus:
         rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_one", names=names),
@@ -120,6 +127,12 @@ def run(s=None, sys_pci=None, free_bytes=None):
         rows.append(_row("gpu_stop", t("doctor.title_stop"), OK, t("check.stop_not_set")))
     else:
         rows.append(_row("gpu_stop", t("doctor.title_stop"), INFO, st["text"]))
+    if vm["set"]:
+        rows.append(_row("gpu1_vm", t("doctor.title_vm"), WARN, t("doctor.vm_set", path=vm["path"]), t("doctor.fix_vm")))
+    elif vm["path"]:
+        rows.append(_row("gpu1_vm", t("doctor.title_vm"), OK, t("check.vm_not_set")))
+    else:
+        rows.append(_row("gpu1_vm", t("doctor.title_vm"), INFO, vm["text"]))
 
     free = free_bytes if free_bytes is not None else _free_bytes(paths.runs_dir())
     if free is None:

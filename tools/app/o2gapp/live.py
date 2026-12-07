@@ -20,8 +20,9 @@ STALL_S = 5.0          # an NVML call busy longer than this: the GPU is treated 
 EXPECTED_GPUS = 2
 
 
-def gpu_health(stop_set, busy_for, error, seen, failed, expected=EXPECTED_GPUS, busy_gpu=None):
-    """State of the GPUs for the Live page: (state, text). state: ok | stop | down | nodata.
+def gpu_health(stop_set, busy_for, error, seen, failed, expected=EXPECTED_GPUS, busy_gpu=None, gpu1_in_vm=False):
+    """State of the GPUs for the Live page: (state, text). state: ok | stop | down | nodata | vm.
+    vm: GPU1 is handed to a virtual machine (GPU1_IN_VM); only GPU0 is expected then.
     Pure function so it can be tested without a GPU."""
     if stop_set:
         return ("stop", t("gpu.stopped"))
@@ -32,6 +33,8 @@ def gpu_health(stop_set, busy_for, error, seen, failed, expected=EXPECTED_GPUS, 
     if failed:
         names = ", ".join(f"GPU{i}" for i in sorted(failed))
         return ("down", t("gpu.no_answer", names=names))
+    if gpu1_in_vm:                         # only GPU0 is expected; this outranks "no data" and "only 1 of 2"
+        return ("vm", t("gpu.gpu1_in_vm"))
     if error:
         return ("nodata", error)
     if 0 < seen < expected:
@@ -49,12 +52,19 @@ class GpuSampler:
     NVML policy (docs/nvml-policy.md): GPU0 through NVML; GPU1 gets no NVML call unless gpu1_nvml_ms is
     given (at least the bench's MIN_NVML_INTERVAL_MS, 5 s), and then at most once per that interval. Without
     it GPU1's card shows the link state from sysfs (the port above GPU1) and "not measured" (-1) for the
-    rest; its rows say nvml=False."""
+    rest; its rows say nvml=False.
 
-    def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None, gpu1_nvml_ms=0):
+    While the GPU1_IN_VM file exists (vm_file() returns its path), GPU1 belongs to a virtual machine: the
+    sampler drops what it had open and opens again for GPU0 alone (factory(gpu0_only=True)): GPU1 is not
+    listed, no file of it in sysfs is read, no NVML call names it. When the file goes, it opens both again."""
+
+    def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None, gpu1_nvml_ms=0,
+                 vm_file=lambda: ""):
         self.on_sample = on_sample
         self.interval = interval
         self.stop_file = stop_file
+        self.vm_file = vm_file
+        self._vm = False
         why = check_gpu1_interval(gpu1_nvml_ms) if check_gpu1_interval else None
         if why:
             raise ValueError(why)
@@ -62,7 +72,7 @@ class GpuSampler:
         if nvml_factory is not None:
             self.factory = nvml_factory
         elif Nvml is not None and self.gpu1_nvml_ms:
-            self.factory = lambda: Nvml(gpu1_nvml=True)
+            self.factory = lambda **kw: Nvml(gpu1_nvml=True, **kw)
         else:
             self.factory = Nvml
         self.error = "" if self.factory is not None else t("gpu.no_bench")
@@ -88,13 +98,21 @@ class GpuSampler:
         f = self.stop_file()
         return bool(f) and os.path.exists(f)
 
+    def vm_set(self):
+        f = self.vm_file()
+        return bool(f) and os.path.exists(f)
+
     def busy_for(self, now=None):
         b = self._busy_since
         return None if b is None else (now or time.monotonic()) - b
 
     def health(self, now=None):
-        return gpu_health(self.stop_set(), self.busy_for(now), self.error, len(self.static), self.failed,
-                          busy_gpu=self.busy_gpu)
+        vm = self.vm_set()
+        # GPU1_IN_VM just removed: the GPUs listed are still GPU0 alone until the thread opens both again (one
+        # round); that is not "only 1 of 2 GPUs", so no false "GPU down" alert meanwhile
+        seen = 0 if self._vm and not vm else len(self.static)
+        return gpu_health(self.stop_set(), self.busy_for(now), self.error, seen, self.failed,
+                          busy_gpu=self.busy_gpu, gpu1_in_vm=vm)
 
     def start(self):
         if self.factory is not None and not self._t:
@@ -126,9 +144,11 @@ class GpuSampler:
 
     def _open(self):
         try:
-            self.nv = self._call(self.factory)
+            vm = self._vm
+            self.nv = self._call(lambda: self.factory(gpu0_only=True) if vm else self.factory())
             static = []
-            for i in range(self._call(self.nv.count)):
+            n = self._call(self.nv.count)
+            for i in range(min(n, 1) if vm else n):         # GPU1 in a VM: never asked, even by a factory that lists it
                 m = self._call(self.nv.mem, i) or {}
                 gen, width = self._call(self.nv.link_max, i)
                 has = getattr(self.nv, "has_nvml", None)
@@ -155,6 +175,11 @@ class GpuSampler:
                 self._stop.wait(self.interval)
                 continue
             self.paused = False
+            vm = self.vm_set()
+            if vm != self._vm:                     # GPU1 handed to a VM, or back: open again for the GPUs we may ask
+                self._vm = vm
+                self.nv, self.static, self._last, self._next, self.failed = None, [], {}, {}, set()
+                self._emit([])
             if self.nv is None:
                 self._open()
                 if self.nv is None:

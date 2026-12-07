@@ -67,7 +67,8 @@ class Backend(QObject):
         self.runner = launcher.Runner(on_change=self._runChanged.emit)
         self._runChanged.connect(self._on_run_changed)
         self._gpuSample.connect(self._on_gpu_sample)
-        self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file)
+        self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file,
+                                       vm_file=self.vm_file)
         self._gpu_state = {"state": "ok", "text": ""}
         self._titles = {"titles": [], "error": "", "file": "", "summary": {}}
         self._load_runs(adopt=True)
@@ -381,7 +382,7 @@ class Backend(QObject):
     @Slot(result="QVariantMap")
     def setupGuide(self):
         """Steps of the Setup guide page (read-only: files and sysfs; no GPU call; link speeds are read
-        from the PCI ports, and not at all while GPU_STOP is set)."""
+        from the PCI ports, not at all while GPU_STOP is set, and never GPU1's while GPU1_IN_VM is set)."""
         return guide.steps(self._settings)
 
     @Slot("QVariantMap", "QVariantMap", result="QVariantMap")
@@ -389,17 +390,25 @@ class Backend(QObject):
         """Settings -> GPU safety -> Sampling: how GPU readings are taken (docs/nvml-policy.md). Read-only:
         the app offers no way to turn on NVML for GPU1. gpu_state is passed so the row follows it."""
         ms = self.sampler.gpu1_nvml_ms
-        stop = checks.stop_file_state(profiles._coerce(profiles.Settings, d)).get("set")
+        st = profiles._coerce(profiles.Settings, d)
+        stop = checks.stop_file_state(st).get("set")
+        vm = checks.gpu1_vm_state(st).get("set")
         if stop:
             parts = [t("settings.sampling_stop")]
+        elif vm:
+            parts = [t("settings.sampling_vm")]
         else:
             parts = [t("settings.sampling_gpu1_on", ms=ms) if ms else t("settings.sampling_default")]
         parts.append(t("settings.sampling_no_switch", min_s=live.MIN_NVML_INTERVAL_MS // 1000))
-        return {"state": "warn" if stop else "ok", "text": " ".join(parts), "gpu1_nvml_ms": ms}
+        return {"state": "warn" if stop or vm else "ok", "text": " ".join(parts), "gpu1_nvml_ms": ms}
 
     @Slot("QVariantMap", result="QVariantMap")
     def stopFileState(self, d):
         return checks.stop_file_state(profiles._coerce(profiles.Settings, d))
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def gpu1VmState(self, d):
+        return checks.gpu1_vm_state(profiles._coerce(profiles.Settings, d))
 
     @Slot("QVariantMap", result="QVariantList")
     def saveSettings(self, d):
@@ -589,12 +598,17 @@ class Backend(QObject):
     def stop_file(self):
         return launcher.stop_file_for(launcher.guard_for(self._settings))
 
+    def vm_file(self):
+        return launcher.vm_file_for(launcher.guard_for(self._settings))
+
     def _update_gpu_state(self):
         st, text = self.sampler.health()
         new = {"state": st, "text": text}
         if new != self._gpu_state:
             if st in ("stop", "down") and self._gpu_state.get("state") != st:
                 self.toast.emit(text, "error")
+            elif st == "vm" and self._gpu_state.get("state") != st:
+                self.toast.emit(t("toast.gpu1_in_vm"), "info")       # one line; the banners carry the rest
             self._gpu_state = new
             self.gpuStateChanged.emit()
 
@@ -649,6 +663,8 @@ class Backend(QObject):
             self._ov.set_gpus([], "GPU readings paused: GPU_STOP is set")
         elif gs == "down":
             self._ov.set_gpus([g for g in self._gpus if not g.get("down")], "a GPU does not answer")
+        elif gs == "vm":
+            self._ov.set_gpus([g for g in self._gpus if g.get("index") == 0], "GPU1 is in a virtual machine")
         else:
             self._ov.set_gpus([g for g in self._gpus if not g.get("paused")])
         snap = self._ov.snapshot()

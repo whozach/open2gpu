@@ -88,6 +88,10 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
   stop all GPU work and report: the app shows an error and the run is marked red. `none` turns it off.
 - **Stop file:** while `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the guard's folder:
   `<dir>/tools/guard.sh` -> `<dir>/GPU_STOP`), no launch starts; `run.sh` checks it again at start.
+- **GPU1 in a virtual machine:** while `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to
+  `GPU_STOP`), every launch is refused (`run.sh` checks it again at start), Games, Live and the Setup guide
+  show a banner, and the app reads GPU0 alone: no NVML call and no sysfs file of GPU1. The app never makes
+  or removes the file.
 - Smoke tests run one at a time, with at least 10 s idle after the previous run.
 - Stop only signals the run's own process group (then `wineserver -k` for the run's own prefix).
   Nothing is killed by name; the app never attaches to or injects into a running process.

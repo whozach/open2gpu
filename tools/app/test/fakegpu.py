@@ -12,8 +12,9 @@ class FakeNvml:
     opened = 0
     _gate = threading.Event()
 
-    def __init__(self):
+    def __init__(self, gpu0_only=False):
         FakeNvml.opened += 1
+        self.gpu0_only = gpu0_only        # like o2gbench.nvml.Nvml(gpu0_only=True): GPU1 in a VM, not listed
         self.calls = [0, 0]               # like o2gbench.nvml: NVML functions asked per GPU
 
     def _ask(self, i):
@@ -28,7 +29,7 @@ class FakeNvml:
         cls._gate.set()
 
     def count(self):
-        return 1 if self.mode == "one" else 2
+        return 1 if self.mode == "one" or self.gpu0_only else 2
 
     def has_nvml(self, i):
         """mode "sysfs1": GPU1 is not asked through NVML, as o2gbench.nvml does by default."""

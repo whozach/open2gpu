@@ -129,7 +129,7 @@ Item {
                                 { k: qsTr("GPU guard"), st: (sp.checks.gpu_guard || {}).state, v: (sp.checks.gpu_guard || {}).text },
                                 { k: qsTr("Stop file"), st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
                                   v: sp.stopState.text + (sp.stopState.path ? "  " + sp.stopState.path : "") },
-                                { k: qsTr("GPUs now"), st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" ? "warn" : "error"),
+                                { k: qsTr("GPUs now"), st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" || app.gpuState.state === "vm" ? "warn" : "error"),
                                   v: app.gpuState.state === "ok" ? qsTr("Both GPUs answer.") : (app.gpuState.text || app.gpuError) },
                                 { k: qsTr("Sampling"), st: sp.sampling.state, v: sp.sampling.text }
                             ]

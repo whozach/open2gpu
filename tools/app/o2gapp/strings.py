@@ -45,6 +45,7 @@ MESSAGES = {
     "launch.guard_missing": "GPU guard not found or not executable: {path}",
     "launch.stop_set": "GPU_STOP is set ({path}): no GPU run starts until it is removed.",
     "launch.stop_refused": "{name} is set",
+    "launch.gpu1_in_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set: {path}). Nothing from Open2GPU touches GPU1 and no game starts until the file is removed.",
     "launch.guard_refused": "the GPU guard refused this run",
     "launch.not_saved": "Save the profile first.",
     "launch.running": "This game is already running.",
@@ -109,6 +110,10 @@ MESSAGES = {
     "check.guard_unset": "Not set (and no $O2G_GPU_GUARD): launches run without a health check.",
     "check.guard_found_env": "Found (from $O2G_GPU_GUARD).",
     "check.guard_missing_env": "Not found or not executable (from $O2G_GPU_GUARD).",
+    "check.vm_set": "Set: GPU1 is handed to a virtual machine. Nothing from Open2GPU touches it and no run starts.",
+    "check.vm_not_set": "Not set: GPU1 is with the NVIDIA driver here.",
+    "check.vm_unknown": "Unknown: set a GPU guard (or $O2G_GPU1_IN_VM_FILE) so the app can see it.",
+    "check.gpu1_in_vm": "Not checked: GPU1 is handed to a virtual machine (GPU1_IN_VM is set).",
     "check.stop_unknown": "Unknown: set a GPU guard (or $O2G_GPU_STOP_FILE) so the app can see it.",
     "check.stop_set": "Set: no GPU run starts until it is removed.",
     "check.stop_not_set": "Not set.",
@@ -117,10 +122,12 @@ MESSAGES = {
     "settings.no_smoke": "d3d11smoke.exe not found.",
     "settings.sampling_default": "GPU0 is read through NVML (load, VRAM, temperature, power). GPU1: only its PCIe link, from sysfs; the app makes no NVML call to GPU1.",
     "settings.sampling_gpu1_on": "GPU0 is read through NVML. GPU1 through NVML too, once every {ms} ms.",
+    "settings.sampling_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set): GPU0 is read as usual; GPU1 gets no NVML call and none of its sysfs files is read.",
     "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 shows only its PCIe link, from sysfs.",
     "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after the after-reboot check has cleared it (docs/nvml-policy.md).",
 
     # ---------- GPU states on the Live page (live.py) ----------
+    "gpu.gpu1_in_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set). Only GPU0 is read, nothing touches GPU1 and no run starts until the file is removed.",
     "gpu.stopped": "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run starts until it is "
                    "removed.",
     "gpu.stalled": "GPU{gpu} stopped answering ({seconds} s without a reply). It may be down; readings are on "
@@ -158,6 +165,10 @@ MESSAGES = {
     "doctor.title_guard": "GPU guard",
     "doctor.fix_guard": "Set Settings → GPU guard to the health-check script the testers use, so every launch "
                         "checks the GPUs before and after.",
+    "doctor.title_vm": "GPU1 in a virtual machine",
+    "doctor.vm_set": "GPU1_IN_VM is set ({path}): GPU1 belongs to a virtual machine. No run starts and nothing touches GPU1.",
+    "doctor.fix_vm": "Wait until GPU1 is back with the NVIDIA driver and the file is removed. Only the person in charge of this machine removes it.",
+    "doctor.gpus_vm": "GPU1 is not checked: it is handed to a virtual machine. Seen here: {names}.",
     "doctor.title_stop": "GPU_STOP",
     "doctor.stop_set": "Set at {path}: no GPU run starts.",
     "doctor.fix_stop": "A GPU problem was reported. Read the reason in the file, fix the cause, then remove the "
@@ -207,6 +218,7 @@ MESSAGES = {
     "guide.title_wine": "Wine or Proton (Windows games)",
     "guide.fix_wine": "Install Wine, or set a Proton build's files/bin/wine in Settings.",
     "guide.title_work": "GPU work",
+    "guide.gpus_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set), so it is not checked. Seen: {names}.",
     "guide.paused": "Paused: GPU_STOP is set, so no run starts. Only the person in charge of this machine "
                     "removes it, after the cause is fixed.",
     "guide.fix_guard": "Set Settings → GPU guard to the testers' health-check script.",
@@ -326,6 +338,7 @@ MESSAGES = {
     "toast.diag_failed": "Diagnostics not saved: {reason}.",
     "toast.saved": "Saved {file}.",
     "toast.copied": "Copied to the clipboard.",
+    "toast.gpu1_in_vm": "GPU1 is in a virtual machine: no game starts.",
     "toast.guard_rc": "GPU guard rc {rc}: stop all GPU work and report. Details: guard.* in the run folder.",
     "toast.not_started": "{name} was not started: {reason}.",
     "toast.refused": "refused",
@@ -445,6 +458,9 @@ Files:
     "diag.no_profiles": "no profiles",
     "diag.no_report": "newest run: report not made ({error})",
     "diag.no_runs": "no runs yet",
+    "diag.vm_set": "GPU1_IN_VM: set ({path}): GPU1 belongs to a virtual machine; no run starts, GPU1 is not read",
+    "diag.vm_not_set": "GPU1_IN_VM: not set",
+    "diag.vm_unknown": "GPU1_IN_VM: unknown (no GPU guard set)",
     "diag.stop_set": "GPU_STOP: set (no GPU run starts)\nreason given in the file:\n{reason}",
     "diag.stop_not_set": "GPU_STOP: not set",
     "diag.stop_unknown": "GPU_STOP: unknown (no GPU guard set)",

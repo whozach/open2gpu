@@ -83,6 +83,32 @@ Item {
                 }
             }
 
+            // GPU1_IN_VM: GPU1 belongs to a virtual machine; nothing of it is read
+            FadeIn {
+                order: 1; replay: gp.replay
+                visible: gp.res.gpu1_in_vm === true
+                width: body.width; height: visible ? vmCard.height : 0
+                Card {
+                    id: vmCard
+                    objectName: "guideGpu1Vm"
+                    width: parent.width; height: vmRow.height + 2 * Theme.s12
+                    border.color: Theme.amber
+                    Row {
+                        id: vmRow
+                        x: Theme.s16; y: Theme.s12
+                        width: parent.width - 2 * Theme.s16
+                        spacing: Theme.s12
+                        Chip { id: vmChip; text: qsTr("GPU1 in a VM"); tint: Theme.amber; anchors.verticalCenter: parent.verticalCenter }
+                        Txt {
+                            width: parent.width - vmChip.width - Theme.s12; wrapMode: Text.Wrap
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("GPU1_IN_VM is set: GPU1 is handed to a virtual machine. No run starts and this page reads nothing of GPU1 until the file is removed.")
+                            color: Theme.sub; font.pixelSize: Theme.fs12
+                        }
+                    }
+                }
+            }
+
             Column {
               width: body.width
               spacing: Theme.s12

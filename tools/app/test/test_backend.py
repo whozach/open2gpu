@@ -460,6 +460,42 @@ class TestKeyboard(Base):
             self.assertEqual(first, rail, name)
         self.assertEqual(self.warns, [])
 
+    def test_gpu1_in_vm_banners_and_refusal(self):
+        vm = self.root / "GPU1_IN_VM"
+        os.environ["O2G_GPU1_IN_VM_FILE"] = str(vm)
+        banner = self.win.findChild(QObject_(), "gamesGpuBanner")
+        self.js(self.win, "go(0)")
+        self.pump(400)
+        self.assertFalse(banner.isVisible())
+        vm.write_text("x")
+        self.b._update_gpu_state()
+        self.pump(600)
+        self.assertEqual(self.b.gpuState["state"], "vm")
+        self.assertTrue(banner.isVisible())
+        self.assertGreater(banner.height(), 20)
+        self.assertIn("GPU1_IN_VM", self.js(banner, "blockText.text"))
+        self.assertEqual(self.js(banner, "blockTitle.text"), "GPU1 is in a virtual machine")
+        pid = self.b.profiles[0]["id"]
+        r = self.js(self.win, f"app.launch({json.dumps(pid)})")
+        self.assertFalse(r["ok"])
+        self.assertIn("GPU1_IN_VM", " ".join(r["errors"]))
+        self.assertEqual(self.b.runs[0]["profile_name"], "X")              # only the old record: nothing started
+        self.js(self.win, "go(1)")
+        self.pump(500)
+        live = self.win.findChild(QObject_(), "liveGpuBanner")
+        self.assertTrue(live.isVisible())
+        self.assertEqual(self.js(live, "bannerChip.text"), "GPU1 in a VM")
+        self.js(self.win, f"go({PAGE_KEYS.index('guide')})")
+        self.pump(800)
+        self.assertTrue(self.win.findChild(QObject_(), "guideGpu1Vm").isVisible())
+        vm.unlink()
+        self.b._update_gpu_state()
+        self.js(self.win, "go(0)")
+        self.pump(600)
+        self.assertNotEqual(self.b.gpuState["state"], "vm")
+        self.assertFalse(banner.isVisible())
+        self.assertEqual(self.warns, [])
+
     def test_dialogs_take_focus_and_keep_tab_inside_the_editor(self):
         ed = self.win.findChild(QObject_(), "editor")
         self.js(self.win, "go(0)")

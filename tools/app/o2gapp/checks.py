@@ -42,7 +42,9 @@ def check_settings(s, sys_pci=None):
     found = shutil.which(g) if "/" not in g else (str(Path(g).expanduser()) if _exe(g) else None)
     out["gamescope"] = (OK, t("check.gamescope_found", path=found)) if found else (WARN, t("check.gamescope_missing"))
     pci = (s.gpu1_pci or "").strip()
-    if not pci:
+    if gpu1_vm_state(s)["set"]:
+        out["gpu1_pci"] = (INFO, t("check.gpu1_in_vm"))          # its sysfs folder is not looked at
+    elif not pci:
         out["gpu1_pci"] = (INFO, t("check.gpu1_auto"))
     elif not PCI_RX.match(pci):
         out["gpu1_pci"] = (ERROR, t("check.gpu1_form"))
@@ -62,6 +64,16 @@ def check_settings(s, sys_pci=None):
         else:
             out["gpu_guard"] = (ERROR, t("check.not_executable" if raw else "check.guard_missing_env"))
     return {k: {"state": st, "text": text} for k, (st, text) in out.items()}
+
+
+def gpu1_vm_state(s):
+    """Where GPU1_IN_VM would be and whether it is set: {"path", "set", "text"}. While it is set, GPU1 belongs
+    to a virtual machine: nothing from Open2GPU touches it and no run starts."""
+    f = launcher.vm_file_for(launcher.guard_for(s))
+    if not f:
+        return {"path": "", "set": False, "text": t("check.vm_unknown")}
+    on = os.path.exists(f)
+    return {"path": f, "set": on, "text": t("check.vm_set") if on else t("check.vm_not_set")}
 
 
 def stop_file_state(s):

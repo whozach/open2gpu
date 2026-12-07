@@ -23,6 +23,8 @@ GUARD_TAG = "open2gpu: guard rc="
 GUARD_PRE_TAG = "open2gpu: guard pre rc="
 REFUSED_TAG = "open2gpu: refused: "
 STOP_NAME = "GPU_STOP"       # while this file exists, no GPU run starts
+VM_NAME = "GPU1_IN_VM"       # while this file exists, GPU1 belongs to a virtual machine: nothing touches it,
+                             # no run starts (made and removed only by the person in charge of the machine)
 REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs
@@ -140,6 +142,21 @@ def stop_file_for(guard):
     return str(Path(guard).resolve().parent.parent / STOP_NAME) if guard else ""
 
 
+def vm_file_for(guard):
+    """$O2G_GPU1_IN_VM_FILE, else GPU1_IN_VM next to GPU_STOP (the folder above the guard's folder); '' = unknown."""
+    env = os.environ.get("O2G_GPU1_IN_VM_FILE", "").strip()
+    if env:
+        return env
+    stop = stop_file_for(guard)
+    return str(Path(stop).parent / VM_NAME) if stop else ""
+
+
+def gpu1_in_vm(guard):
+    """The GPU1_IN_VM file's path while it exists, else ''."""
+    f = vm_file_for(guard)
+    return f if f and os.path.exists(f) else ""
+
+
 def gap_problem(kind, now=None):
     """A test run must not start while another run is active or within TEST_GAP_S of the last one."""
     if kind != "test":
@@ -163,6 +180,9 @@ def plan(p, s, now=None, check=True, display_hz=0):
     stopf = stop_file_for(guard)
     if check and stopf and os.path.exists(stopf):
         errs.append(t("launch.stop_set", path=stopf))
+    vmf = vm_file_for(guard)
+    if check and vmf and os.path.exists(vmf):
+        errs.append(t("launch.gpu1_in_vm", path=vmf))
     if check and not procs.current().supported:
         errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):
@@ -253,9 +273,10 @@ def plan(p, s, now=None, check=True, display_hz=0):
         wrapped = ["timeout", "-k", "5", str(TEST_TIMEOUT_S), "nice", "-n", "10"] + wrapped
     out = ["#!/bin/sh", f"# Open2GPU run of profile '{p.name}' ({p.kind}). Generated; safe to re-run by hand.",
            "set -u", f"cd {q(str(run_dir))} || exit 1"]
-    if stopf:
-        out += [f"if [ -e {q(stopf)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=STOP_NAME))}; "
-                f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
+    for f, name in ((stopf, STOP_NAME), (vmf, VM_NAME)):     # either may appear after planning
+        if f:
+            out += [f"if [ -e {q(f)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=name))}; "
+                    f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     if guard:
         out += [f"# GPU guard around the run: pre must pass; post rc >= 3 means stop all GPU work",
                 # Stop (SIGTERM to the group) must not skip the post check: the shell waits for the

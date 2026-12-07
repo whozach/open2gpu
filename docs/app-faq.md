@@ -21,6 +21,12 @@ NVML call (NVML is the NVIDIA driver library the app reads GPU load from).
 This is the same stop file as above, as shown on the Live page. GPU readings are paused until the
 file is removed.
 
+### "GPU1 is handed to a virtual machine (GPU1_IN_VM is set: <path>)."
+GPU1 is lent to a virtual machine (for example a Windows VM). While the file is there, no game starts
+(also with Open2GPU off), the app reads GPU0 only and touches nothing of GPU1. Only the person in charge
+of the machine makes and removes the file; when GPU1 is back with the NVIDIA driver, the app reads both
+GPUs again by itself.
+
 ### "<GPU> does not answer. It may be down; no run should start."
 NVML could not read one of the cards. The app refuses every launch while this shows. Do not start
 other GPU work. Save diagnostics (Help, F1) and report it. A GPU that dropped off the bus usually

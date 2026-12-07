@@ -69,9 +69,50 @@ Item {
             }
         }
 
+        // GPU work stopped (GPU_STOP) or GPU1 handed to a virtual machine (GPU1_IN_VM): no game starts
+        Rectangle {
+            id: gpuBlock
+            objectName: "gamesGpuBanner"
+            readonly property string st: app.gpuState.state || "ok"
+            readonly property bool shown: st === "vm" || st === "stop"
+            x: Theme.s16; y: head.y + head.height + Theme.s12
+            width: listPane.width - 2 * Theme.s16
+            height: shown ? blockCol.height + 2 * Theme.s12 : 0
+            visible: height > 0
+            clip: true
+            radius: Theme.radius
+            color: Theme.raised
+            border.width: 1; border.color: Theme.amber
+            opacity: shown ? 1 : 0
+            Behavior on height { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+            Behavior on opacity { NumberAnimation { duration: Theme.mid; easing.type: Theme.easing } }
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: blockTitle.text
+            Accessible.description: blockText.text
+            Column {
+                id: blockCol
+                x: Theme.s12; y: Theme.s12
+                width: parent.width - 2 * Theme.s12
+                spacing: Theme.s4
+                Txt {
+                    id: blockTitle
+                    width: parent.width; wrapMode: Text.Wrap
+                    text: gpuBlock.st === "vm" ? qsTr("GPU1 is in a virtual machine") : qsTr("GPU work stopped")
+                    color: Theme.amber; font.pixelSize: Theme.fs12; font.weight: Font.DemiBold
+                }
+                Txt {
+                    id: blockText
+                    width: parent.width; wrapMode: Text.Wrap
+                    text: gpuBlock.st === "vm" ? qsTr("No game starts until GPU1_IN_VM is removed. Open2GPU does not touch GPU1 meanwhile.")
+                                               : qsTr("No game starts until GPU_STOP is removed.")
+                    color: Theme.sub; font.pixelSize: Theme.fs12
+                }
+            }
+        }
+
         Flickable {
             id: list
-            x: 0; y: head.y + head.height + Theme.s16
+            x: 0; y: head.y + head.height + Theme.s16 + (gpuBlock.visible ? gpuBlock.height + Theme.s12 : 0)
             width: listPane.width
             height: listPane.height - y
             contentHeight: col.height + Theme.s24

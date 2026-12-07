@@ -159,6 +159,9 @@ class Bundle:
         else:
             txt = t("diag.stop_not_set") if st["path"] else t("diag.stop_unknown")
         self.write("gpu-stop.txt", txt + "\n")
+        vm = checks.gpu1_vm_state(s)
+        self.write("gpu1-in-vm.txt", (t("diag.vm_set", path=Path(vm["path"]).name) if vm["set"] else
+                                      t("diag.vm_not_set") if vm["path"] else t("diag.vm_unknown")) + "\n")
 
     def _sampling(self, s):
         """How GPU readings were taken (docs/nvml-policy.md) and the NVML calls counted per GPU so far."""

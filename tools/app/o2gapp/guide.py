@@ -7,6 +7,7 @@ Read-only and GPU-free: files and sysfs only, no program started, no NVML, no GP
   - GPUs: PCI class and vendor files (cached by the kernel);
   - PCIe link: read from the port each card hangs off (its parent PCI bridge), never from the card,
     and not at all while GPU_STOP is set;
+  - GPU1_IN_VM set (GPU1 handed to a virtual machine): no file of GPU1 is read at all;
   - render build, Wine, guard: the Settings checks.
 What it cannot know without running something on the GPUs says "not measured".
 """
@@ -75,7 +76,8 @@ def steps(s=None, sys_pci=None, sys_module=None):
     sc = checks.check_settings(s, sys_pci=sys_pci)
     stop = checks.stop_file_state(s)
     paused = bool(stop["set"])
-    gpus = doctor.display_gpus(sys_pci)
+    vm = checks.gpu1_vm_state(s)
+    gpus = doctor.display_gpus(sys_pci, gpu0_only=vm["set"])
     out = []
 
     # 1. driver
@@ -94,7 +96,9 @@ def steps(s=None, sys_pci=None, sys_module=None):
 
     # 2. two GPUs
     names = ", ".join(f"{g['pci']} {g['vendor']}" for g in gpus)
-    if len(gpus) >= 2:
+    if vm["set"]:
+        out.append(_step("gpus", t("guide.title_gpus"), PAUSED, t("guide.gpus_vm", names=names or "-")))
+    elif len(gpus) >= 2:
         out.append(_step("gpus", t("guide.title_gpus"), OK, t("guide.gpus_ok", count=len(gpus), names=names)))
     else:
         out.append(_step("gpus", t("guide.title_gpus"), ERROR,
@@ -145,5 +149,5 @@ def steps(s=None, sys_pci=None, sys_module=None):
     out.append(_step("games", t("guide.title_games"), OK if n else INFO, text, "", "games"))
 
     states = [x["state"] for x in out]
-    overall = ERROR if ERROR in states else PAUSED if paused else WARN if WARN in states else OK
-    return {"paused": paused, "state": overall, "steps": out}
+    overall = ERROR if ERROR in states else PAUSED if paused or vm["set"] else WARN if WARN in states else OK
+    return {"paused": paused, "gpu1_in_vm": bool(vm["set"]), "state": overall, "steps": out}
