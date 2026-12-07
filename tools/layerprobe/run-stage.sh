@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Open2GPU: one stage of the layer bring-up, the layer probe inside a headless
-# gamescope. SPDX-License-Identifier: MIT
+# Open2GPU: one stage of the layer bring-up: the layer probe, inside a
+# headless gamescope (--surface=xcb, real GPUs) or on its own (--surface=
+# headless, the test driver only). SPDX-License-Identifier: MIT
 #
 # usage: run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
 #                     --layer-dir=<manifest folder> --out=<run folder> [options] [--dry-run]
-#   --gamescope=<binary>     default: gamescope from PATH
+#   --surface=headless|xcb   default headless: the probe on its own, no gamescope (the probe
+#                            refuses a real driver on a headless surface, so this is for the
+#                            test driver); xcb: the probe inside a headless gamescope (real GPUs)
+#   --gamescope=<binary>     default: gamescope from PATH (--surface=xcb only)
 #   --frames=600 --width=1280 --height=720 --refresh=60 --timeout=120 --pci=0000:01:00.0
 #   --watch-port=<PCI address of the port ABOVE GPU1>   side watch of its link, once a second
 #   --real-ok-file=<file>    S2/S3: the layer's real-twin OK file (default <testing-dir>/LAYER_REAL_OK)
@@ -14,13 +18,23 @@
 #
 # What the run folder records (it survives copying: no file times are needed):
 # - run.log: stage=, commit=, probe_commit=, probe_sha256=, layer_commit=,
-#   layer_sha256=, gamescope_version=, start_utc=, command:, guard_pre=,
-#   rc=, end_utc=, guard=.
+#   layer_sha256=, surface=, gamescope_version=, start_utc=, command:,
+#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, guard=, end_utc=.
+#   rc is the command's (timeout's) exit status: 124 when the timeout sent
+#   its TERM. probe_rc and probe_exit are the probe's own exit, from its
+#   layer_probe.json (written in this run), "none" without one: after a
+#   timeout, probe_exit "stopped by signal" means the probe ended on our TERM.
+# - guard.txt: everything the guard printed (pre and post), as on the console.
+# - STOP: written when the guard refuses the start (pre), when the guard's
+#   post check returns 3 or more (its STOP lines follow), or when the probe
+#   hangs. Only in the run folder: <testing-dir>/GPU_STOP is never written.
 # - stage.json (format o2g-run-stage, version 1): the same, plus the
 #   arguments and the UTC times (with Unix milliseconds) of the stage's start,
 #   the probe's start and end, and the stage's end. Written when the stage
 #   starts and again when it ends (a stage that stops half-way leaves the
-#   first one, its end times null).
+#   first one, its end times null). result: guardPre, rc, timedOut,
+#   probeRc, probeExit, signal ("TERM" when the timeout sent it), probeEnded,
+#   guard.
 # The commits come from the files themselves: the layer and the probe keep
 # "o2g-source-commit=<commit>" as one string (layer/src/source_commit.h), so
 # the commit is that of the build being run, not of a source tree that may
@@ -32,7 +46,7 @@
 # S3 --afr=hooks.
 #
 # Rules this script keeps:
-# - The layer's environment reaches the probe only. gamescope is started with
+# - The layer's environment reaches the probe only. gamescope (xcb) is started with
 #   none of OPEN2GPU_*, DISABLE_OPEN2GPU_AFR, VK_ADD_IMPLICIT_LAYER_PATH,
 #   VK_LOADER_LAYERS_*, O2G_PROBE_*, O2G_LAYER_*: the script refuses if the
 #   caller has any of them, and removes them from gamescope's environment
@@ -45,6 +59,9 @@
 # - timeout sends TERM once (no -k, no KILL, no second signal). If the probe
 #   is still there 30 s after that, the script writes STOP with the PIDs and
 #   their /proc/<pid>/stat and sends nothing more.
+# - The side watch (--watch-port) runs until the guard's post check has
+#   returned (it looks again 2 s and 10 s after the run), so the log shows how
+#   long the port stays awake after the probe.
 # - Nothing starts while <testing-dir>/GPU_STOP exists or without
 #   <testing-dir>/IDLE_PAIR_READY; the guard (<testing-dir>/tools/gpu-guard.sh)
 #   runs before and after, with the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
@@ -77,7 +94,7 @@ jstr_or_null() { if [ -n "$1" ]; then jstr "$1"; else printf null; fi; }
 jnum_or_null() { case $1 in ''|*[!0-9]*) printf null ;; *) printf '%s' "$1" ;; esac; }
 
 stage= T= probe= layerdir= out= gamescope=gamescope frames=600 width=1280 height=720 refresh=60
-tmo=120 pci=0000:01:00.0 watchport= okfile= commit= dry=0
+tmo=120 pci=0000:01:00.0 watchport= okfile= commit= dry=0 surface=headless
 for a in "$@"; do
     case $a in
         --stage=*) stage=${a#*=} ;;
@@ -86,6 +103,7 @@ for a in "$@"; do
         --layer-dir=*) layerdir=${a#*=} ;;
         --out=*) out=${a#*=} ;;
         --gamescope=*) gamescope=${a#*=} ;;
+        --surface=*) surface=${a#*=} ;;
         --frames=*) frames=${a#*=} ;;
         --width=*) width=${a#*=} ;;
         --height=*) height=${a#*=} ;;
@@ -107,9 +125,12 @@ case $out in /*) ;; *) die "--out must be an absolute path" ;; esac
 for n in "$frames" "$width" "$height" "$refresh" "$tmo"; do isnum "$n" || die "not a number: $n"; done
 [ "$tmo" -ge 10 ] || die "--timeout below 10 s"
 # O2G_STAGE_GRACE_S shortens the 30 s wait after the timeout's TERM for this
-# script's own test; it never adds a signal
+# script's own test; it never adds a signal. O2G_STAGE_SYSFS points the side
+# watch at a stand-in PCI device folder (this script's test; default the real one).
 grace=${O2G_STAGE_GRACE_S:-30}
+sysfs=${O2G_STAGE_SYSFS:-/sys/bus/pci/devices}
 isnum "$grace" && [ "$grace" -ge 1 ] || die "O2G_STAGE_GRACE_S must be a number >= 1"
+case $surface in headless|xcb) ;; *) die "--surface must be headless or xcb" ;; esac
 case $pci in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]) ;;
     *) die "--pci is not a PCI address: $pci" ;; esac
 if [ -n "$watchport" ]; then
@@ -157,9 +178,14 @@ for v in OPEN2GPU_AFR OPEN2GPU_AFR_TEST_HOOKS DISABLE_OPEN2GPU_AFR VK_ADD_IMPLIC
          O2G_PROBE_REAL O2G_PROBE_STOP_FILE O2G_LAYER_REAL_OK_FILE O2G_LAYER_STOP_FILE; do
     unset_args+=(-u "$v")
 done
-probe_cmd=("$probe" "${flags[@]}" "--frames=$frames" "--width=$width" "--height=$height" "--pci=$pci" "--out=$out")
-cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "$gamescope" --backend headless -w "$width" -h "$height"
-     -r "$refresh" -- env "${probe_env[@]}" "${probe_cmd[@]}")
+probe_cmd=("$probe" "${flags[@]}" "--frames=$frames" "--width=$width" "--height=$height" "--pci=$pci"
+           "--surface=$surface" "--out=$out")
+if [ "$surface" = xcb ]; then
+    cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "$gamescope" --backend headless -w "$width" -h "$height"
+         -r "$refresh" -- env "${probe_env[@]}" "${probe_cmd[@]}")
+else  # no gamescope: the probe's switches the same way, the layer's variables removed the same way
+    cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "${probe_env[@]}" "${probe_cmd[@]}")
+fi
 cmd_text=$(printf ' %q' "${cmd[@]}")
 cmd_text=${cmd_text# }
 
@@ -185,7 +211,7 @@ fi
 
 # stage.json: written at the stage's start and again at its end (atomically).
 gs_version= stage_start_utc= stage_start_ms= probe_start_utc= probe_start_ms= probe_end_utc= probe_end_ms=
-stage_end_utc= stage_end_ms= pre= rc_s= probe_ended= post=
+stage_end_utc= stage_end_ms= pre= rc_s= probe_ended= post= timed_out= probe_rc= probe_exit=
 write_stage_json() {
     local f=$out/stage.json layer=null rcj ended=null
     if [ "$stage" != S0 ]; then
@@ -196,8 +222,9 @@ write_stage_json() {
     case $probe_ended in true|false) ended=$probe_ended ;; esac
     {
         printf '{"format":"o2g-run-stage","version":1,"stage":%s,' "$(jstr "$stage")"
-        printf '"args":{"frames":%s,"width":%s,"height":%s,"refresh":%s,"timeoutS":%s,"graceS":%s,"pci":%s,"watchPort":%s},' \
+        printf '"args":{"frames":%s,"width":%s,"height":%s,"refresh":%s,"timeoutS":%s,"graceS":%s,"pci":%s,"watchPort":%s,' \
             "$frames" "$width" "$height" "$refresh" "$tmo" "$grace" "$(jstr "$pci")" "$(jstr_or_null "$watchport")"
+        printf '"surface":%s},' "$(jstr "$surface")"
         printf '"commit":%s,"probe":{"path":%s,"commit":%s,"sha256":%s},"layer":%s,' "$(jstr "$commit")" \
             "$(jstr "$probe")" "$(jstr "$probe_commit")" "$(jstr_or_null "$probe_sha")" "$layer"
         printf '"gamescopeVersion":%s,"command":%s,' "$(jstr_or_null "$gs_version")" "$(jstr "$cmd_text")"
@@ -207,8 +234,11 @@ write_stage_json() {
         printf '"probeEndUtc":%s,"probeEndUnixMs":%s,"stageEndUtc":%s,"stageEndUnixMs":%s},' \
             "$(jstr_or_null "$probe_end_utc")" "$(jnum_or_null "$probe_end_ms")" \
             "$(jstr_or_null "$stage_end_utc")" "$(jnum_or_null "$stage_end_ms")"
-        printf '"result":{"guardPre":%s,"rc":%s,"probeEnded":%s,"guard":%s}}\n' "$(jnum_or_null "$pre")" "$rcj" "$ended" \
-            "$(jnum_or_null "$post")"
+        local tj=null sig=null
+        case $timed_out in true) tj=true sig='"TERM"' ;; false) tj=false ;; esac
+        printf '"result":{"guardPre":%s,"rc":%s,"timedOut":%s,"probeRc":%s,"probeExit":%s,"signal":%s,' \
+            "$(jnum_or_null "$pre")" "$rcj" "$tj" "$(jnum_or_null "$probe_rc")" "$(jstr_or_null "$probe_exit")" "$sig"
+        printf '"probeEnded":%s,"guard":%s}}\n' "$ended" "$(jnum_or_null "$post")"
     } >"$f.tmp" && mv -f "$f.tmp" "$f"
 }
 end_stage() {  # the stage's end: time, run.log, stage.json
@@ -230,17 +260,27 @@ if [ "$dry" = 1 ]; then
     else
         echo "layer: manifest ${layer_manifest:-(none in $layerdir)} library ${layer_lib:-(not resolved)} commit $layer_commit sha256 ${layer_sha:-(no file)}"
     fi
-    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc end_utc guard"
+    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 surface gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc timed_out probe_rc probe_exit guard end_utc"
+    if [ "$surface" = xcb ]; then
+        echo "surface: xcb, the probe inside a headless gamescope ($gamescope)"
+    else
+        echo "surface: headless, the probe on its own, no gamescope (test driver only: the probe refuses a real driver here)"
+    fi
     echo "stage.json: $out/stage.json, at the start and again at the end (UTC times of the stage's start, the probe's start and end, the stage's end)"
-    echo "guard pre: $T/tools/gpu-guard.sh pre $out"
-    [ -n "$watchport" ] && echo "side watch: once a second /sys/bus/pci/devices/$watchport/current_link_speed and current_link_width -> $out/side-watch.log; journalctl -k -f -> $out/journal.log"
-    echo "gamescope env removed: ${unset_args[*]}"
-    echo "gamescope env added: (none)"
+    echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
+    [ -n "$watchport" ] && echo "side watch: once a second $sysfs/$watchport/current_link_speed and current_link_width -> $out/side-watch.log; journalctl -k -f -> $out/journal.log; until guard post has returned"
+    if [ "$surface" = xcb ]; then
+        echo "gamescope env removed: ${unset_args[*]}"
+        echo "gamescope env added: (none)"
+    else
+        echo "probe env removed: ${unset_args[*]}"
+    fi
     echo "probe env added: ${probe_env[*]}"
     echo "probe sets for itself: --afr/--layer-dir -> OPEN2GPU_AFR, OPEN2GPU_AFR_TEST_HOOKS, VK_ADD_IMPLICIT_LAYER_PATH, VK_LOADER_LAYERS_*"
     printf 'command:'; printf ' %q' "${cmd[@]}"; echo
     echo "after the timeout's TERM: wait $grace s, then STOP with PIDs and /proc/<pid>/stat, no further signal"
-    echo "guard post: $T/tools/gpu-guard.sh post $out"
+    echo "timeout: rc=124 in run.log, timed_out=TERM, and the probe's own exit (probe_rc, probe_exit) from $out/layer_probe.json"
+    echo "guard post: $T/tools/gpu-guard.sh post $out (printed text also -> $out/guard.txt; rc >= 3: STOP in $out with its STOP lines)"
     exit 0
 fi
 
@@ -249,7 +289,7 @@ fi
 case $stage in
     S2|S3) [ -f "$okfile" ] || die "refused: $stage needs the real-twin OK file $okfile" ;;
 esac
-command -v "$gamescope" >/dev/null || die "gamescope not found: $gamescope"
+if [ "$surface" = xcb ]; then command -v "$gamescope" >/dev/null || die "gamescope not found: $gamescope"; fi
 [ -x "$probe" ] || die "probe not executable: $probe"
 mkdir -p "$out" || die "cannot make $out"
 cd "$out" || die "cannot enter $out"
@@ -257,7 +297,7 @@ log=$out/run.log
 stage_start_utc=$(utc_now)
 stage_start_ms=$(unix_ms)
 [ -n "$commit" ] || commit=$(git -C "$(dirname "$0")" rev-parse HEAD 2>/dev/null || echo unknown)
-gs_version=$("$gamescope" --version 2>&1 | head -n 1)
+if [ "$surface" = xcb ]; then gs_version=$("$gamescope" --version 2>&1 | head -n 1); else gs_version="none (headless)"; fi
 write_stage_json
 {
     echo "stage=$stage"
@@ -266,13 +306,17 @@ write_stage_json
     echo "probe_sha256=${probe_sha:-none}"
     echo "layer_commit=$layer_commit"
     echo "layer_sha256=${layer_sha:-none}"
+    echo "surface=$surface"
     echo "gamescope_version=$gs_version"
     echo "start_utc=$stage_start_utc"
     echo "command: $cmd_text"
 } >>"$log"
 
-"$T/tools/gpu-guard.sh" pre "$out"
-pre=$?
+# the guard's text goes to the console and to guard.txt
+echo "== guard pre $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" pre "$out" 2>&1 | tee -a "$out/guard.txt"
+pre=${PIPESTATUS[0]}
+echo "== guard pre rc=$pre" >>"$out/guard.txt"
 echo "guard_pre=$pre" >>"$log"
 if [ "$pre" != 0 ]; then
     echo "STOP: guard pre rc=$pre" >"$out/STOP"
@@ -284,8 +328,8 @@ fi
 watch_pids=()
 if [ -n "$watchport" ]; then
     ( while :; do
-          printf '%s %s %s\n' "$(date +%s.%N)" "$(cat "/sys/bus/pci/devices/$watchport/current_link_speed" 2>/dev/null)" \
-              "$(cat "/sys/bus/pci/devices/$watchport/current_link_width" 2>/dev/null)"
+          printf '%s %s %s\n' "$(date +%s.%N)" "$(cat "$sysfs/$watchport/current_link_speed" 2>/dev/null)" \
+              "$(cat "$sysfs/$watchport/current_link_width" 2>/dev/null)"
           sleep 1
       done ) >>"$out/side-watch.log" 2>&1 &
     watch_pids+=($!)
@@ -311,7 +355,8 @@ if [ -d "/proc/$tpid" ]; then
         for p in $(descend "$tpid"); do echo "pid $p: $(cat "/proc/$p/stat" 2>/dev/null)"; done
     } >"$out/STOP"
     echo "rc=hung" >>"$log"
-    rc=99 rc_s=hung probe_ended=false
+    echo "timed_out=TERM sent after $tmo s" >>"$log"
+    rc=99 rc_s=hung probe_ended=false timed_out=true
 else
     wait "$tpid"
     rc=$?
@@ -320,12 +365,31 @@ else
     echo "probe_end_utc=$probe_end_utc" >>"$log"
     echo "rc=$rc" >>"$log"
     rc_s=$rc probe_ended=true
+    # 124: timeout sent its TERM (the command's own status is not kept); the probe's own exit is
+    # in its JSON, when it wrote one in this run (not older than the probe's start)
+    if [ "$rc" = 124 ]; then timed_out=true; echo "timed_out=TERM sent after $tmo s" >>"$log"; else timed_out=false; fi
+    pj=$out/layer_probe.json
+    if [ -f "$pj" ] && [ "$(stat -c %Y "$pj" 2>/dev/null || echo 0)" -ge $((probe_start_ms / 1000)) ]; then
+        probe_rc=$(grep -a -o '"exitCode":[0-9]*' "$pj" | head -n 1 | cut -d: -f2)
+        probe_exit=$(grep -a -o '"exitName":"[^"]*"' "$pj" | head -n 1 | sed 's/^"exitName":"//; s/"$//')
+    fi
+    echo "probe_rc=${probe_rc:-none}" >>"$log"
+    echo "probe_exit=${probe_exit:-none}" >>"$log"
 fi
-for p in "${watch_pids[@]}"; do kill -TERM "$p" 2>/dev/null; done   # our own side watch only
 
-"$T/tools/gpu-guard.sh" post "$out"
-post=$?
+echo "== guard post $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" post "$out" 2>&1 | tee -a "$out/guard.txt"
+post=${PIPESTATUS[0]}
+echo "== guard post rc=$post" >>"$out/guard.txt"
 echo "guard=$post" >>"$log"
+# the side watch ran until now: the guard's late looks (+2 s, +10 s) are in it
+for p in "${watch_pids[@]}"; do kill -TERM "$p" 2>/dev/null; done   # our own side watch only
+if [ "$post" -ge 3 ] 2>/dev/null; then  # the guard says stop: in the run folder, never <testing-dir>/GPU_STOP
+    {
+        echo "STOP: guard post rc=$post"
+        sed -n '/^== guard post /,$p' "$out/guard.txt" | grep -a '^STOP' || true
+    } >>"$out/STOP"
+fi
 end_stage
 [ "$rc" = 0 ] && [ "$post" = 0 ] && exit 0
 exit 1

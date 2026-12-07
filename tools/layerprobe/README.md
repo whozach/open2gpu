@@ -90,47 +90,65 @@ bring-up plan's rule is to leave it alone and report it, not to kill it.
 ## Bring-up stage script (`run-stage.sh`)
 
 One stage of the bring-up (S0 no layer, S1 pass-through, S2 twin without
-routing, S3 routing 1:1): the probe inside a headless gamescope, between the
-GPU guard's pre and post checks. `--dry-run` prints every environment variable
-and the exact command and starts or writes nothing.
+routing, S3 routing 1:1): the probe between the GPU guard's pre and post
+checks, inside a headless gamescope (`--surface=xcb`, for real GPUs) or on its
+own (`--surface=headless`, the default, for the test driver: the probe refuses
+a real driver on a headless surface, so real runs need `--surface=xcb`).
+`--dry-run` prints every environment variable and the exact command and
+starts or writes nothing.
 
 ```
 run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
              --layer-dir=<manifest folder> --out=<run folder> [--watch-port=<port above GPU1>]
-             [--frames=600] [--timeout=120] [--pci=0000:01:00.0] [--real-ok-file=<file>] [--dry-run]
+             [--surface=headless|xcb] [--gamescope=<binary>] [--frames=600] [--timeout=120]
+             [--pci=0000:01:00.0] [--real-ok-file=<file>] [--dry-run]
 ```
 
-- gamescope gets none of the layer's variables: the script refuses when the
-  caller has any `OPEN2GPU_*`, `DISABLE_OPEN2GPU_AFR`,
-  `VK_ADD_IMPLICIT_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,
+- gamescope (headless: the probe's own command) gets none of the layer's
+  variables: the script refuses when the caller has any `OPEN2GPU_*`,
+  `DISABLE_OPEN2GPU_AFR`, `VK_ADD_IMPLICIT_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,
   `VK_LOADER_LAYERS_*`, `VK_INSTANCE_LAYERS`, `O2G_PROBE_*` or `O2G_LAYER_*`,
   and removes them from gamescope's environment anyway (`env -u`). The probe
   sets the layer's variables for itself (`--afr`, `--layer-dir`); its
   real-driver switches (`O2G_PROBE_REAL=1`, `O2G_PROBE_STOP_FILE=<testing
   dir>/GPU_STOP`) and, for S2/S3, the layer's real-twin switches
   (`O2G_LAYER_REAL_OK_FILE`, default `<testing dir>/LAYER_REAL_OK`, and
-  `O2G_LAYER_STOP_FILE`) go after gamescope's `--` through `env`.
+  `O2G_LAYER_STOP_FILE`) go after gamescope's `--` through `env` (headless:
+  on the probe's own `env`). The probe gets `--surface` too.
 - Refused when the layer's manifest is installed in an implicit-layer folder
   (it would load into gamescope), while `<testing dir>/GPU_STOP` exists,
   without `<testing dir>/IDLE_PAIR_READY`, or for S2/S3 without the OK file.
 - `timeout --signal=TERM`: one TERM, no `-k`. A probe still there 30 s later
   is reported in `STOP` (PIDs and their `/proc/<pid>/stat`) and left alone.
+  When the timeout fires, `rc=124` stays (timeout's status) and the probe's
+  own exit is recorded beside it from its `layer_probe.json` (one written in
+  this run only): `probe_rc=8`, `probe_exit=stopped by signal` is a probe
+  that ended on that TERM; `none` when it wrote nothing.
 - With `--watch-port`, a side watch writes the port's link speed and width
-  once a second (never GPU1's own) and follows the kernel journal.
-- The run folder gets `run.log`, `stage.json`, `probe.log`, the probe's JSON
-  and CSV, and the side-watch logs. The runner holds the GPU slot; the script
-  does not take it.
+  once a second (never GPU1's own) and follows the kernel journal, until the
+  guard's post check has returned: its looks 2 s and 10 s after the run are
+  in `side-watch.log`, which shows how long the port stays awake after it.
+- The guard's printed text (pre and post) goes to the console and to
+  `guard.txt`. A post check that returns 3 or more writes `STOP` in the run
+  folder (`STOP: guard post rc=<n>` and the guard's `STOP` lines), as a
+  refused start (`STOP: guard pre rc=<n>`) and a hung probe do; the testing
+  folder's `GPU_STOP` is never written.
+- The run folder gets `run.log`, `stage.json`, `guard.txt`, `probe.log`, the
+  probe's JSON and CSV, and the side-watch logs. The runner holds the GPU
+  slot; the script does not take it.
 - What was run and when, recorded in the folder (no file times needed, so it
   survives a copy):
   - `run.log`: `stage=`, `commit=` (`--commit`, else the script's git),
     `probe_commit=`, `probe_sha256=`, `layer_commit=`, `layer_sha256=`,
-    `gamescope_version=`, `start_utc=`, `command:`, `guard_pre=`,
-    `probe_start_utc=`, `probe_end_utc=`, `rc=` (or `hung`), `end_utc=`,
-    `guard=`.
+    `surface=`, `gamescope_version=` (`none (headless)` without gamescope),
+    `start_utc=`, `command:`, `guard_pre=`, `probe_start_utc=`,
+    `probe_end_utc=`, `rc=` (or `hung`), `timed_out=` (only when the timeout
+    sent its TERM), `probe_rc=`, `probe_exit=`, `guard=`, `end_utc=`.
   - `stage.json` (`"format":"o2g-run-stage","version":1`): the same plus the
     arguments, with `times` (`stageStartUtc`, `probeStartUtc`, `probeEndUtc`,
     `stageEndUtc`, each also as `...UnixMs`) and `result` (`guardPre`, `rc`,
-    `probeEnded`, `guard`). Written when the stage starts and again when it
+    `timedOut`, `probeRc`, `probeExit`, `signal` (`"TERM"` when the timeout
+    sent it, else null), `probeEnded`, `guard`); `args.surface`. Written when the stage starts and again when it
     ends; a stage stopped half-way leaves the first, with its end times null.
     The gap between two stages is the next one's `stageStartUnixMs` minus
     this one's `stageEndUnixMs`.
@@ -143,15 +161,22 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
     the layer's dump (`layer.build.commit`) carry the same commit.
 
 `run_stage_test.sh` (ctest `layer_run_stage`) checks it with stand-ins for
-gamescope, the probe and the guard: every stage's dry run (nothing started or
-written, no layer variable before gamescope's `--`, TERM only), the refusals,
+gamescope, the probe, the guard, the port's sysfs folder (`O2G_STAGE_SYSFS`,
+a test hook) and journalctl: every stage's dry run, xcb and headless (nothing
+started or written, no layer variable before gamescope's `--` or on the probe's
+command, TERM only), a headless run that starts no gamescope, the refusals,
 the environment gamescope and the probe really get, a probe that ignores
 TERM (one TERM, then `STOP`, no other signal), and the record: the commits
 and hashes read from the stand-ins' files, `stage.json` parsed (quotes and a
 backslash in the gamescope version), the times in order and matching their
 milliseconds, the probe's run time and the gap to the next stage measured
 from the records, a copied folder, a hung probe and a guard that stops the
-stage before the probe.
+stage before the probe; the guard's text in `guard.txt`, `STOP` on a post
+check of 3 (with its lines; not on 2; never the testing folder's
+`GPU_STOP`); a side watch still writing 2 s after the probe's end and gone
+with the stage; a timeout with a probe that ends on the TERM (`rc=124`,
+`probe_rc=8`) and one that dies of it with an older JSON in the folder
+(`probe_rc=none`).
 
 ## Tests (no GPU)
 
