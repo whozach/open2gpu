@@ -13,7 +13,7 @@ For problems with the GPUs themselves (one GPU found, no speed-up, stutter), see
 
 ### "GPU_STOP is set (<path>): no GPU run starts until it is removed."
 A GPU problem was reported, and the stop file was created so that nothing else runs on the GPUs.
-Open the file to read the reason. Only the person in charge of the test machine removes it, after
+Open the file to read the reason. Only whoever runs the test machine removes it, after
 the cause is fixed. While it is there, the Live page shows "GPU work stopped" and the app makes no
 NVML call (NVML is the NVIDIA driver library the app reads GPU load from).
 
@@ -59,9 +59,10 @@ diagnostics and report it. The guard may also have created GPU_STOP.
 Open2GPU never touches Steam's files or games in this version. Use a copy of the game outside
 `steamapps`, or a game that is not from Steam.
 
-### "Anti-cheat found next to the game (<marker>). Open2GPU never launches anti-cheat games."
+### "Anti-cheat found next to the game (<marker>). Open2GPU does not launch a game where it finds anti-cheat."
 Online games with anti-cheat may ban players for a changed `d3d11.dll`. The app refuses these games
-on purpose. There is no setting to turn this off.
+on purpose. There is no setting to turn this off. It recognises anti-cheat by file and folder names,
+so it can miss one: a game that is not refused is not known to be safe (see the README's warning).
 
 ### "The Wine prefix is inside Steam's folders. Pick another prefix."
 The app does not use Proton's prefixes (`compatdata`). Leave the profile's prefix empty, and the app

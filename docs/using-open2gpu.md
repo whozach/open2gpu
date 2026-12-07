@@ -21,14 +21,14 @@ same section applies to the `ema` pacer below.
 
 | Need | Why |
 |---|---|
-| Linux with Vulkan 1.3 or newer | everything runs on Vulkan; Windows comes later |
+| Linux with Vulkan 1.4 (the only version tested) | everything runs on Vulkan; Windows comes later |
 | Two GPUs of the same vendor; NVIDIA first | the only setup tested so far is two identical NVIDIA cards |
 | A display on one of the cards | that card ("GPU0", the display GPU) shows every frame; the other one ("GPU1") renders every other frame |
 | A GPU-bound game | AFR adds GPU work per second; it cannot make the CPU faster (see [troubleshooting](troubleshooting.md#no-speed-up-cpu-bound-game)) |
-| Wine or Proton for Windows games | Direct3D 11 games run through the modified DXVK under Wine |
+| Wine or Proton for Windows games | Direct3D 11 games are meant to run through the modified DXVK under Wine (so far only our own test program has) |
 
 Measured on the test PC: the second card sat in a PCIe Gen4 x4 slot, and that
-was enough for 2560x1440 frames (2.55-2.59 ms per frame copy in the AFR runs,
+was enough for 2560x1440 frames (2.55-2.59 ms per frame copy in the first AFR runs, about 2.6 ms in later repeats,
 [P1-RESULTS.md](P1-RESULTS.md)). A slower slot or bigger frames have not been
 measured.
 
@@ -57,7 +57,7 @@ refresh rate, so `O2G_PACER_HZ` shows only when the profile sets a tick rate).
 | Setting | Read by | Values | Default | What it does | Why this default |
 |---|---|---|---|---|---|
 | `O2G_AFR` | DXVK build | unset or `0`, `afr` | unset (off) | `afr` renders frames alternately on both GPUs; unset is plain DXVK. (`1`/`device` and `broadcast` are developer test modes.) | Off unless you turn it on for a game; the app turns it on per profile |
-| `O2G_SPLIT` | DXVK build; afrtest `--split` | `a:b`, 1..64 each (afrtest also `auto`) | DXVK build `1:1`; app profiles and the measured setup `2:3` | Frames per round for GPU0:GPU1; `2:3` gives the display GPU 2 of every 5 frames | The display GPU also draws the desktop; with `2:3` the second GPU sets the pace and spacing stayed even (interval cv 0.023-0.031, [P1-RESULTS.md](P1-RESULTS.md)). `auto` (afrtest only) follows the desktop load; it is measured but not the default ([P1b-RESULTS.md](P1b-RESULTS.md)) |
+| `O2G_SPLIT` | DXVK build; afrtest `--split` | `a:b`, 1..64 each (afrtest also `auto`) | DXVK build `1:1`; app profiles and the measured setup `2:3` | Frames per round for GPU0:GPU1; `2:3` gives the display GPU 2 of every 5 frames | The display GPU also draws the desktop; with `2:3` the second GPU sets the pace and spacing stayed even (interval cv 0.023-0.031 in the first runs, up to about 0.04 in the repeats, [P1-RESULTS.md](P1-RESULTS.md)). `auto` (afrtest only) follows the desktop load; it is measured but not the default ([P1b-RESULTS.md](P1b-RESULTS.md)) |
 | `O2G_PACER` | DXVK build (with `O2G_AFR=afr`); afrtest `--pacer` | `tick`, `ema`, `off` | `tick` (afrtest with one GPU: `off`) | How finished frames are spaced out before they are shown. `tick`: on the display's refresh grid, one frame per tick. `ema`: held to an even spacing estimated from recent frame times. `off`: shown as soon as ready | `tick` uses only the refresh rate and never shows two frames close together; `ema` is opt-in (see the [README note](../README.md#warning)) and is not part of the DXVK build yet; `off` gave 120-330 runts per run of 300-900 frames ([P1b-RESULTS.md](P1b-RESULTS.md), latency table) |
 | `O2G_PACER_HZ` | DXVK build; afrtest `--tick-hz` | 1..1000 | afrtest: 165; DXVK build: none (the app sends the display's refresh rate or the profile's value) | The tick rate: your display's refresh rate | Without a rate the DXVK build's `tick` holds nothing and logs that it has no tick rate |
 | `O2G_PACER_DIV` | afrtest `--tick-div` (not read by the DXVK build yet) | 1..8 | 1 | Tick at refresh / N (e.g. 165 / 2 = 82.5 Hz): even spacing at a lower frame rate | Off by default because it caps the frame rate; a user choice, nothing sets it automatically |
@@ -94,8 +94,9 @@ before the runs ([P1-RESULTS.md](P1-RESULTS.md), [P1b-RESULTS.md](P1b-RESULTS.md
   from submit to shown against 24.1 ms for one GPU
   ([P1b-RESULTS.md](P1b-RESULTS.md)).
 - Light frames gain less: with split `2:3` the 1% lows were worse than the
-  second card alone below about 5 ms of GPU work per frame, and with the
-  automatic split below about 4 ms (one GPU above about 250 fps). See
+  second card alone somewhere between 4.5 and 6 ms of GPU work per frame, and
+  with the automatic split between 3 and 4.5 ms (one GPU above about 250 fps;
+  measured at 3, 4.5 and 6 ms only). See
   [troubleshooting](troubleshooting.md#the-4-ms-rule-very-high-frame-rates).
 - The `tick` pacer, now the default, has no GPU results yet.
 

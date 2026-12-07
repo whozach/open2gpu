@@ -25,14 +25,14 @@ MESSAGES = {
     # ---------- launch refusals (safety.py, launcher.py, procs.py, backend.py) ----------
     "safety.steam_game": "This game is inside a Steam library. The app never launches or changes Steam games.",
     "safety.no_exe": "The game file does not exist: {path}",
-    "safety.anticheat": "Anti-cheat found next to the game ({marker}). Open2GPU never launches anti-cheat games.",
+    "safety.anticheat": "Anti-cheat found next to the game ({marker}). Open2GPU does not launch a game where it finds anti-cheat.",
     "safety.steam_prefix": "The Wine prefix is inside Steam's folders. Pick another prefix.",
     "safety.no_wine": "No Wine binary set (Settings, or this profile).",
     "safety.wine_missing": "Wine binary not found: {path}",
     "safety.no_dlls": "The DXVK build folder (Settings) must contain d3d11.dll and dxgi.dll.",
     "safety.no_smoke": "Set the d3d11smoke.exe path in Settings to run the test.",
     "safety.steam_command": "The app never starts Steam.",
-    "safety.anticheat_command": "Open2GPU never launches anti-cheat games.",
+    "safety.anticheat_command": "The command names a game with anti-cheat. Open2GPU does not launch it.",
     "safety.no_workdir": "Working folder not found: {path}",
     "safety.no_gamescope": "gamescope is needed for hidden runs and was not found.",
     # why a game is refused, per game (Games list and editor); the warning is the README's
@@ -163,16 +163,16 @@ MESSAGES = {
     "doctor.title_gpu1": "Second GPU address",
     "doctor.fix_gpu1": "Leave Settings → Second GPU empty (automatic) or enter an address from the list above.",
     "doctor.title_guard": "GPU guard",
-    "doctor.fix_guard": "Set Settings → GPU guard to the health-check script the testers use, so every launch "
+    "doctor.fix_guard": "Set Settings → GPU guard to the health-check script the test scripts use, so every launch "
                         "checks the GPUs before and after.",
     "doctor.title_vm": "GPU1 in a virtual machine",
     "doctor.vm_set": "GPU1_IN_VM is set ({path}): GPU1 belongs to a virtual machine. No run starts and nothing touches GPU1.",
-    "doctor.fix_vm": "Wait until GPU1 is back with the NVIDIA driver and the file is removed. Only the person in charge of this machine removes it.",
+    "doctor.fix_vm": "Wait until GPU1 is back with the NVIDIA driver and the file is removed. Only whoever runs this machine removes it.",
     "doctor.gpus_vm": "GPU1 is not checked: it is handed to a virtual machine. Seen here: {names}.",
     "doctor.title_stop": "GPU_STOP",
     "doctor.stop_set": "Set at {path}: no GPU run starts.",
     "doctor.fix_stop": "A GPU problem was reported. Read the reason in the file, fix the cause, then remove the "
-                       "file. Only remove it when the person in charge of the test machine says so.",
+                       "file. Only remove it when whoever runs the test machine says so.",
     "doctor.title_disk": "Space for run folders",
     "doctor.disk_unknown": "Could not read the free space.",
     "doctor.fix_disk_unknown": "Check that {folder} is on a mounted, writable disk.",
@@ -219,7 +219,7 @@ MESSAGES = {
     "guide.fix_wine": "Install Wine, or set a Proton build's files/bin/wine in Settings.",
     "guide.title_work": "GPU work",
     "guide.gpus_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set), so it is not checked. Seen: {names}.",
-    "guide.paused": "Paused: GPU_STOP is set, so no run starts. Only the person in charge of this machine "
+    "guide.paused": "Paused: GPU_STOP is set, so no run starts. Only whoever runs this machine "
                     "removes it, after the cause is fixed.",
     "guide.fix_guard": "Set Settings → GPU guard to the testers' health-check script.",
     "guide.title_unknown": "Not measured here",

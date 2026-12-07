@@ -10,7 +10,7 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
 - No web server, no network, no account. It reads NVML (the NVIDIA driver library) and its own files
   only.
 - It draws with Qt's software renderer by default (`QT_QUICK_BACKEND=software`), so the window costs a
-  little CPU and no GPU time, even while a game runs on both cards.
+  little CPU and no GPU time (not yet measured while a game runs).
 - Flat look: solid surfaces, one accent colour, one spacing scale (4/8 px), short fade and slide
   animations (150/200/240 ms, one easing curve). With reduced motion set, every animation is instant.
 - Smallest window 1040 x 620 logical pixels; checked at 1x, 1.5x and 2x scale (Hyprland's monitor scale or

@@ -8,7 +8,7 @@ Link numbers below come from the P0 link test (`docs/P0-RESULTS.md`).
 
 Alternate frame rendering (AFR): frame N is rendered completely by one GPU,
 frame N+1 by the other. Each GPU has a whole frame's time to work, so with two
-equal GPUs the frame rate can approach 2x. The price: the second GPU's frames
+equal GPUs the frame rate can approach 2x (measured: 1.63-1.66x over the clean card, see P1-RESULTS). The price: the second GPU's frames
 must be copied to the GPU that drives the display, frames must be shown evenly
 spaced (pacing), and nothing may depend on the previous frame's GPU results
 unless we copy it.
@@ -246,4 +246,6 @@ brings back runts (1% low 79.6 vs 122.6 fps at 12 ms).
   pacer on (now `ema`); `present_ns` = paced completion time on GPU0.
 - F5: results vs one GPU in `docs/P1-RESULTS.md`: 1.63-1.66x the clean GPU
   and 1.87-2.25x the desktop GPU with a 2:3 split at 6-24 ms per frame, better
-  1% lows, 0 runts, every frame hash-identical to single-GPU rendering.
+  1% lows, 0 runts (`ema` pacer), and every checked frame hash-identical to
+  single-GPU rendering (frames 0-119 at 12 ms; every 60th frame in a 10-minute
+  run; 300 of 300 on the D3D11 smoke test).

@@ -40,6 +40,8 @@ The menu entry points at this folder; run the installer again if the folder move
 - A game with anti-cheat may refuse to start or kick you, not only ban you.
 - This applies to single-player games with an online part too.
 - Open2GPU is not tested with any game that has anti-cheat, and no anti-cheat vendor has approved it.
+- The app refuses a game when it finds known anti-cheat files next to it, with no switch to turn that off.
+  It goes by file and folder names, so it can miss one: a game that is not refused is not known to be safe.
 - Vanguard, Ricochet and EA Javelin have no Linux support; on Linux, use Open2GPU only with games without anti-cheat.
 
 ## First steps
@@ -80,8 +82,8 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
 
 - Games or prefixes inside a Steam library (`steamapps`, `compatdata`) are refused; the app never
   changes Steam's files.
-- Games with anti-cheat next to them (EasyAntiCheat, BattlEye, Vanguard, `start_protected_game.exe`,
-  ...) are refused.
+- Games with known anti-cheat files or folders next to them (EasyAntiCheat, BattlEye, Vanguard,
+  `start_protected_game.exe`, ...) are refused; the check goes by names and can miss one.
 - **GPU guard:** with Settings → GPU guard (or `$O2G_GPU_GUARD`) set, `run.sh` runs `GUARD pre <run
   folder>` before the program and `GUARD post <run folder>` after it, also after Stop. A non-zero
   `pre` starts nothing (run state "refused"). `post` 2 = correctable PCIe errors, logged; 3 or more =

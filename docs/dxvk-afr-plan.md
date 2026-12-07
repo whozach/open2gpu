@@ -174,7 +174,7 @@ Owner of frame f = `deviceFor(f)` of a smooth weighted round robin over `O2G_SPL
 
 How it is wired: action methods use `O2G_ROUTE(isAction, note, call)` instead of `O2G_FORWARD`: it repeats the call on the shadow context if GPU1 runs it and returns early on the primary if GPU0 does not. GPU0 still presents every frame; until step E, an odd frame on GPU0's screen is the previous even frame (GPU1's image never crosses).
 
-Results (d3d11smoke, swap chain, Proton 11 Wine + fork `0e5de21b`, headless gamescope, 1280x720, 2026-12-05; another team test was using both GPUs at the same time, so the wall rates are not clean and are dominated by the per-frame verify readback):
+Results (d3d11smoke, swap chain, Proton 11 Wine + fork `0e5de21b`, headless gamescope, 1280x720, 2026-12-05; another test was using both GPUs at the same time, so the wall rates are not clean and are dominated by the per-frame verify readback):
 
 | Run | Result |
 |---|---|
@@ -217,13 +217,15 @@ Results (d3d11smoke swap chain, Wine, headless gamescope, fork `o2g/afr` with st
 | afr 2:3, 300 frames | PASS 300/300 on GPU0; 179 frames copied from GPU1 |
 | afr 1:1, 120 frames, 2048 loops, 2560x1440 | PASS 120/120 on GPU0 |
 
-Timing (not clean): during these runs two other team tests kept **both GPUs at 100 % busy**, so GPU1's time was shared. The CPU wait for GPU1's frame (flush + render + copy-out) was 9.6 ms on average at 1280x720 and 41.6 ms at 2560x1440. `UpdateSubresource` on GPU0 took 0.39–0.46 ms (1280x720) and 1.35 ms (2560x1440) of CPU time. Clean numbers: W11.
+Timing (not clean): during these runs two other tests kept **both GPUs at 100 % busy**, so GPU1's time was shared. The CPU wait for GPU1's frame (flush + render + copy-out) was 9.6 ms on average at 1280x720 and 41.6 ms at 2560x1440. `UpdateSubresource` on GPU0 took 0.39–0.46 ms (1280x720) and 1.35 ms (2560x1440) of CPU time. Clean numbers: W11.
 
 What this version costs by design, wherever it runs:
 - The app thread waits in `Present` until GPU1 has finished its frame (CPU wait instead of a GPU-side wait). GPU0's frames do not wait, so the GPUs still overlap (GPU0 renders its frame while GPU1 finishes the one before), but the app cannot queue more than one GPU1 frame ahead.
 - The frame crosses twice through host memory with a CPU copy in between (GPU1 → staging, CPU → DXVK upload memory, upload → GPU0). FrameLink does one host ring and GPU copies only.
 
 ### Numbers: 1 GPU vs AFR (W11)
+
+No frame pacer in W11 or W15: both predate the fork's `O2G_PACER`, and headless presents are immediate.
 
 **Not clean: both GPUs were shared with another program (a game under Proton, on GPU1, 1.36 GB, about 18 % load before the runs), and GPU0 drives the desktop (11–36 % load before each run).** The headline rows will be repeated on an idle pair. Headless gamescope presents immediately (no vsync), so these frame intervals show when frames were submitted, not what a display would show.
 
@@ -296,7 +298,7 @@ Known limits of this version:
 
 ### Numbers on an idle pair: link vs staging vs one GPU (W15)
 
-Same settings as W11 (`bench-afr.sh`: d3d11smoke swap chain, 2560x1440, `--loops 9340`, 1500 frames, no per-frame verify), fork with the W14a link, Proton Experimental's Wine, headless gamescope. GPU1 idle (0 % before every run). GPU0 also drives the desktop and a game-streaming host (87–90 % load before every run), which is why GPU0 alone is slower than GPU1 alone. Wall-clock FPS per repeat; only runs with no other GPU or CPU test on the machine are counted (two later repeats of all runs, plus a third repeat of the GPU-bound runs; a first round overlapped another team test and is left out, though it was within 2 % of the others).
+Same settings as W11 (`bench-afr.sh`: d3d11smoke swap chain, 2560x1440, `--loops 9340`, 1500 frames, no per-frame verify), fork with the W14a link, Proton Experimental's Wine, headless gamescope. GPU1 idle (0 % before every run). GPU0 also drives the desktop and a game-streaming host (87–90 % load before every run), which is why GPU0 alone is slower than GPU1 alone. Wall-clock FPS per repeat; only runs with no other GPU or CPU test on the machine are counted (two later repeats of all runs, plus a third repeat of the GPU-bound runs; a first round overlapped another test and is left out, though it was within 2 % of the others).
 
 | Run | Repeats (FPS) | Mean | vs GPU1 alone |
 |---|---|---|---|

@@ -119,7 +119,7 @@ UAV-written resources read by the next frame are **copy-across** in the model, n
 | extra VRAM on GPU1 | 3.86 GiB (mostly the static assets) | same |
 | uploaded to GPU1 at load | 3.5 GiB | same |
 
-Reading, with P0's measured 7.15 GB/s out of GPU1 over its Gen4 x4 link (`docs/P0-RESULTS.md`): at 1:1 the 44.3 MB out of GPU1 per period take about 6.2 ms per GPU1 frame, against 12.1 ms per GPU per frame at 165 Hz. That fits, with little room left for the Gen2 dips P0 saw. The 29.6 MB into GPU1 take about 4.1 ms if that direction is limited the same way (not measured in P0). One FP16 history buffer is affordable; anything G-buffer-sized that crosses frames is not. This agrees with P0's budget note.
+Reading, with P0's measured 7.15 GB/s out of GPU1 over its Gen4 x4 link (the copy-out stage alone; end to end 5.4-6.2 GB/s under load) (`docs/P0-RESULTS.md`): at 1:1 the 44.3 MB out of GPU1 per period take about 6.2 ms per GPU1 frame, against 12.1 ms per GPU per frame at 165 Hz. That fits, with little room left for the Gen2 dips P0 saw. The 29.6 MB into GPU1 take about 4.1 ms if that direction is limited the same way (not measured in P0). One FP16 history buffer is affordable; anything G-buffer-sized that crosses frames is not. This agrees with P0's budget note.
 
 **Where the flags come from:** heap type, resource kind, shared and video flags from creation calls; "rewritten each frame" from step F (P4-E); addresses in indirect arguments from P4-B's ExecuteIndirect check; aliasing from placed-resource overlap and aliasing barriers; tile updates from `UpdateTileMappings`; in-place updates from acceleration structure build flags.
 

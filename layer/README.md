@@ -27,6 +27,9 @@ until the development switch below is also set.
 1. Make the loader see the manifest ("How to load it" below).
 2. Start the game with `OPEN2GPU_AFR=1`, for example in Steam's launch
    options `OPEN2GPU_AFR=1 %command%`.
+   Do not use this in a game that has anti-cheat or whose rules forbid third-party
+   layers (see the warning in the [README](../README.md#warning)). The Open2GPU app
+   never edits Steam launch options.
 3. Only for development, on the fake driver: add `OPEN2GPU_AFR_TEST_HOOKS=1`.
    This switch goes away once the layer really splits frames.
 
@@ -35,10 +38,10 @@ until the development switch below is also set.
 
 **What it never does:**
 
-- It does not change a game's code, files or memory: no hooks, patches or
-  injection into the game. It is an ordinary Vulkan layer, loaded by the
-  Vulkan loader through the documented layer interface, and it sees only the
-  Vulkan calls the game makes.
+- It does not patch the game's code or files and does not inject itself: the
+  Vulkan loader loads it through the documented layer interface. As a layer it
+  does intercept the game's Vulkan calls, and it shows up as a loaded library
+  in the game's process; anti-cheat may notice that.
 - It does not hide from, get around or interfere with anti-cheat software.
   A game whose anti-cheat does not allow Vulkan layers should be run without
   it (`OPEN2GPU_AFR` unset or `DISABLE_OPEN2GPU_AFR=1`).
@@ -46,7 +49,8 @@ until the development switch below is also set.
   games running through DXVK or VKD3D-Proton (they split work themselves).
 - With the switch off it changes nothing: every call reaches the driver with
   the same arguments and the driver's result comes back unchanged (the tests
-  compare the driver's call log byte for byte).
+  compare the driver's call log byte for byte, on the fake driver; nothing has
+  run on a real GPU yet).
 - It installs no driver, changes no system setting and needs no root rights.
 
 ## How to load it
@@ -64,6 +68,9 @@ then loads only into processes that ask for it.
      a path, so then put the library on the library search path instead).
 3. Ask for it in the game's environment, for example in Steam's launch options
    `OPEN2GPU_AFR=1 %command%`.
+   Do not use this in a game that has anti-cheat or whose rules forbid third-party
+   layers (see the warning in the [README](../README.md#warning)). The Open2GPU app
+   never edits Steam launch options.
 4. Check it loaded: `VK_LOADER_DEBUG=layer` prints
    `Insert instance layer "VK_LAYER_OPEN2GPU_afr"`.
 

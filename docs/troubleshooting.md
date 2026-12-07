@@ -37,7 +37,8 @@ What to check, with Open2GPU off (one GPU):
 - A frame-rate cap or vsync in the game also hides any gain.
 
 Not measured yet: no game has run on both GPUs. The 1.63-1.66x figures are
-from a GPU-bound synthetic scene ([P1-RESULTS.md](P1-RESULTS.md)).
+from a GPU-bound synthetic scene ([P1-RESULTS.md](P1-RESULTS.md)), measured with
+the opt-in `ema` pacer; the default `tick` pacer has no two-GPU measurement yet.
 
 ## The second card's link runs at a low PCIe speed
 
@@ -63,8 +64,9 @@ What is known (measured on the test PC):
   Gen4 x4 in every sample ([P1-RESULTS.md](P1-RESULTS.md)). Light scenes or
   menus could still trigger the drop.
 - A tiny job every 1-2 ms on that card (`KeepAlive` in `core/link`) kept it at
-  Gen4: 0 frames at Gen2 in the tests, for about 6-14 W more power. It is opt-in and
-  not used by the game path yet.
+  Gen4: 0 frames at Gen2 in the tests, for about 6-14 W more power (single runs). It is
+  opt-in and not used by the game path yet.
+- The two-GPU runs above used the `ema` pacer; `tick` was not measured on GPUs.
 - A slot slower than Gen4 x4 has not been measured.
 
 ## The 4 ms rule (very high frame rates)
@@ -78,6 +80,9 @@ alone ([P1b-RESULTS.md](P1b-RESULTS.md), low-cost case):
 | 3 ms | 331.0 / 325.2 | 454.7 / 202.2 | 482.1 / 275.3 |
 | 4.5 ms | 220.5 / 217.4 | 347.7 / 177.2 | 343.4 / 258.8 |
 | 6 ms | 166.8 / 165.0 | 271.3 / 225.2 | 270.0 / 196.8 |
+
+All rows: `ema` pacer (P1b); `tick` was not measured on GPUs. Measured at 3, 4.5
+and 6 ms only, so "about 4 ms" is a bracket, not a measured threshold.
 
 Why (measured): the slowest frames were all on the display card, which also
 draws the desktop; at a few ms per frame each desktop burst there shows up as

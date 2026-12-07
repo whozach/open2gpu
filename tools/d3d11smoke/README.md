@@ -93,6 +93,8 @@ The shader's alpha is now a constant 1.0 (was a tiny value from the loop result)
 | Swap chain, broadcast, verify CSV | 120, 2048 (0.66 ms GPU) | PASS; 120/120 frames equal | `rgba 32fd77f14819fb83` |
 | Swap chain, 2000 frames, no verify | 2000, 64 | off 2304 fps, second device idle 2350 fps, broadcast 2167 fps (avg of 2 runs each) | `rgba 39ee146974850d83` |
 
+No frame pacer in these runs: they predate the fork's `O2G_PACER`, and headless presents are immediate.
+
 GPU1 VRAM: +16 to +51 MiB with the idle second device, about +70 MiB in broadcast mode.
 With `--hash-csv`, frame f's expected hash equals the fork's `hash_gpu0`/`hash_gpu1` for frame f.
 

@@ -1,12 +1,12 @@
 # P1b results (AFR robustness on the test PC)
 
 Pacer in all runs below: `ema` (`FramePacer`; then called "pacer on"), or `off` where a
-run says so. The default is now `tick` (docs/afr-design.md section 5); it has no GPU results yet.
+run says so. The default is now `tick` (docs/afr-design.md section 5); it has no two-GPU measurement yet.
 
 Status: all four parts measured on an idle GPU pair (GPU1 0% other load,
-GPU0 84-90% busy with desktop work), one run at a time under the team's GPU
-lock, 2026-12-06. Earlier runs shared with a game on GPU1, or overlapping
-another team test, are not used. Open item: the automatic split loses 1% lows
+GPU0 84-90% busy with desktop work), one run at a time with no other test on
+the GPUs, 2026-12-06. Earlier runs shared with a game on GPU1, or overlapping
+another test, are not used. Open item: the automatic split loses 1% lows
 against a fixed 2:3 split (P1b-1); a fix (snap to short patterns) is proposed,
 not built.
 Program: `tools/afrtest` (headless). Scripts: `tools/afrtest/run_p1b_*.sh`,

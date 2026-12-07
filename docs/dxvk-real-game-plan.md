@@ -10,7 +10,7 @@ Scope: a Windows D3D11 program under Proton's Wine on Linux, with the fork's `d3
 - **Our own prefix per title** (`WINEPREFIX=<work dir>/prefix-<title>`). Never point `WINEPREFIX` at a Steam/Proton prefix.
 - **Headless only:** the program runs inside `gamescope --backend headless`, with `DISPLAY` and `WAYLAND_DISPLAY` unset. Kill the run at once if any window appears on a real monitor.
 - **Cleanup by our own PIDs** (the `timeout` child, then `wineserver -k` with *our* `WINEPREFIX`). Never use `pkill`/`killall`/`pgrep`-kill on anything matching wine, proton or steam: that would hit other Proton games.
-- About 4 GB VRAM per GPU at most, and no sudo or system installs. Downloads only with the owner's OK (Heaven, Valley and GravityMark are on the approved list). Install into the work directory, never system-wide.
+- About 4 GB VRAM per GPU at most, and no sudo or system installs. Downloads only with the maintainer's OK. Install into the work directory, never system-wide.
 - Timing runs only in a GPU slot; correctness runs between slots, per the GPU queue rules.
 
 ## 2. Install (per title, all inside the work directory)

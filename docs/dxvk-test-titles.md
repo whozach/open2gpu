@@ -1,6 +1,6 @@
 # D3D11 test titles for P2 and how to launch them on our DXVK build (W5)
 
-Builds on the compat tester's list (`testing/titles.md` in the shared team folder) and legal research's licence notes; this file adds how each title runs through **our** DXVK build. Nothing here was downloaded or launched by the DXVK builder except our own `tools/d3d11smoke`.
+Builds on a list of candidate titles and their licence notes, kept outside this repository; this file adds how each title runs through **our** DXVK build. Nothing here was downloaded or launched except our own `tools/d3d11smoke`.
 Tags: [ran] = run on the team PC. [unverified] = not tested. Licence column is legal research's reading, not legal advice.
 
 ## Ranked list
@@ -15,7 +15,7 @@ Tags: [ran] = run on the team PC. [unverified] = not tested. Licence column is l
 | 6 | Unigine Superposition Basic (Windows) | D3D11 | Heavier modern scene | Very likely | Check preset [unverified] | Same family as Heaven; 1.34 GB | Needs the maintainer's OK (size) |
 | 7 | Shadow of the Tomb Raider Demo (Steam 974630) | D3D11/D3D12 | Real game with TAA: tests step F | Likely at max [unverified] | TAA | Free, Steam account action | Needs the maintainer's OK; runs only through Steam |
 | — | GravityMark 1.89 | Vulkan/D3D12/D3D11 [D3D11 unverified] | Has its **own** explicit AFR/SFR multi-GPU mode: a ceiling for "what explicit AFR achieves on these two cards over PCIe" | Built to be | None | EULA 3.6(c) bans use "with applications other than" GravityMark: hooking it with our DXVK is **risky**; use only as a reference run of its own mGPU mode, if the maintainer accepts the EULA | Downloaded by the performance tester, not extracted (EULA pending) |
-| — | DX9 / DX10 | DXVK covers both (`d3d9.dll`, `d3d10core.dll` are in our build) | Heaven/Valley also have a D3D9 mode; Resident Evil 6 benchmark (D3D9) is CPU-bound | | | | Later; P2 is D3D11 only |
+| — | DX9 / DX10 | DXVK covers both (`d3d9.dll`, `d3d10core.dll` are in our build) | Heaven/Valley also have a D3D9 mode; Resident Evil 6 benchmark (D3D9) is CPU-bound [unverified] | | | | Later; P2 is D3D11 only |
 
 Excluded (never run): any online or anti-cheat title.
 
@@ -27,13 +27,13 @@ Common pieces, from `docs/dxvk-build.md` and `tools/d3d11smoke/run-wine.sh`:
 - Hidden: run inside `gamescope --backend headless -W 2560 -H 1440 -- ...` with the session's `DISPLAY`/`WAYLAND_DISPLAY` removed. Gamescope's headless backend gives Wine an invisible X server and a Vulkan WSI, so swap-chain games can present. Without any display, Wine stalls during DXVK start-up (seen with Proton 11).
 - GPU choice: Mesa's device-select layer with `DRI_PRIME=pci-<GPU's PCI id>` and `MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1` (both cards have the same name, so name filters cannot pick one). Use GPU1 for 1-GPU tests (GPU0 drives the desktop).
 - Proof that our build ran: `DXVK_LOG_LEVEL=info DXVK_LOG_PATH=<dir>`; first lines `DXVK: v3.2` and `Build: x86_64 clang 23.1.7` (the upstream Proton DXVK says 3.1.1 and a different build).
-- Frame times: d3d11smoke prints them itself; for games use MangoHud logging inside gamescope (the performance test harness's harness, `--frames mangohud --gamescope-headless WxH`) or `DXVK_HUD` (visible only inside the headless gamescope).
+- Frame times: d3d11smoke prints them itself; for games use MangoHud logging inside gamescope (the test harness, `--frames mangohud --gamescope-headless WxH`) or `DXVK_HUD` (visible only inside the headless gamescope).
 
 Per title:
 1. **d3d11smoke**: `tools/d3d11smoke/run-wine.sh --frames 300 --loops 2048 --size 2560x1440` (Wine) or the native binary with `DXVK_WSI_DRIVER=SDL3 SDL_VIDEO_DRIVER=offscreen`. [ran]
-2. **Heaven / Valley (Windows)**: install once into the private prefix, headless: `wine Unigine_Heaven-4.0.exe /VERYSILENT /DIR=...` [unverified: installer type and switches], then start the engine directly without the Qt launcher, e.g. `heaven.exe -video_app direct3d11 -video_fullscreen 0 -video_width 2560 -video_height 1440 -sound_app null -extern_define RELEASE,QUALITY_ULTRA,TESSELLATION_EXTREME ...` [unverified: flags from the Phoronix Test Suite Wine profile, not tested; legal research notes the Basic edition lacks "Command Line Automation", so the benchmark-run trigger may need the launcher]. `-sound_app null` keeps it silent.
+2. **Heaven / Valley (Windows)**: install once into the private prefix, headless: `wine Unigine_Heaven-4.0.exe /VERYSILENT /DIR=...` [unverified: installer type and switches], then start the engine directly without the Qt launcher, e.g. `heaven.exe -video_app direct3d11 -video_fullscreen 0 -video_width 2560 -video_height 1440 -sound_app null -extern_define RELEASE,QUALITY_ULTRA,TESSELLATION_EXTREME ...` [unverified: flags from the Phoronix Test Suite Wine profile, not tested; the licence notes say the Basic edition lacks "Command Line Automation", so the benchmark-run trigger may need the launcher]. `-sound_app null` keeps it silent.
 3. **Diligent samples**: build with llvm-mingw, run `Sample.exe --mode d3d11` in headless gamescope [unverified].
-4. **Steam titles (SotTR demo)**: need Steam running and a launch option (`WINEDLLOVERRIDES="d3d11,dxgi=n" %command%` plus our DLLs in the game folder): both are changes to the user's Steam setup and need his OK. Not for the first P2 runs.
+4. **Steam titles (SotTR demo)**: need Steam running and a launch option (`WINEDLLOVERRIDES="d3d11,dxgi=n" %command%` plus our DLLs in the game folder): both are changes to the user's Steam setup and need the maintainer's OK. Not for the first P2 runs.
 
 ## Needs the maintainer's OK
 - Download the **Windows** builds of Heaven (260 MB) and Valley (359 MB) into the bench folder (same vendor, same EULA as the Linux builds already downloaded).

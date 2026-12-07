@@ -11,7 +11,7 @@ from .strings import t
 
 sys.path.insert(0, str(paths.repo_tools() / "bench"))
 try:
-    from o2gbench.nvml import Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS   # tools/bench: same sampler the testers use
+    from o2gbench.nvml import Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS   # tools/bench: the bench's own sampler
 except ImportError:                             # app copied without the bench folder
     Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS = None, RuntimeError, None, 5000
 

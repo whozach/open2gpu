@@ -1,9 +1,10 @@
 # P1 results (synthetic AFR)
 
 Pacer in all runs below: `ema` (`FramePacer`; then called "pacer on"), or `off` where a
-run says so. The default is now `tick` (docs/afr-design.md section 5); it has no GPU results yet.
+run says so. The default is now `tick` (docs/afr-design.md section 5); it has no two-GPU measurement yet.
 
-Status: F1-F5 done. Two-GPU AFR on the synthetic scene is 1.63-1.66x faster
+Status: F1-F5 done. Two-GPU AFR on the synthetic scene (split 2:3, measured
+with the `ema` pacer; the default `tick` pacer has no two-GPU measurement yet) is 1.63-1.66x faster
 than the clean GPU alone and 1.87-2.25x faster than the GPU that also drives
 the desktop, with better 1% lows and no runts, from 6 to 24 ms per frame.
 Below that (3 ms per frame) the 1% lows get worse.
@@ -114,7 +115,9 @@ alone** (with the desktop, as a single-GPU game would run on this PC).
 
 Extra run outside the runner (`afrtest` alone, same settings), 3 ms per frame:
 GPU1 alone 331.1 fps (1% low 325.2, cv 0.005); AFR 2:3 485.3 fps (1.47x) but
-1% low 208.6, interval_cv 0.194, 3.5% stutter, 0 runts.
+1% low 208.6, interval_cv 0.194, 3.5% stutter, 0 runts. GPU0's desktop load was not recorded for this
+run (62-69% in the F5 runs). The same case measured again under the runner (P1b-2, GPU0 84-90% busy)
+gave 1.37x (454.7 vs 331.0 fps), and 1.00x at 1.5 ms.
 
 Columns:
 - `copy p50` = the link's own GPU timing, from GPU1 copy-out start to GPU0
@@ -137,8 +140,9 @@ Columns:
   desktop noise makes spacing uneven (cv 0.10). **2:3 is the recommended
   split on this PC**: GPU1 sets the pace, GPU0 has slack for the desktop, and
   spacing stays even (cv 0.023-0.031).
-- **1% lows**: better than both single-GPU baselines at every cost, for every
-  split (e.g. 12 ms, 2:3: 125.7 vs 83.1 on GPU1 alone).
+- **1% lows**: with the 2:3 split better than both single-GPU baselines at every
+  cost (e.g. 12 ms: 125.7 vs 83.1 on GPU1 alone); 1:1 and 4:5 are worse than
+  GPU1 alone at 6 ms (151.9 and 149.9 vs 165.8).
 - **Pacing**: 0 runts and 0 stutter frames in all 9 AFR runs. AFR spacing
   (cv 0.02-0.03 with 2:3) is far smoother than GPU0 alone (cv 0.05-0.15), but
   not as perfectly regular as the idle GPU1 alone (cv 0.001-0.002).
@@ -190,8 +194,11 @@ after the copy looks correct.
 - A split chosen automatically from measured GPU speed (the split is a flag).
 - Splits other than 1:1, 2:3, 4:5 and 3:5 (3:5 at 12 ms only, outside the runner:
   132.1 fps, cv 0.087).
-- Repeats: each F5 configuration ran once. F2 shows 0.3% spread on GPU1;
-  GPU0 with the desktop is noisier.
+- Repeats: the table above is one run per configuration. Repeats are in
+  P1b-4 (3 runs each, [P1b-RESULTS.md](P1b-RESULTS.md)) and in an independent
+  36-run repeat of the F5 settings (raw files not in this repository): 2:3 over
+  GPU1 alone 1.63 / 1.65 / 1.65x at 6 / 12 / 24 ms. F2 shows 0.3% spread on
+  GPU1; GPU0 with the desktop is noisier.
 - The Gen2 keep-alive helper (not needed: GPU1 rendered >= 3 ms per frame).
 - Validation layer (not installed here), other resolutions, FP16 frames,
   other GPUs or drivers, Windows, long runs (all runs 2-10 s).
