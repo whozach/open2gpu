@@ -385,7 +385,7 @@ void testJsonDump() {
     // A new field changes these sizes: add it to src/json_dump.h's lists, then here.
     static_assert(sizeof(O2gAfrLayerCounters) == 7 * 8 + 192, "O2gAfrLayerCounters changed: update json_dump.h");
     static_assert(sizeof(O2gAfrInstanceInfo) == 7 * 4, "O2gAfrInstanceInfo changed: update json_dump.h");
-    static_assert(sizeof(O2gAfrDeviceInfo) == 13 * 4 + 4 + 11 * 8 + 2 * 4 + 13 * 8 + 128 + 256,
+    static_assert(sizeof(O2gAfrDeviceInfo) == 13 * 4 + 4 + 11 * 8 + 2 * 4 + 14 * 8 + 128 + 256,
                   "O2gAfrDeviceInfo changed: update json_dump.h");
     std::vector<std::pair<size_t, size_t>> fc, fi, fd;
 #define O2G_X(f) fc.emplace_back(offsetof(O2gAfrLayerCounters, f), sizeof(O2gAfrLayerCounters::f));
@@ -453,7 +453,7 @@ void testJsonDump() {
     // every key in the output is one we know (no stray or duplicate field)
     size_t keys = 0;
     for (auto& [k, val] : r.flat) keys += val != "{}" && !k.empty();
-    const size_t listed = 7 + 7 + 39;
+    const size_t listed = 7 + 7 + 40;
     CHECK(keys == 2 + listed + 1 + 1 + 4);  // format+version, fields, lastTeardown, instance gateName, device's 4 strings
 
     // unknown names, and the sections left out

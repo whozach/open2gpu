@@ -147,6 +147,8 @@ struct Route {
         std::unique_ptr<ImageLink> link;    // GPU1 -> GPU0 for this swapchain's images (core/link FrameLink)
         VkExtent2D extent{};
         VkFormat format = VK_FORMAT_UNDEFINED;
+        VkImageUsageFlags usage = 0;        // the game's usage (the stand-ins add transfer source)
+        uint32_t layers = 1;
         std::vector<VkImage> images;        // the game's swapchain images (GPU0)
         std::vector<VkImage> twins;         // stand-ins on GPU1, where a GPU1 frame renders
         std::vector<VkDeviceMemory> memory;
@@ -160,7 +162,7 @@ struct Route {
     uint64_t gates = 0;
     std::unordered_map<uint64_t, SwapTwin> swaps;
     bool frameGpu1 = false;  // the current frame's submits ran on GPU1
-    uint64_t crossings = 0, crossSkipped = 0, linkCopies = 0;
+    uint64_t crossings = 0, crossSkipped = 0, linkCopies = 0, linkReuses = 0;
     // acquire semaphores not waited yet -> (swapchain, image) (guarded by DeviceState::m)
     std::unordered_map<uint64_t, std::pair<uint64_t, uint32_t>> acquiredImage;
     // counters (under `submit`)
@@ -1122,6 +1124,8 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
     st.images.resize(n);
     st.extent = ci.imageExtent;
     st.format = ci.imageFormat;
+    st.usage = ci.imageUsage;
+    st.layers = ci.imageArrayLayers ? ci.imageArrayLayers : 1;
     for (uint32_t i = 0; i < n; ++i) {
         VkImageCreateInfo ici{};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -1167,6 +1171,55 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
         return false;
     }
     st.link = std::move(link);
+    return true;
+}
+
+// A swapchain recreated from `ci.oldSwapchain` with the same size, format,
+// layers, usage and image count keeps its predecessor's stand-ins on GPU1 and
+// its link (docs/link-aer-risks.md item 7: no new GPU1 images and no new
+// pinned host import in the middle of a run). The link drains first (a host
+// wait with a timeout: everything moved into the old images has landed). The
+// new swapchain gets its own present semaphores; the old one keeps its own
+// (a present still queued may wait them) and loses the rest, so a present of
+// an old image is no longer crossed. False: nothing changed, make a new twin.
+bool reuseSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfoKHR& ci, Route::SwapTwin& st) {
+    Route& rt = d.route;
+    if (!ci.oldSwapchain) return false;
+    auto it = rt.swaps.find(h64(ci.oldSwapchain));
+    if (it == rt.swaps.end()) return false;
+    Route::SwapTwin& old = it->second;
+    const uint32_t layers = ci.imageArrayLayers ? ci.imageArrayLayers : 1;
+    if (!old.link || old.extent.width != ci.imageExtent.width || old.extent.height != ci.imageExtent.height ||
+        old.format != ci.imageFormat || old.usage != ci.imageUsage || old.layers != layers)
+        return false;
+    uint32_t n = 0;
+    if (d.next.GetSwapchainImagesKHR(d.device, sc, &n, nullptr) != VK_SUCCESS || n != old.twins.size()) return false;
+    std::vector<VkImage> images(n);
+    if (d.next.GetSwapchainImagesKHR(d.device, sc, &n, images.data()) != VK_SUCCESS || n != old.twins.size())
+        return false;
+    if (!old.link->drain(0, 5'000'000'000ull)) return false;
+    std::vector<VkSemaphore> ready;
+    for (uint32_t i = 0; i < n; ++i) {
+        VkSemaphore s = makeSemaphore(d.next, d.device, false, false);
+        if (!s) {
+            for (VkSemaphore m : ready) d.next.DestroySemaphore(d.device, m, nullptr);
+            return false;
+        }
+        ready.push_back(s);
+    }
+    st.images = std::move(images);
+    st.ready = std::move(ready);
+    st.extent = old.extent;
+    st.format = old.format;
+    st.usage = old.usage;
+    st.layers = old.layers;
+    st.twins = std::move(old.twins);
+    st.memory = std::move(old.memory);
+    st.link = std::move(old.link);
+    st.lastLink = old.lastLink;
+    old.twins.clear();
+    old.memory.clear();
+    rt.linkReuses++;
     return true;
 }
 
@@ -2066,7 +2119,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapc
         if (rt.state == RouteState::On) {
             Route::SwapTwin st;
             std::string why = "the swapchain's images cannot take the link's copy (no transfer-destination use)";
-            if (landable && makeSwapTwin(*d, *pSc, *ci, st, why)) {
+            if (landable && (reuseSwapTwin(*d, *pSc, *ci, st) || makeSwapTwin(*d, *pSc, *ci, st, why))) {
                 rt.swaps[h64(*pSc)] = std::move(st);
             } else {
                 // GPU1 frames could not be shown: the rest of the frames stay on GPU0
@@ -2513,6 +2566,7 @@ O2G_LAYER_EXPORT int o2gAfrLayerDeviceInfo(void* device, O2gAfrDeviceInfo* out) 
         if (st.link) out->linkHostBytes += st.link->hostBytes();
     }
     out->linkCopies = rt.linkCopies;
+    out->linkReuses = rt.linkReuses;
     std::strncpy(out->routeNote, rt.note.c_str(), sizeof out->routeNote - 1);
     out->active = d->active;
     out->gate = static_cast<uint32_t>(d->gate);

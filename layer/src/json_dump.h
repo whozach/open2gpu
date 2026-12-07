@@ -80,7 +80,8 @@ namespace o2g::layer {
     X(crossSkipped)              \
     X(twinImages)                \
     X(linkHostBytes)             \
-    X(linkCopies)
+    X(linkCopies)                \
+    X(linkReuses)
 
 inline const char* routeStateName(uint32_t s) {
     switch (s) {

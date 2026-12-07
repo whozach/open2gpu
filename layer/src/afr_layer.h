@@ -69,6 +69,7 @@ typedef struct O2gAfrDeviceInfo {
     uint64_t twinImages;            // live images on GPU1 that stand for swapchain images
     uint64_t linkHostBytes;         // pinned host memory of the live links (core/link FrameLink, one per swapchain)
     uint64_t linkCopies;            // copy-outs on GPU1 / copy-ins on GPU0 the links recorded
+    uint64_t linkReuses;            // swapchains recreated with the same size and format that kept their link
     char routeNote[128];
     char twinNote[256];
 } O2gAfrDeviceInfo;

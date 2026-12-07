@@ -262,6 +262,14 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   function, a failed import, no sync_fd), nothing of it is left and the
   device goes GPU0-only (note: "the link for a swapchain could not be made
   (...)").
+- **A recreated swapchain keeps its link** when it is made from the old one
+  (`oldSwapchain`) with the same size, format, layers, usage and image count:
+  the old link drains (5 s), then the new swapchain takes the old one's
+  stand-ins and link and gets its own present semaphores; no GPU1 images and
+  no pinned host import are made in the middle of a run
+  (`docs/link-aer-risks.md` item 7). Presents of the old swapchain's images
+  are no longer crossed. A different size makes new stand-ins and a new link.
+  Counted in `linkReuses`.
 - **Layouts on GPU1.** The stand-ins start in `PRESENT_SRC_KHR`, the layout a
   game frame leaves a swapchain image in [guess: for a stand-in the game
   never sees, the layout its frame's commands leave; commands are not copied
@@ -396,7 +404,8 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   after its frame and before its present; every present goes to the game's
   queue and swapchain; stand-ins on GPU1 only, in device-local memory, gone
   after teardown; the teardown order. Also: swapchain recreation,
-  minimising (acquire out of date), a present returning out of date or
+  minimising (acquire out of date), recreation at the same size (the
+  stand-ins and the ring are made once), a present returning out of date or
   device lost, the link failing, the acquire waited on another queue, a slow
   presentation engine, the device destroyed with its swapchain still there
   and with GPU1 hung (nothing in use is destroyed), no stand-in images, and

@@ -68,6 +68,7 @@ struct Options {
     bool rudeEnd = false;        // rich: no wait at the end, the game's objects are left; vkDestroyDevice right away
     int failImageOnDevice = -1;
     int recreateAt = -1;         // rich: the game recreates its swapchain before this frame
+    VkExtent2D recreateExtent{800, 450};  // the size of a recreated swapchain
     int minimiseAt = -1;         // rich: two acquires return OUT_OF_DATE at this frame (the game recreates)
     int presentResultAt = -1;    // rich: this frame's present returns presentResult
     bool acquireViaTransfer = false;  // rich: the transfer queue waits the acquire and hands on a semaphore A waits
@@ -148,7 +149,7 @@ void playRich(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev, VkQueue queue, VkSwapc
         auto recreate = [&] {
             DPROC(vkDeviceWaitIdle)(dev);
             VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-            sci.imageExtent = {800, 450};
+            sci.imageExtent = gOpt.recreateExtent;
             sci.minImageCount = 3;
             sci.imageFormat = gOpt.swapFormat;
             sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -1235,6 +1236,12 @@ size_t firstLine(const std::string& log, const std::string& prefix) {
         if (ls[i].rfind(prefix, 0) == 0) return i;
     return SIZE_MAX;
 }
+size_t lastLine(const std::string& log, const std::string& prefix) {
+    auto ls = lines(log);
+    for (size_t i = ls.size(); i-- > 0;)
+        if (ls[i].rfind(prefix, 0) == 0) return i;
+    return SIZE_MAX;
+}
 
 // The link's recorded commands, as the fake driver saw them submitted. GPU1
 // (Q10): the twin image into the copy's layout, the copy-out into the host
@@ -1374,6 +1381,7 @@ void testPresentPath() {
         checkClean(r);
         checkStrict(r, frames, frames / 2);
         CHECK(r.recreations == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0 && r.info.twinImages == 3);
+        CHECK(r.info.linkReuses == 0);  // a new size: new stand-ins and a new link
         CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360") == 3 && countLines(r.v.driverLog, "CreateImage D1 800x450") == 3);
         CHECK(countLines(r.v.driverLog, "DestroyImage D1") == 6 && E.images.empty() && E.memory.empty());
         // the old swapchain's stand-ins go after the driver retired it
@@ -1387,7 +1395,33 @@ void testPresentPath() {
         checkClean(r);
         checkStrict(r, frames, frames / 2);
         CHECK(r.recreations == 2 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
-        CHECK(countLines(r.v.driverLog, "CreateImage D1") == 9 && countLines(r.v.driverLog, "DestroyImage D1") == 9);
+        // 640x360 -> 800x450 makes new stand-ins; the second recreation (same size) keeps them and the link
+        CHECK(r.info.linkReuses == 1 && r.info.twinImages == 3);
+        CHECK(countLines(r.v.driverLog, "CreateImage D1") == 6 && countLines(r.v.driverLog, "DestroyImage D1") == 6);
+        CHECK(countLines(r.v.driverLog, "AllocateMemory D1 type=2 host") == 2 &&
+              countLines(r.v.driverLog, "AllocateMemory D0 type=2 host") == 2);
+        CHECK(E.images.empty() && E.memory.empty() && E.buffers.empty());
+
+        gTest = "present: swapchain recreated at the same size keeps the link" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.recreateAt = 5;
+        gOpt.recreateExtent = {640, 360};
+        r = runRoute(frames);
+        checkClean(r);
+        checkStrict(r, frames, frames / 2);
+        CHECK(r.recreations == 1 && r.info.crossings == frames / 2 && r.info.crossSkipped == 0);
+        CHECK(r.info.linkReuses == 1 && r.info.twinImages == 3 && r.info.linkHostBytes == 3 * 921600);
+        CHECK(r.info.linkCopies == uint64_t(frames / 2));
+        // no new stand-ins, no new pinned host import on either GPU in the middle of the run
+        CHECK(countLines(r.v.driverLog, "CreateImage D1") == 3 && countLines(r.v.driverLog, "DestroyImage D1") == 3);
+        CHECK(countLines(r.v.driverLog, "AllocateMemory D1 type=2 host") == 1 &&
+              countLines(r.v.driverLog, "AllocateMemory D0 type=2 host") == 1);
+        CHECK(countLines(r.v.driverLog, "CreateSwapchainKHR") == 2);
+        CHECK(E.images.empty() && E.memory.empty() && E.buffers.empty());
+        // the stand-ins go once, after the last swapchain was retired
+        CHECK(lastLine(r.v.driverLog, "DestroySwapchainKHR") < firstLine(r.v.driverLog, "DestroyImage D1"));
+        checkJsonDump(r);
 
         gTest = "present: out of date on a GPU1 frame's present" + sd;
         gOpt = {};
