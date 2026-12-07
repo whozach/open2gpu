@@ -32,7 +32,9 @@ Rules, checked by `scripts/check-patches.py`:
 - No private data: no home paths, no e-mail address other than a noreply address, nothing from the
   private scan blocklist, in the patch headers or the lines a patch adds.
 - Licence per series: `dxvk` is zlib, `vkd3d-proton` is LGPL-2.1-or-later; `README.txt` says so and
-  `LICENSE` is that licence's text.
+  `LICENSE` is that licence's text. That is the licence of the project's own files. A patch is under the
+  licence of the file it touches: a change to a bundled project inside a fork keeps that project's licence
+  (dxil-spirv inside vkd3d-proton is MIT, the Khronos headers MIT), and such a patch says so in its message.
 - Nothing else in a series folder, and `SHA256SUMS` matches.
 
 ## Making a series
@@ -57,7 +59,7 @@ This release is a **patch series**: text files that change DXVK and vkd3d-proton
 
 **We do not ship:** compiled DXVK or vkd3d-proton files (DLLs), any game file, any NVIDIA driver file, Wine or Proton, or any tool that hides from, spoofs or bypasses anti-cheat. You build the files yourself, from upstream plus these patches.
 
-**Licenses:** patches of DXVK files are under DXVK's zlib license; patches of vkd3d-proton files are under the GNU LGPL 2.1 or later; the rest of Open2GPU is MIT. Each patch says which one applies.
+**Licenses:** each patch is under the license of the file it touches: DXVK's files are under DXVK's zlib license, vkd3d-proton's own files under the GNU LGPL 2.1 or later, and a bundled project keeps its own (dxil-spirv inside vkd3d-proton is MIT); the rest of Open2GPU is MIT. Each patch says which one applies.
 
 **Warning:** games with anti-cheat: see the README. Files you build from these patches carry the same risk as any modified graphics library.
 
