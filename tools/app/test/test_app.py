@@ -754,6 +754,19 @@ class TestGpuNvmlPolicy(Base):
         s._t.join(5)
         return s
 
+    def test_counted_calls_reach_the_diagnostics_bundle(self):
+        from o2gapp import diagnostics
+        s = self.run_sampler()
+        calls = s.nvml_calls()
+        self.assertEqual(calls["1"], 0)                      # the wrapper's own count agrees with the fake library
+        self.assertEqual(self.fake.calls(self.GPU1), 0)
+        self.assertGreater(calls["0"], 10)
+        out = diagnostics.make(self.root / "diag", zip_it=False, home=self.root / "h", user="", host="",
+                               sampling={"nvml_calls": calls, "gpu1_nvml_ms": s.gpu1_nvml_ms})
+        text = (out / "gpu-sampling.txt").read_text()
+        self.assertIn(f"GPU0 {calls['0']}, GPU1 0; not tied to a GPU: {calls['system']}", text)
+        self.assertIn("GPU1 NVML sampling: off", text)
+
     def test_default_never_asks_gpu1(self):
         s = self.run_sampler()
         self.assertEqual(self.fake.calls(self.GPU1), 0)     # no handle, no query reached GPU1
@@ -1541,6 +1554,24 @@ class TestDiagnostics(Base):
         self.assertIn("ValueError: cannot read", err)
         for bad in (str(self.home), self.MAIL):
             self.assertNotIn(bad, err)
+
+    def test_nvml_calls_per_gpu_are_a_line(self):
+        files = self.all_text(self.make(sampling={"nvml_calls": {"0": 57, "1": 0, "system": 2}, "gpu1_nvml_ms": 0}))
+        text = next(v for k, v in files.items() if k.endswith("/gpu-sampling.txt"))
+        self.assertEqual(text.splitlines(), [
+            "GPU1 NVML sampling: off (the default; GPU1 shows its PCIe link only, docs/nvml-policy.md)",
+            "NVML calls since the app started: GPU0 57, GPU1 0; not tied to a GPU: 2"])
+        readme = next(v for k, v in files.items() if k.endswith("/README.txt"))
+        self.assertIn("gpu-sampling.txt", readme)
+
+    def test_nvml_not_loaded_says_so(self):
+        files = self.all_text(self.make())          # the command line: no NVML in that process
+        text = next(v for k, v in files.items() if k.endswith("/gpu-sampling.txt"))
+        self.assertIn("NVML calls since the app started: none (NVML not loaded)", text)
+        files = self.all_text(self.make(sampling={"nvml_calls": {"0": 3, "1": 9, "system": 1}, "gpu1_nvml_ms": 5000}))
+        text = next(v for k, v in files.items() if k.endswith("/gpu-sampling.txt"))
+        self.assertIn("GPU1 NVML sampling: on, once every 5000 ms", text)
+        self.assertIn("GPU0 3, GPU1 9; not tied to a GPU: 1", text)
 
     def test_a_failing_part_keeps_the_others(self):
         from unittest import mock

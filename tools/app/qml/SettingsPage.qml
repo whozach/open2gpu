@@ -11,6 +11,7 @@ Item {
     readonly property bool dirty: JSON.stringify(s) !== JSON.stringify(app.settings)
     readonly property var checks: app.checkSettings(s)
     readonly property var stopState: app.stopFileState(s)
+    readonly property var sampling: app.samplingInfo(s, app.gpuState)   // read-only: docs/nvml-policy.md
     function tint(st) { return st === "ok" ? Theme.green : st === "error" ? Theme.red : st === "warn" ? Theme.amber : Theme.muted }
     function set(k, v) { const o = Object.assign({}, s); o[k] = v; s = o; savedOnce = false }
     function localPath(u) { return decodeURIComponent(u.toString().replace(/^file:\/\//, "")) }
@@ -128,7 +129,8 @@ Item {
                                 { k: "Stop file", st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
                                   v: sp.stopState.text + (sp.stopState.path ? "  " + sp.stopState.path : "") },
                                 { k: "GPUs now", st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" ? "warn" : "error"),
-                                  v: app.gpuState.state === "ok" ? "Both GPUs answer." : (app.gpuState.text || app.gpuError) }
+                                  v: app.gpuState.state === "ok" ? "Both GPUs answer." : (app.gpuState.text || app.gpuError) },
+                                { k: "Sampling", st: sp.sampling.state, v: sp.sampling.text }
                             ]
                             delegate: Row {
                                 required property var modelData

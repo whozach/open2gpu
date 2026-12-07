@@ -10,9 +10,9 @@ from .strings import t
 
 sys.path.insert(0, str(paths.repo_tools() / "bench"))
 try:
-    from o2gbench.nvml import Nvml, NvmlError, check_gpu1_interval   # tools/bench: same sampler the testers use
+    from o2gbench.nvml import Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS   # tools/bench: same sampler the testers use
 except ImportError:                             # app copied without the bench folder
-    Nvml, NvmlError, check_gpu1_interval = None, RuntimeError, None
+    Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS = None, RuntimeError, None, 5000
 
 
 STALL_S = 5.0          # an NVML call busy longer than this: the GPU is treated as down
@@ -75,6 +75,12 @@ class GpuSampler:
         self.nv = None
         self._next = {}    # GPU index -> monotonic time of its next NVML sample (GPUs other than GPU0)
         self._last = {}    # GPU index -> its last row, shown between its NVML samples
+
+    def nvml_calls(self):
+        """NVML functions called so far, per GPU: {"0": n, "1": n, ..., "system": n} (system: calls that name
+        no GPU, such as init). None while NVML has not been loaded. Reads the wrapper's counters only."""
+        f = getattr(self.nv, "nvml_calls", None)
+        return dict(f()) if f else None
 
     def stop_set(self):
         f = self.stop_file()

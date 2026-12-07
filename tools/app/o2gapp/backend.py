@@ -180,7 +180,8 @@ class Backend(QObject):
         """Help -> Save diagnostics: {ok, path, folder, name, error}. Reads files only."""
         from . import diagnostics
         try:
-            z = diagnostics.make()
+            z = diagnostics.make(sampling={"nvml_calls": self.sampler.nvml_calls(),
+                                           "gpu1_nvml_ms": self.sampler.gpu1_nvml_ms})
         except diagnostics.Leak as e:
             self.toast.emit(t("toast.diag_leak"), "error")
             return {"ok": False, "path": "", "folder": "", "name": "", "error": str(e)}
@@ -316,6 +317,19 @@ class Backend(QObject):
         """Steps of the Setup guide page (read-only: files and sysfs; no GPU call; link speeds are read
         from the PCI ports, and not at all while GPU_STOP is set)."""
         return guide.steps(self._settings)
+
+    @Slot("QVariantMap", "QVariantMap", result="QVariantMap")
+    def samplingInfo(self, d, gpu_state):
+        """Settings -> GPU safety -> Sampling: how GPU readings are taken (docs/nvml-policy.md). Read-only:
+        the app offers no way to turn on NVML for GPU1. gpu_state is passed so the row follows it."""
+        ms = self.sampler.gpu1_nvml_ms
+        stop = checks.stop_file_state(profiles._coerce(profiles.Settings, d)).get("set")
+        if stop:
+            parts = [t("settings.sampling_stop")]
+        else:
+            parts = [t("settings.sampling_gpu1_on", ms=ms) if ms else t("settings.sampling_default")]
+        parts.append(t("settings.sampling_no_switch", min_s=live.MIN_NVML_INTERVAL_MS // 1000))
+        return {"state": "warn" if stop else "ok", "text": " ".join(parts), "gpu1_nvml_ms": ms}
 
     @Slot("QVariantMap", result="QVariantMap")
     def stopFileState(self, d):

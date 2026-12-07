@@ -13,6 +13,14 @@ class FakeNvml:
 
     def __init__(self):
         FakeNvml.opened += 1
+        self.calls = [0, 0]               # like o2gbench.nvml: NVML functions asked per GPU
+
+    def _ask(self, i):
+        if self.has_nvml(i):
+            self.calls[i] += 1
+
+    def nvml_calls(self):
+        return {"0": self.calls[0], "1": self.calls[1], "system": 1}
 
     @classmethod
     def release(cls):
@@ -26,6 +34,7 @@ class FakeNvml:
         return not (i == 1 and self.mode == "sysfs1")
 
     def mem(self, i):
+        self._ask(i)
         if not self.has_nvml(i):
             return None
         return {"total_mib": 16303, "used_mib": 900 + 300 * i, "free_mib": 15000}
@@ -34,12 +43,14 @@ class FakeNvml:
         return (5, 16) if i == 0 else (4, 4)
 
     def name(self, i):
+        self._ask(i)
         return "Example GPU" if self.has_nvml(i) else "NVIDIA GPU (sysfs only)"
 
     def pci(self, i):
         return ["0000:01:00.0", "0000:07:00.0"][i]
 
     def sample(self, i):
+        self._ask(i)
         if i == 1 and self.mode == "down":
             raise RuntimeError("GPU is lost")
         if i == 1 and self.mode == "stall":

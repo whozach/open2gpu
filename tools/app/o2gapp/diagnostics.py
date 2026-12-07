@@ -81,7 +81,8 @@ def versions(sys_module=None):
 
 
 class Bundle:
-    def __init__(self, out_dir, scrub, sys_pci, sys_module, free_bytes):
+    def __init__(self, out_dir, scrub, sys_pci, sys_module, free_bytes, sampling=None):
+        self.sampling = sampling or {}
         self.dir = out_dir
         self.sc = scrub
         self.sys_pci = sys_pci
@@ -104,6 +105,7 @@ class Bundle:
         for name, part in (("versions.txt", self._versions), ("settings.txt", self._settings),
                            ("health-check.txt", self._health), ("profiles.txt", self._profiles),
                            ("last-run.txt", self._last_run), ("gpu-stop.txt", self._stop),
+                           ("gpu-sampling.txt", self._sampling),
                            ("errors.txt", self._errors)):
             try:
                 part(s)
@@ -157,6 +159,19 @@ class Bundle:
             txt = t("diag.stop_not_set") if st["path"] else t("diag.stop_unknown")
         self.write("gpu-stop.txt", txt + "\n")
 
+    def _sampling(self, s):
+        """How GPU readings were taken (docs/nvml-policy.md) and the NVML calls counted per GPU so far."""
+        ms = self.sampling.get("gpu1_nvml_ms") or 0
+        calls = self.sampling.get("nvml_calls")
+        lines = [t("diag.gpu1_nvml_on", ms=ms) if ms else t("diag.gpu1_nvml_off")]
+        if calls is None:
+            lines.append(t("diag.nvml_calls_none"))
+        else:
+            gpus = sorted((k for k in calls if k.isdigit()), key=int)
+            lines.append(t("diag.nvml_calls", per_gpu=", ".join(t("diag.nvml_gpu", index=k, calls=calls[k]) for k in gpus),
+                           system=calls.get("system", 0)))
+        self.write("gpu-sampling.txt", "\n".join(lines) + "\n")
+
     def _errors(self, s):
         tail = errors.tail(ERROR_LINES)
         self.write("errors.txt", t("diag.errors", tail=tail) + "\n" if tail.strip() else t("diag.no_errors") + "\n")
@@ -200,8 +215,10 @@ def leaks(folder, home=None, user=None, host=None):
 
 
 def make(out_root=None, zip_it=True, home=None, user=None, host=None,
-         sys_pci=None, sys_module=None, free_bytes=None):
-    """Write the bundle; returns the zip path (or the folder when zip_it is False). Raises Leak."""
+         sys_pci=None, sys_module=None, free_bytes=None, sampling=None):
+    """Write the bundle; returns the zip path (or the folder when zip_it is False). Raises Leak.
+    sampling: {"nvml_calls": GpuSampler.nvml_calls(), "gpu1_nvml_ms": ...} from the running app (None from
+    the command line: no NVML in that process)."""
     root = Path(out_root) if out_root else paths.state_dir() / "diagnostics"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = root / f"{brand.APP_ID}-diagnostics-{stamp}"
@@ -221,7 +238,7 @@ def make(out_root=None, zip_it=True, home=None, user=None, host=None,
     sc = report.Scrubber(None, home=home, user=user, host=host, keep_system=True)
     sys_pci, sys_module = sys_pci or doctor.sys_pci(), sys_module or doctor.sys_module()
     try:
-        Bundle(folder, sc, sys_pci, sys_module, free_bytes).build()
+        Bundle(folder, sc, sys_pci, sys_module, free_bytes, sampling).build()
         found = leaks(folder, home, user, host)
         if found:
             raise Leak(t("diag.leak", where=", ".join(f"{f} ({w})" for f, w in found[:5])))

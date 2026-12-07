@@ -111,6 +111,10 @@ MESSAGES = {
     "settings.no_dll": "No d3d11.dll in the DXVK folder.",
     "settings.no_wine": "Wine binary not found.",
     "settings.no_smoke": "d3d11smoke.exe not found.",
+    "settings.sampling_default": "GPU0 is read through NVML (load, VRAM, temperature, power). GPU1: only its PCIe link, from sysfs; the app makes no NVML call to GPU1.",
+    "settings.sampling_gpu1_on": "GPU0 is read through NVML. GPU1 through NVML too, once every {ms} ms.",
+    "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 shows only its PCIe link, from sysfs.",
+    "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after the after-reboot check has cleared it (docs/nvml-policy.md).",
 
     # ---------- GPU states on the Live page (live.py) ----------
     "gpu.stopped": "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run starts until it is "
@@ -383,6 +387,11 @@ Files:
     "diag.stop_unknown": "GPU_STOP: unknown (no GPU guard set)",
     "diag.errors": "The end of the app's error log (newest last):\n{tail}",
     "diag.no_errors": "no errors logged",
+    "diag.gpu1_nvml_off": "GPU1 NVML sampling: off (the default; GPU1 shows its PCIe link only, docs/nvml-policy.md)",
+    "diag.gpu1_nvml_on": "GPU1 NVML sampling: on, once every {ms} ms",
+    "diag.nvml_calls": "NVML calls since the app started: {per_gpu}; not tied to a GPU: {system}",
+    "diag.nvml_gpu": "GPU{index} {calls}",
+    "diag.nvml_calls_none": "NVML calls since the app started: none (NVML not loaded)",
     "diag.guard_copied": "{name}  {size} bytes  copied (redacted) into guard/",
     "diag.guard_not_copied": "{name}  {size} bytes  not copied (large or not text)",
     "diag.guard_files": "GPU guard files of the newest run:\n{files}",

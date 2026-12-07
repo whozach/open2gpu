@@ -42,7 +42,7 @@ Card {
         Row {
             spacing: Theme.s8
             Txt { objectName: "loadValue"; text: c.v("util_pct") >= 0 ? c.v("util_pct") : "—"; font.pixelSize: Theme.fs32; font.weight: Font.DemiBold; font.family: Theme.font }
-            Txt { objectName: "loadLabel"; text: c.linkOnly ? "load not measured" : "% load"; color: Theme.sub; anchors.baseline: parent.children[0].baseline }
+            Txt { objectName: "loadLabel"; text: c.linkOnly ? "load: not sampled by default" : "% load"; color: Theme.sub; anchors.baseline: parent.children[0].baseline }
         }
         Meter { width: parent.width; value: Math.max(0, c.v("util_pct")); tint: Theme.gpuColor(c.v("index")) }
         Grid {
@@ -71,7 +71,7 @@ Card {
             visible: c.linkOnly
             width: parent.width; wrapMode: Text.Wrap
             color: Theme.muted; font.pixelSize: Theme.fs12
-            text: "Only the PCIe link is read, from the system's device files. The app asks the driver nothing about this GPU, so its load, VRAM, temperature and power are not measured."
+            text: "By default the app reads only this GPU's PCIe link, from the system's device files, and asks the driver nothing about it: load, VRAM, temperature and power are not sampled."
         }
     }
 }

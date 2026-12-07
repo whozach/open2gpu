@@ -168,6 +168,43 @@ class TestBackend(Base):
         self.b.shutdown()
         self.assertEqual([tm.interval() for tm in timers if tm.isActive()], [])
 
+    def test_sampling_row_is_read_only_policy_text(self):
+        info = self.b.samplingInfo({}, {})
+        self.assertEqual(info["state"], "ok")
+        self.assertEqual(info["gpu1_nvml_ms"], 0)
+        self.assertIn("the app makes no NVML call to GPU1", info["text"])
+        self.assertIn("cannot be turned on in the app: it needs at least 5 s", info["text"])
+        self.assertIn("after-reboot check", info["text"])
+        stop = self.root / "GPU_STOP"
+        stop.write_text("x")
+        os.environ["O2G_GPU_STOP_FILE"] = str(stop)
+        info = self.b.samplingInfo({}, {})
+        self.assertEqual(info["state"], "warn")
+        self.assertTrue(info["text"].startswith("GPU_STOP is set: no NVML call is made at all"))
+        self.assertNotIn("GPU0 is read through NVML (", info["text"])     # nothing that says a reading is taken now
+        self.assertIn("cannot be turned on in the app", info["text"])
+        self.assertFalse([n for n in dir(self.b) if "gpu1" in n.lower() and n.lower().startswith("set")])
+
+    def test_saved_diagnostics_count_nvml_calls(self):
+        import zipfile
+        from fakegpu import FakeNvml
+        self.drop_backend()
+        FakeNvml.mode = "sysfs1"
+        try:
+            from o2gapp.backend import Backend
+            self.b = Backend(reduced_motion=True)
+            end = time.monotonic() + 15
+            while time.monotonic() < end and (self.b.sampler.nvml_calls() or {}).get("0", 0) < 3:
+                self.qapp.processEvents()
+                time.sleep(0.05)
+            d = self.b.saveDiagnostics()
+            self.assertTrue(d["ok"], d)
+            with zipfile.ZipFile(d["path"]) as zf:
+                text = next(zf.read(n).decode() for n in zf.namelist() if n.endswith("/gpu-sampling.txt"))
+            self.assertRegex(text, r"NVML calls since the app started: GPU0 [1-9][0-9]*, GPU1 0; ")
+        finally:
+            FakeNvml.mode = "ok"
+
     def test_export_report_slot(self):
         from o2gapp import launcher, paths
         d = paths.runs_dir() / "20260101-000000-x"
@@ -822,7 +859,7 @@ class TestGpuCardRender(Base):
         self.assertFalse(f[0, "linkOnlyChip"][1])
         self.assertIn("900 MB / 15.9 GB", f[0, "texts"])
         self.assertEqual(f[1, "loadValue"][0], "—")
-        self.assertEqual(f[1, "loadLabel"][0], "load not measured")
+        self.assertEqual(f[1, "loadLabel"][0], "load: not sampled by default")
         self.assertTrue(f[1, "linkOnlyNote"][1])
         self.assertTrue(f[1, "linkOnlyChip"][1])
         self.assertIn("Gen1 x4 (max Gen4)", f[1, "texts"])

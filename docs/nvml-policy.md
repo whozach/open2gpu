@@ -47,8 +47,8 @@ that needs no GPU0 data does not load NVML at all.
 | `core/link` `GpuMonitor` (C++) | no NVML for any GPU (not even loaded) | `MonitorOptions::nvmlIntervalMs`, at least `minNvmlIntervalMs` (5000) | `LinkReader`: port above, max once, at most 1/s | `o2g_link_health_unit` (fake NVML, fake sysfs) |
 | `tools/linktest` | no NVML; free VRAM from `VK_EXT_memory_budget` | `--nvml-gpu1-ms` (at least `--nvml-min-ms`, 5000), `--nvml-at-start` | port above; per-frame reads only with `--per-frame-link` | builds only (GPU tool) |
 | `tools/bench` (`o2g-bench run`, `gpus`) | NVML for GPU0 at `--hz`; GPU1 from sysfs (link, AER) | `--gpu1-interval-ms` (at least `--nvml-min-ms`, 5000), `--gpu1-pcie-counters`; `gpus --gpu1-nvml` | `sysfs.SysfsGpus`: port above, max once, at most 1/s | `tests/test_bench.py` `NvmlPolicy`, `SysfsLink` |
-| `tools/app` Live page (`live.GpuSampler`) | NVML for GPU0; GPU1 from sysfs (cards say not measured) | `gpu1_nvml_ms` (at least 5000), one sample per interval | through `o2gbench` | `test/test_app.py` `TestGpuNvmlPolicy` |
-| `tools/app` doctor, guide, diagnostics | no NVML | (none) | sysfs | existing tests |
+| `tools/app` Live page (`live.GpuSampler`) | NVML for GPU0; GPU1 from sysfs (its card shows the link and says "not sampled by default"; Settings, GPU safety, Sampling says the same, read-only) | `gpu1_nvml_ms` (at least 5000), one sample per interval; no switch in the app | through `o2gbench` | `test/test_app.py` `TestGpuNvmlPolicy`; `test/test_backend.py` `TestGpuCardRender` |
+| `tools/app` doctor, guide, diagnostics | no NVML; the diagnostics bundle reports the app's NVML calls per GPU (`gpu-sampling.txt`) | (none) | sysfs | `TestDiagnostics`, `TestGpuNvmlPolicy` |
 
 `O2G_PROC_LIST=1` (the bench's GPU process list) runs `nvidia-smi`, which
 asks every GPU. It is an explicit request that includes GPU1. It is off by
