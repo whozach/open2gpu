@@ -65,7 +65,7 @@ ring removes that delay and does not depend on flushes.
 | Writer | `core/metrics/frame_ring.h` `FrameRingWriter`; never waits: marks the slot "being written", stores the record, marks it complete, then bumps the write count | the present path never blocks on a reader |
 | Readers | C++ `FrameRingReader`; Python `tools/framefeed/frame_ring.py` (`RingReader`, and `FrameFeed` with the CSV as fallback) | a record is taken only if its slot's sequence number is the expected one before and after the copy; torn or overwritten ones are counted as lost, never returned |
 | Slow reader | a reader more than N records behind skips to the oldest record still there and counts the rest as lost | a stalled panel loses old frames, never the game's |
-| Writer restart | a new file is built next to the old one and renamed over it; readers notice the new file and start over | a reader never maps a shrinking file |
+| Writer restart | Linux: a new file is built next to the old one and renamed over it; readers notice the new file and start over. Windows (a mapped file cannot be replaced there): the same file is set up again in place, grown if needed and never shrunk; the header's magic reads 0 meanwhile, then a new generation is stored and the magic last; readers wait out the 0, follow the new generation and drop a batch read while the header changed | a reader never maps a shrinking file |
 | Size | 4,096 slots (256 KiB) by default: about 25 s at 165 fps | |
 | The CSV file | stays, unchanged; `FrameFeed` uses it when there is no valid ring and switches to the ring when one appears, without repeating frames | records and reports keep using it |
 
@@ -73,10 +73,14 @@ Tests (ctest): `o2g_frame_ring_tests` (order and fields; wrap; a slow reader,
 read + lost = written; a slot lapped while it is read and a slot caught half
 written, both skipped; writer restart; empty, random, short and wrong-version
 files refused; a writer and a reader thread at full speed with no torn record
-returned, also under ThreadSanitizer; the frame log publishing to the ring) and
-`framefeed_ring_py` (the Python reader on rings the C++ writer made, the same
-cases, and the CSV fallback in the old and new column sets). The pacer
+returned, also under ThreadSanitizer; restarts both ways, also 100 in a row
+while a reader polls; a header being set up; the frame log publishing to the
+ring), `framefeed_ring_py` and `framefeed_ring_py_in_place` (the Python reader
+on rings the C++ writer made, restarting by rename or in place, the same
+cases, and the CSV fallback in the old and new column sets). The Windows build
+of the ring runs the same tests under Wine ([portability.md](portability.md)). The pacer
 firewall test fails if any pacing source refers to the frame log or the feed.
 
 Open: the DXVK build's writer (its owner), the app switching its live page from
-the CSV tail to `FrameFeed` (the app's owner), Windows builds.
+the CSV tail to `FrameFeed` (the app's owner), a run on Windows itself (the
+Windows build of the ring passes its tests under Wine only).

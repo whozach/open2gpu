@@ -31,7 +31,9 @@ add_library(o2g_core STATIC
   metrics/dist.cpp
   metrics/frame_log.cpp
   metrics/frame_ring.cpp
-  metrics/submit_trace.cpp)
+  metrics/submit_trace.cpp
+  platform/clock.cpp
+  platform/file_map.cpp)
 add_library(o2g::core ALIAS o2g_core)
 target_include_directories(o2g_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(o2g_core PUBLIC Vulkan::Vulkan Threads::Threads)
@@ -66,6 +68,14 @@ if(O2G_CORE_TESTS)
   target_link_libraries(o2g_split_property_tests PRIVATE o2g_core)
   target_compile_options(o2g_split_property_tests PRIVATE -Wall -Wextra)
   add_test(NAME o2g_split_property_tests COMMAND o2g_split_property_tests)
+  add_executable(o2g_platform_tests tests/platform_tests.cpp)
+  target_link_libraries(o2g_platform_tests PRIVATE o2g_core)
+  target_compile_options(o2g_platform_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_platform_tests COMMAND o2g_platform_tests)
+  # Wake-up jitter of the pacer's wait on this machine (not a test; prints a table): docs/portability.md
+  add_executable(o2g_wait_jitter tests/wait_jitter.cpp)
+  target_link_libraries(o2g_wait_jitter PRIVATE o2g_core)
+  target_compile_options(o2g_wait_jitter PRIVATE -Wall -Wextra)
   # writes rings for the Python reader's test (tools/framefeed)
   add_executable(o2g_frame_ring_tool tests/frame_ring_tool.cpp)
   target_link_libraries(o2g_frame_ring_tool PRIVATE o2g_core)

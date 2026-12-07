@@ -398,21 +398,6 @@ double pct(std::vector<double> v, double p) {
     return v[lo] + (v[hi] - v[lo]) * (k - double(lo));
 }
 
-// Sleeps until 'ns' (CLOCK_MONOTONIC). With spinNs > 0 it sleeps until
-// ns - spinNs and busy-waits the rest (less wake-up jitter, costs CPU).
-// Returns how late it woke up.
-int64_t sleepUntil(int64_t ns, int64_t spinNs = 0) {
-    const int64_t sleepTo = ns - spinNs;
-    if (sleepTo > monotonicNs()) {
-        timespec ts{time_t(sleepTo / 1000000000LL), long(sleepTo % 1000000000LL)};
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
-        }
-    }
-    int64_t now = monotonicNs();
-    while (now < ns) now = monotonicNs();
-    return now - ns;
-}
-
 // Copies a shown image (TRANSFER_SRC_OPTIMAL on the display GPU) to the
 // host and hashes it. Waits on 'sem >= value' first (the frame's done point).
 class Readback {
@@ -868,7 +853,8 @@ int main(int argc, char** argv) {
             dropTick = 0;
             if (a.maxFps > 0.0)  // frame-rate cap (burn load): never faster than maxFps
                 show = std::max(show, runStart + int64_t(double(f) * 1e9 / a.maxFps));
-            if (show > monotonicNs()) rec.sleepLateNs = sleepUntil(show, int64_t(a.spinUs) * 1000);
+            if (show > monotonicNs())  // sleep (finest system timer), then busy-wait the last --spin-us
+                rec.sleepLateNs = platform::waitUntil(platform::systemClock(), show, int64_t(a.spinUs) * 1000);
             rec.presentNs = (pacerOn || a.maxFps > 0.0) ? std::max(show, monotonicNs()) : readyNs;
             bool dropped = false;
             if (a.latestReady) {  // at the tick: is the next frame finished too? Then it is shown instead.

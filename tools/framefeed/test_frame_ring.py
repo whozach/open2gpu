@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Open2GPU: the Python frame-ring reader against rings the C++ writer makes (CPU only).
 
-Usage: tools/framefeed/test_frame_ring.py RING_TOOL
-  RING_TOOL = build/afrtest/core/o2g_frame_ring_tool (core/tests/frame_ring_tool.cpp)
+Usage: tools/framefeed/test_frame_ring.py RING_TOOL [--in-place]
+  RING_TOOL = build/afrtest/core/o2g_frame_ring_tool (core/tests/frame_ring_tool.cpp), or a
+              script that runs its Windows build under Wine (tools/ci/win-cross-check.sh)
+  --in-place = the writer restarts by re-initialising the file in place (the Windows way)
 Checks: records read intact and in order; wrap (only the newest `slots` remain, the rest
-counted lost); a slow reader; writer restart (the reader follows the new file); torn and
+counted lost); a slow reader; writer restart (the reader follows the new file, or the new
+generation in place); a header being set up is waited out; torn and
 half-written slots are skipped and counted; invalid files (empty, random, short, wrong
 version) are refused; FrameFeed falls back to the CSV (old and new column sets) when there
 is no valid ring and switches to the ring once one appears, without repeating frames.
@@ -23,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frame_ring as fr  # noqa: E402
 
 TOOL = sys.argv[1] if len(sys.argv) > 1 else "build/afrtest/core/o2g_frame_ring_tool"
+IN_PLACE = "--in-place" in sys.argv[2:]
 fails = checks = 0
 
 
@@ -35,7 +39,8 @@ def check(ok, what):
 
 
 def write(path, count, slots=4096, first=0):
-    subprocess.run([TOOL, path, str(count), str(slots), str(first)], check=True)
+    subprocess.run([TOOL] + (["--in-place"] if IN_PLACE else []) + [path, str(count), str(slots), str(first)],
+                   check=True)
 
 
 def consistent(r):
@@ -84,6 +89,28 @@ try:
     write(ring, 5, slots=16, first=500)
     g = rs.poll()
     check(rs.restarts == 1 and [r.frame for r in g] == [500, 501, 502, 503, 504], "writer restart followed")
+
+    # header being set up (magic 0, as during an in-place restart): nothing read or counted, then on
+    write(ring, 6, slots=16, first=700)
+    rh = fr.RingReader(ring)
+    with open(ring, "r+b") as f:
+        magic = f.read(8)
+        f.seek(0)
+        f.write(bytes(8))
+    check(rh.poll() == [] and rh.lost == 0 and rh.restarts == 0, "header being set up: wait")
+    check(fr.RingReader(ring).state == "invalid", "header being set up: a new reader waits too")
+    with open(ring, "r+b") as f:
+        f.write(magic)
+    g = rh.poll()
+    check([r.frame for r in g] == list(range(700, 706)) and rh.restarts == 0, "header complete again: read on")
+    # a new generation in place (same file): a restart from record 0
+    with open(ring, "r+b") as f:
+        f.seek(24)
+        gen = struct.unpack("<Q", f.read(8))[0]
+        f.seek(24)
+        f.write(struct.pack("<Q", gen + 1))
+    g = rh.poll()
+    check(rh.restarts == 1 and [r.frame for r in g] == list(range(700, 706)), "new generation in place followed")
 
     # torn and half-written slots (edited copy of a ring)
     write(ring, 8, slots=8)

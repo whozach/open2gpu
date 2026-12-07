@@ -22,7 +22,7 @@ Tests that start afrtest run it with `--print-config` (it exits after parsing
 its options) and with the Vulkan loader pointed at no driver.
 
 ```sh
-ctest --test-dir build/afrtest                       # 15 tests (list: docs/testing.md)
+ctest --test-dir build/afrtest                       # 17 tests (list: docs/testing.md)
 tools/ci/cpu-matrix.sh                               # gcc, clang, gcc-asan, clang-asan, gcc-tsan, clang-tsan
 tools/ci/cpu-matrix.sh gcc-asan clang-tsan           # some variants only
 (cd tools/app && python3 -m unittest test.test_app test.test_backend)

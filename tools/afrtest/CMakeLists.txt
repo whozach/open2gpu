@@ -46,5 +46,6 @@ add_test(NAME afrtest_frame_columns COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/
 add_test(NAME afrtest_reader_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_reader_fuzz.py --cases 120)
 add_test(NAME afrtest_submit_trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_submit_trace.py $<TARGET_FILE:o2g_submit_trace_tests>)
 add_test(NAME framefeed_ring_py COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../framefeed/test_frame_ring.py $<TARGET_FILE:o2g_frame_ring_tool>)
+add_test(NAME framefeed_ring_py_in_place COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../framefeed/test_frame_ring.py $<TARGET_FILE:o2g_frame_ring_tool> --in-place)
 set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

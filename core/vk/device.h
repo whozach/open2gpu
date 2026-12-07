@@ -81,7 +81,7 @@ public:
     bool hasCalibratedClock() const { return getCalibrated_ != nullptr; }
     // Takes a fresh (GPU ticks, CLOCK_MONOTONIC) pair. Cheap; call now and then.
     void calibrateClock();
-    // Converts GPU timestamp ticks to CLOCK_MONOTONIC ns (needs a calibration).
+    // Converts GPU timestamp ticks to monotonicNs() (needs a calibration).
     int64_t ticksToMonotonicNs(uint64_t ticks) const;
 
 private:

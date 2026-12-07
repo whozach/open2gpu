@@ -8,7 +8,10 @@ with the frame CSV as fallback. Standard library only; reads files, never writes
 
 Optional values the writer did not set are None ("not measured"). The ring protocol: a record i
 is taken only if its slot's sequence number reads 2*i+2 before and after copying it; otherwise it
-was torn or overwritten and is counted in `lost`. Display only: nothing here feeds pacing.
+was torn or overwritten and is counted in `lost`. A writer restart is followed both ways the
+writer makes one: a new file renamed over the path (Linux) or the same file re-initialised in place
+(Windows: magic 0 while it is set up, then a new generation). Runs on Linux and Windows (no pread,
+mmap with access=). Display only: nothing here feeds pacing.
 SPDX-License-Identifier: MIT
 """
 import mmap
@@ -52,6 +55,7 @@ class RingReader:
         self._slots = 0
         self._gen = 0
         self._id = None
+        self._seen = False   # a ring was mapped before: the next one is a restart
         self._map()
 
     def _unmap(self):
@@ -62,16 +66,19 @@ class RingReader:
     def _map(self):
         self._unmap()
         try:
-            fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
-        except OSError:
+            fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+        except FileNotFoundError:
             self.state = "missing"
+            return False
+        except OSError:
+            self.state = "invalid"
             return False
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size < HEADER_SIZE:
                 self.state = "invalid"
                 return False
-            head = os.pread(fd, _HDR.size, 0)
+            head = os.read(fd, _HDR.size)
             if len(head) != _HDR.size:
                 self.state = "invalid"
                 return False
@@ -80,18 +87,33 @@ class RingReader:
                     or not 0 < slots <= MAX_SLOTS or st.st_size < HEADER_SIZE + slots * RECORD_SIZE):
                 self.state = "invalid"
                 return False
-            self._mm = mmap.mmap(fd, HEADER_SIZE + slots * RECORD_SIZE, prot=mmap.PROT_READ)
+            self._mm = mmap.mmap(fd, HEADER_SIZE + slots * RECORD_SIZE, access=mmap.ACCESS_READ)
         except (OSError, ValueError):
             self.state = "invalid"
             return False
         finally:
             os.close(fd)
+        # An in-place restart may have begun since the header was read: only a complete ring with that slot count.
+        if _U64.unpack_from(self._mm, 0)[0] != MAGIC or _U64.unpack_from(self._mm, 16)[0] != slots:
+            self._unmap()
+            self.state = "invalid"
+            return False
         self._slots = slots
         self._gen = _U64.unpack_from(self._mm, 24)[0]
         self._id = (st.st_dev, st.st_ino)
         count = _U64.unpack_from(self._mm, 32)[0]
         self.next = count - slots if count > slots else 0
         self.state = "ok"
+        self._seen = True
+        return True
+
+    def _remap(self):
+        seen = self._seen
+        if not self._map():
+            return False
+        if seen:
+            self.restarts += 1
+            self.next = 0
         return True
 
     def poll(self, limit=None):
@@ -102,17 +124,15 @@ class RingReader:
         except OSError:
             ident = None
         if ident is not None and (self._mm is None or ident != self._id):
-            had = self._mm is not None
-            if self._map() and had:
-                self.restarts += 1
-                self.next = 0
+            self._remap()  # a new file at the path (renamed restart), or the ring appeared
         if self._mm is None:
             return []
+        if _U64.unpack_from(self._mm, 0)[0] != MAGIC:
+            return []  # being re-initialised in place: wait
+        if _U64.unpack_from(self._mm, 24)[0] != self._gen:
+            if not self._remap():  # re-initialised in place: new run, maybe another slot count
+                return []
         mm = self._mm
-        gen = _U64.unpack_from(mm, 24)[0]
-        if gen != self._gen:
-            self._gen, self.next = gen, 0
-            self.restarts += 1
         count = _U64.unpack_from(mm, 32)[0]
         if count < self.next:
             self.next = 0
@@ -120,6 +140,7 @@ class RingReader:
         if count - self.next > self._slots:
             self.lost += count - self._slots - self.next
             self.next = count - self._slots
+        next0, lost0 = self.next, self.lost
         out = []
         while self.next < count and (limit is None or len(out) < limit):
             i = self.next
@@ -135,6 +156,10 @@ class RingReader:
                                   present_call_ns=call if fields & F_PRESENT_CALL else None,
                                   gpu_done_ns=done if fields & F_GPU_DONE else None,
                                   copy_ns=copy if fields & F_COPY else None))
+        # Restarted in place during the batch: the records may mix two runs. Drop them; the next poll follows.
+        if _U64.unpack_from(mm, 0)[0] != MAGIC or _U64.unpack_from(mm, 24)[0] != self._gen:
+            self.next, self.lost = next0, lost0
+            return []
         return out
 
     def close(self):

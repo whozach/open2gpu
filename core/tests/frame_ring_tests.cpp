@@ -1,13 +1,16 @@
-// Open2GPU core: live frame ring tests (CPU only). SPDX-License-Identifier: MIT
+// Open2GPU core: live frame ring tests (CPU only; Linux and, cross-built, Windows).
+// Restarts are tested both ways: a new file renamed over the path (Linux
+// default) and re-initialised in place (the Windows way). SPDX-License-Identifier: MIT
 #include "metrics/frame_log.h"
 #include "metrics/frame_ring.h"
-
-#include <unistd.h>
+#include "platform/clock.h"
+#include "platform/file_map.h"
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
@@ -26,14 +29,18 @@ static int g_fail = 0, g_checks = 0;
         }                                                                 \
     } while (0)
 
+namespace fs = std::filesystem;
 static std::string dir() {
     static std::string d;
     if (d.empty()) {
-        char tmpl[] = "/tmp/o2g-ring-XXXXXX";
-        d = mkdtemp(tmpl) ? tmpl : "/tmp";
+        std::mt19937_64 rng(uint64_t(o2g::core::platform::wallClockNs()) ^ o2g::core::platform::processId());
+        const fs::path p = fs::temp_directory_path() / ("o2g-ring-" + std::to_string(rng() % 1000000000));
+        fs::create_directories(p);
+        d = p.string();
     }
     return d;
 }
+static const char* modeName(RingRestart m) { return m == RingRestart::InPlace ? "in place" : "rename"; }
 
 // A record whose fields all follow from its frame number: a reader can tell a torn one.
 static FeedRecord rec(uint64_t f) {
@@ -150,32 +157,118 @@ static void testTorn() {
     }
 }
 
-static void testRestart() {
-    const std::string p = dir() + "/restart.ring";
+static void testRestart(RingRestart mode) {
+    const std::string p = dir() + "/restart-" + (mode == RingRestart::InPlace ? "inplace" : "rename") + ".ring";
     FrameRingReader r;
     CHECK(r.open(p) == FrameRingReader::State::Missing);  // no writer yet
     std::vector<FeedRecord> got;
     CHECK(r.poll(got) == 0);
     {
         FrameRingWriter a;
-        a.open(p, 32);
+        a.open(p, 32, mode);
         for (uint64_t f = 0; f < 5; ++f) a.publish(rec(f));
         CHECK(r.poll(got) == 5 && r.restarts() == 0);  // the file appeared: picked up, not a restart
     }  // writer A ends (its file stays)
     FrameRingWriter b;
-    b.open(p, 16);  // new run: a new file renamed over the old one
+    b.open(p, 16, mode);  // new run with fewer slots (in place: the file keeps its size)
     for (uint64_t f = 100; f < 103; ++f) b.publish(rec(f));
     got.clear();
     CHECK(r.poll(got) == 3 && r.restarts() == 1);
     CHECK(got.size() == 3 && got[0].frame == 100 && got[2].frame == 102 && consistent(got[1]));
+    // a third run with more slots than the file holds: it grows while the reader has it mapped
+    FrameRingWriter c;
+    c.open(p, 64, mode);
+    for (uint64_t f = 200; f < 260; ++f) c.publish(rec(f));
+    got.clear();
+    CHECK(r.poll(got) == 60 && r.restarts() == 2 && r.lost() == 0);
+    CHECK(got.front().frame == 200 && got.back().frame == 259 && consistent(got[30]));
     // no temporary files left behind
     int leftovers = 0;
-    for (const char* suf : {".new."}) {
-        std::string cmd = "ls " + dir() + " | grep -c '" + std::string(suf) + "' >/dev/null";
-        leftovers += std::system(cmd.c_str()) == 0;
-    }
+    for (const auto& e : fs::directory_iterator(dir())) leftovers += e.path().filename().string().find(".new.") != std::string::npos;
     CHECK(leftovers == 0);
-    std::printf("ring writer restart: reader follows the new file, restarts 1, frames 100..102\n");
+    std::printf("ring writer restart (%s): reader follows 32 -> 16 -> 64 slots, restarts 2, no lost, no temp files\n",
+                modeName(mode));
+}
+
+// In place: while the header is being set up (magic 0) a reader takes nothing
+// and counts nothing; a new generation is a restart; a batch read across the
+// change is dropped, not mixed.
+static void testInPlaceHeader() {
+    const std::string p = dir() + "/header.ring";
+    FrameRingWriter w;
+    w.open(p, 8, RingRestart::InPlace);
+    for (uint64_t f = 0; f < 4; ++f) w.publish(rec(f));
+    FrameRingReader r;
+    CHECK(r.open(p) == FrameRingReader::State::Ok);
+    o2g::core::platform::Mapping m = o2g::core::platform::mapReadWrite(p, 64 + 8 * 64, false);
+    uint64_t* h = reinterpret_cast<uint64_t*>(m.base);
+    const uint64_t magic = __atomic_load_n(&h[0], __ATOMIC_SEQ_CST);
+    __atomic_store_n(&h[0], uint64_t(0), __ATOMIC_SEQ_CST);  // "being set up"
+    std::vector<FeedRecord> got;
+    CHECK(r.poll(got) == 0 && r.lost() == 0 && r.restarts() == 0 && r.next() == 0);
+    FrameRingReader late;
+    CHECK(late.open(p) == FrameRingReader::State::Invalid);  // a reader arriving now waits too
+    __atomic_store_n(&h[0], magic, __ATOMIC_SEQ_CST);
+    CHECK(r.poll(got) == 4 && got.back().frame == 3 && r.restarts() == 0);
+    std::vector<FeedRecord> g2;
+    CHECK(late.poll(g2) == 4 && late.restarts() == 0);  // picked up once complete: not a restart
+    // the generation changes while a batch is being read: the batch is dropped
+    for (uint64_t f = 4; f < 8; ++f) w.publish(rec(f));
+    bool once = false;
+    r.testBetweenReads = [&] {
+        if (!once) {
+            once = true;
+            __atomic_store_n(&h[3], __atomic_load_n(&h[3], __ATOMIC_SEQ_CST) + 1, __ATOMIC_SEQ_CST);
+        }
+    };
+    got.clear();
+    CHECK(r.poll(got) == 0 && got.empty());
+    r.testBetweenReads = nullptr;
+    CHECK(r.poll(got) == 8 && r.restarts() == 1 && got.front().frame == 0);  // followed as a new run from record 0
+    o2g::core::platform::unmap(m);
+    std::printf("ring in place: header being set up -> nothing read or counted; generation change mid-batch -> "
+                "batch dropped, then a restart\n");
+}
+
+// A writer restarting over and over while a reader polls: every record
+// returned is intact, frames only go forward (each run starts above the last).
+static void testRestartStress(RingRestart mode, int runs, int perRun) {
+    const std::string p = dir() + "/stress-" + (mode == RingRestart::InPlace ? "inplace" : "rename") + ".ring";
+    FrameRingWriter w;
+    w.open(p, 64, mode);
+    FrameRingReader r;
+    r.open(p);
+    std::atomic<bool> done{false};
+    uint64_t read = 0, bad = 0, order = 0;
+    std::thread reader([&] {
+        uint64_t last = 0;
+        bool any = false;
+        std::vector<FeedRecord> got;
+        for (;;) {
+            const bool fin = done.load();
+            got.clear();
+            r.poll(got);
+            for (auto& x : got) {
+                bad += !consistent(x);
+                order += any && x.frame <= last;
+                last = x.frame;
+                any = true;
+            }
+            read += got.size();
+            if (fin) break;
+        }
+    });
+    uint64_t written = 0;
+    for (int run = 0; run < runs; ++run) {
+        if (run) w.open(p, run % 3 == 0 ? 32 : 64, mode);
+        for (int k = 0; k < perRun; ++k, ++written) w.publish(rec(uint64_t(run) * 1'000'000 + uint64_t(k)));
+    }
+    done = true;
+    reader.join();
+    CHECK(bad == 0 && order == 0 && read > 0 && read <= written && r.restarts() >= 1);
+    std::printf("ring restart stress (%s): %d runs x %d records, reader got %llu intact, restarts seen %llu, "
+                "torn returned %llu, out of order %llu\n", modeName(mode), runs, perRun, (unsigned long long)read,
+                (unsigned long long)r.restarts(), (unsigned long long)bad, (unsigned long long)order);
 }
 
 static void writeBytes(const std::string& p, const std::vector<uint8_t>& b) {
@@ -267,7 +360,7 @@ static void testThreads(uint64_t n) {
 static void testFrameLogFeed() {
     const std::string p = dir() + "/log.ring";
     FrameLog log;
-    log.open("/dev/null", "", 2);
+    log.open(dir() + "/log.csv", "", 2);
     log.openFeed(p, 16);
     for (uint64_t f = 0; f < 6; ++f) {
         FrameRecord fr;
@@ -292,11 +385,16 @@ int main(int argc, char** argv) {
     testBasic();
     testWrapAndSlowReader();
     testTorn();
-    testRestart();
+    testRestart(RingRestart::Rename);
+    testRestart(RingRestart::InPlace);
+    testInPlaceHeader();
     testInvalid();
     testThreads(n);
+    testRestartStress(RingRestart::Rename, 100, 3000);
+    testRestartStress(RingRestart::InPlace, 100, 3000);
     testFrameLogFeed();
-    std::system(("rm -rf " + dir()).c_str());
+    std::error_code ec;
+    fs::remove_all(dir(), ec);
     std::printf("frame ring: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

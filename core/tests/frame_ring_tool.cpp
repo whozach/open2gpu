@@ -1,16 +1,24 @@
 // Open2GPU core: writes a frame ring for the Python reader's tests (CPU only).
-// Usage: o2g_frame_ring_tool PATH COUNT [SLOTS] [FIRST_FRAME]
+// Usage: o2g_frame_ring_tool [--in-place] PATH COUNT [SLOTS] [FIRST_FRAME]
 //   Creates a new ring at PATH (as a writer restart would) and publishes COUNT
 //   records whose fields follow from the frame number (see frame_ring_tests.cpp).
+//   --in-place: restart by re-initialising the file in place (always so on Windows).
 // SPDX-License-Identifier: MIT
 #include "metrics/frame_ring.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 int main(int argc, char** argv) {
+    auto how = o2g::core::kDefaultRingRestart;
+    if (argc > 1 && !std::strcmp(argv[1], "--in-place")) {
+        how = o2g::core::RingRestart::InPlace;
+        --argc;
+        ++argv;
+    }
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s PATH COUNT [SLOTS] [FIRST_FRAME]\n", argv[0]);
+        std::fprintf(stderr, "usage: o2g_frame_ring_tool [--in-place] PATH COUNT [SLOTS] [FIRST_FRAME]\n");
         return 2;
     }
     const unsigned long long count = std::strtoull(argv[2], nullptr, 10);
@@ -18,7 +26,7 @@ int main(int argc, char** argv) {
     const unsigned long long first = argc > 4 ? std::strtoull(argv[4], nullptr, 10) : 0;
     try {
         o2g::core::FrameRingWriter w;
-        w.open(argv[1], slots);
+        w.open(argv[1], slots, how);
         for (unsigned long long i = 0; i < count; ++i) {
             const uint64_t f = first + i;
             o2g::core::FeedRecord r;

@@ -150,7 +150,8 @@ GPU-free unit test (`core/tests`): two GPUs at 20 ms each, GPU1 finishing
 14 ms per GPU, the hold returns to 0 ms.
 
 Where the pacer runs (any mode): on the thread that presents. Headless (P1), the frame
-loop sleeps until `show` (`clock_nanosleep`, absolute `CLOCK_MONOTONIC`) and
+loop waits until `show` (`platform::waitUntil`: `clock_nanosleep` on Linux, a
+high-resolution waitable timer on Windows, then `--spin-us` of busy-wait) and
 logs that time as `present_ns`. With a swapchain (the link builder), the present call
 for a frame is issued at `show`. In DXVK the present already runs on its own
 submit/present thread; the pacer sits there, just before `vkQueuePresentKHR`

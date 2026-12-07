@@ -135,7 +135,7 @@ Device::Device(const Instance& inst, const GpuInfo& gpu, const Options& opts)
         try {
             calibrateClock();
         } catch (const VulkanError&) {
-            getCalibrated_ = nullptr;  // no DEVICE+MONOTONIC pair on this driver
+            getCalibrated_ = nullptr;  // no DEVICE + host clock pair on this driver
         }
     }
 }
@@ -237,7 +237,12 @@ void Device::calibrateClock() {
     info[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
     info[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
     info[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    // The host time domain that is monotonicNs()'s clock (platform/clock.h).
+#ifdef _WIN32
+    info[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+#else
     info[1].timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+#endif
     // Keep the sample with the smallest reported uncertainty.
     uint64_t bestDev = ~0ull;
     for (int i = 0; i < 5; ++i) {
@@ -246,7 +251,7 @@ void Device::calibrateClock() {
         if (maxDev < bestDev) {
             bestDev = maxDev;
             calTicks_ = ts[0];
-            calMonoNs_ = int64_t(ts[1]);
+            calMonoNs_ = platform::hostTimestampToNs(ts[1]);
         }
     }
 }

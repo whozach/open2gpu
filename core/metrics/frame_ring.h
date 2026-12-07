@@ -16,9 +16,16 @@
 // before and after copying it; anything else is a torn or overwritten slot,
 // counted as lost, never returned.
 //
-// A writer (re)start builds a new file next to the old one and renames it over
-// the path, so a reader never sees a shrinking file (no SIGBUS); the reader
-// notices the new file (inode change) and starts over on it.
+// A writer (re)start, two ways (RingRestart):
+//   Rename (Linux default): builds a new file next to the old one and renames it
+//     over the path, so a reader never sees a shrinking file (no SIGBUS); the
+//     reader notices the new file (inode change) and starts over on it.
+//   InPlace (Windows, where a mapped file cannot be replaced): re-initialises the
+//     existing file, grown if needed and never shrunk. The header's magic reads 0
+//     while it is set up, then a new generation is stored and the magic last;
+//     readers wait out the 0, follow the new generation (re-reading the slot
+//     count) and drop a batch read while the header changed.
+// The file mapping itself is the platform layer (platform/file_map.h).
 #pragma once
 
 #include <cstddef>
@@ -47,6 +54,13 @@ constexpr uint64_t kMaxSlots = uint64_t(1) << 22;  // 256 MiB; more is refused
 constexpr uint64_t kDefaultSlots = 4096;           // 256 KiB, ~25 s at 165 fps
 }  // namespace feed
 
+enum class RingRestart { Rename, InPlace };
+#ifdef _WIN32
+constexpr RingRestart kDefaultRingRestart = RingRestart::InPlace;  // the only way on Windows
+#else
+constexpr RingRestart kDefaultRingRestart = RingRestart::Rename;
+#endif
+
 class FrameRingWriter {
 public:
     FrameRingWriter() = default;
@@ -54,8 +68,10 @@ public:
     FrameRingWriter(const FrameRingWriter&) = delete;
     FrameRingWriter& operator=(const FrameRingWriter&) = delete;
 
-    // Creates a fresh ring at 'path' (replacing any old one by rename). Throws on failure.
-    void open(const std::string& path, uint64_t slots = feed::kDefaultSlots);
+    // Creates a fresh ring at 'path', replacing any old one (see RingRestart;
+    // on Windows always InPlace). Throws on failure.
+    void open(const std::string& path, uint64_t slots = feed::kDefaultSlots,
+              RingRestart how = kDefaultRingRestart);
     void publish(const FeedRecord& r);  // never blocks
     void close();
     bool isOpen() const { return base_ != nullptr; }
@@ -96,13 +112,15 @@ public:
 
 private:
     bool mapFile();
+    bool remap();  // mapFile(), counting a restart when a ring was mapped before
     void unmap();
     std::string path_;
     State state_ = State::Missing;
     uint8_t* base_ = nullptr;
     size_t size_ = 0;
     uint64_t slots_ = 0, generation_ = 0, next_ = 0, lost_ = 0, restarts_ = 0;
-    uint64_t ino_ = 0, dev_ = 0;
+    uint64_t ino_ = 0, dev_ = 0;  // file identity (platform::FileId)
+    bool mappedOnce_ = false;
 };
 
 }  // namespace o2g::core

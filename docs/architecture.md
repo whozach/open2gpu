@@ -23,12 +23,13 @@ test is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 | Module | Files | What |
 |---|---|---|
-| Vulkan setup | `core/vk/` | `Instance` (GPUs sorted by PCI address, `gpu0` = first), `Device` (one VkDevice per GPU with a graphics and a copy queue, VRAM cap, GPU clock converted to `CLOCK_MONOTONIC`), buffers and images, the Vulkan error check (`vk/check.h`), `monotonicNs()` |
+| Vulkan setup | `core/vk/` | `Instance` (GPUs sorted by PCI address, `gpu0` = first), `Device` (one VkDevice per GPU with a graphics and a copy queue, VRAM cap, GPU clock converted to the host clock `monotonicNs()`), buffers and images, the Vulkan error check (`vk/check.h`) |
 | Which GPU renders a frame | `core/afr/router.h`, `core/afr/split.h` | `FrameRouter`: a fixed pattern (`2:3` = 2 of every 5 frames on the display GPU). `SplitController`: an automatic split from each GPU's measured cost per frame, rate-limited, with a minimum share per GPU, optionally snapped to short patterns |
 | When a frame is shown | `core/afr/show_pacer.h`, `tick_pacer.h`, `latest_ready.h`, `frame_limits.h`, `pacer.h` | `makeShowPacer(mode)` is the one place a pacer is made. `tick` (default): one frame per tick of a display-clock grid. `off`: shown when ready. `ema` (`FramePacer`): opt-in only, see the README's Warning section. Tick options: divisor, unshown-frame limit, latest-ready |
 | Moving a frame to the display GPU | `core/afr/transport.h`, `cpu_transport.h`, `core/link/` | `FrameTransport` interface; a CPU-copy stand-in; the link's `FrameLink` (pinned host ring, copy engines on both GPUs, hand-off by sync_fd semaphore or a CPU-wait worker) |
 | Records | `core/metrics/` | `FrameLog` (frames.csv, frames-detail.csv, summary.json; columns only ever added at the end), `Dist` (percentiles), `FrameRingWriter`/`Reader` (live feed, [frame-feed.md](frame-feed.md)), `SubmitTrace` (per-call timing of the submit path, off unless asked for) |
-| Tests | `core/tests/` | CPU-only unit, edge, soak, property, ring and trace tests and the firewall source check ([testing.md](testing.md)) |
+| Platform layer | `core/platform/` | what differs between Linux and Windows outside the link: the host clock `monotonicNs()`, the wait until a show time (`waitUntil`: system timer, then busy-wait), shared file mappings ([portability.md](portability.md#the-platform-layer)) |
+| Tests | `core/tests/` | CPU-only unit, edge, soak, property, ring, trace and platform tests and the firewall source check ([testing.md](testing.md)) |
 
 ## One frame, two GPUs
 

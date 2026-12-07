@@ -2,10 +2,13 @@
 # Open2GPU: portability check of the core for Windows (CPU only, nothing installed).
 #
 # Cross-builds the parts of core/ that need no Vulkan (pacers, split, router,
-# frame limits, metrics, frame log, submit trace; the frame ring as its Windows
-# stub) and the CPU test programs with a mingw-w64 clang, and, when a Wine binary
-# is given, runs them headless with every graphics DLL disabled (console
-# programs: no window, no GPU). See docs/portability.md.
+# frame limits, metrics, frame log, frame ring, submit trace, platform layer)
+# and the CPU test programs with a mingw-w64 clang; syntax-checks the Vulkan
+# parts and afrtest when the Vulkan headers are installed; and, when a Wine
+# binary is given, runs the tests headless with every graphics DLL disabled
+# (console programs: no window, no GPU): the C++ tests, the Python ring reader
+# against rings the Windows writer made, and the wait jitter table (Wine on
+# this CPU, not Windows). See docs/portability.md.
 #
 # Usage: tools/ci/win-cross-check.sh TOOLCHAIN_BIN [WINE] [OUT_DIR]
 #   TOOLCHAIN_BIN = the llvm-mingw bin folder (has x86_64-w64-mingw32-clang++)
@@ -23,8 +26,13 @@ CXX="$TC/x86_64-w64-mingw32-clang++"
 mkdir -p "$OUT/obj"
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -I"$R/core" -I"$R/core/tests")
 SRC=(afr/pacer.cpp afr/show_pacer.cpp afr/tick_pacer.cpp afr/latest_ready.cpp afr/split.cpp
-     metrics/dist.cpp metrics/frame_log.cpp metrics/frame_ring.cpp metrics/submit_trace.cpp)
-TESTS=(edge_tests soak split_property_tests submit_trace_tests tick_study)
+     metrics/dist.cpp metrics/frame_log.cpp metrics/frame_ring.cpp metrics/submit_trace.cpp
+     platform/clock.cpp platform/file_map.cpp)
+TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests tick_study)
+TOOLS=(frame_ring_tool wait_jitter)  # built, run below (not pass/fail tests)
+# Vulkan parts: syntax check only (no Vulkan loader in the cross build).
+VKSRC=(core/vk/check.cpp core/vk/instance.cpp core/vk/device.cpp core/vk/resources.cpp
+       core/afr/cpu_transport.cpp core/link/keep_alive.cpp tools/afrtest/src/main.cpp)
 fail=0 warn=0
 objs=()
 for s in "${SRC[@]}"; do
@@ -37,7 +45,7 @@ for s in "${SRC[@]}"; do
   objs+=("$o")
   echo "ok   compile core/$s"
 done
-for t in "${TESTS[@]}"; do
+for t in "${TESTS[@]}" "${TOOLS[@]}"; do
   if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -static -pthread "$R/core/tests/$t.cpp" "${objs[@]}" -o "$OUT/o2g_$t.exe" 2>&1); then
     echo "FAIL build $t"; echo "$log" | grep -E "error" | head -5; fail=1; continue
   fi
@@ -45,6 +53,23 @@ for t in "${TESTS[@]}"; do
   [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
   echo "ok   build o2g_$t.exe"
 done
+VKH=${VULKAN_INCLUDE:-/usr/include}
+if [ -f "$VKH/vulkan/vulkan.h" ]; then
+  # Only the Vulkan headers, not the rest of the host's include folder.
+  mkdir -p "$OUT/vkinc"
+  ln -sfn "$VKH/vulkan" "$OUT/vkinc/vulkan"
+  [ -d "$VKH/vk_video" ] && ln -sfn "$VKH/vk_video" "$OUT/vkinc/vk_video"
+  for s in "${VKSRC[@]}"; do
+    if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -I"$R/core/link" -I"$R/tools/afrtest/src" -isystem "$OUT/vkinc" -fsyntax-only "$R/$s" 2>&1); then
+      echo "FAIL syntax $s"; echo "$log" | grep -E "error" | head -5; fail=1; continue
+    fi
+    w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+    [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+    echo "ok   syntax $s (Vulkan headers)"
+  done
+else
+  echo "skip syntax check of the Vulkan parts: no $VKH/vulkan/vulkan.h (set VULKAN_INCLUDE)"
+fi
 echo "windows cross build: ${#objs[@]}/${#SRC[@]} core sources, $warn warnings"
 if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
   pfx=$(mktemp -d /tmp/o2g-wine-XXXXXX)
@@ -69,6 +94,20 @@ if [ -n "$WINE" ] && [ "$fail" -eq 0 ]; then
     if [ "$rc" = 0 ]; then echo "ok   run o2g_$t.exe: $(echo "$out" | grep -v '^\s*$' | tail -1)"
     else echo "FAIL run o2g_$t.exe (rc $rc)"; echo "$out" | grep -E "FAIL|error" | head -8; fail=1; fi
   done
+  # The Python ring reader (run here, on the host) against rings the Windows writer makes under Wine.
+  if command -v python3 >/dev/null; then
+    tool="$OUT/ring-tool-wine.sh"
+    printf '#!/usr/bin/env bash\nexec env -u DISPLAY -u WAYLAND_DISPLAY WINEPREFIX=%q WINEDEBUG=-all WINEDLLOVERRIDES=%q VK_DRIVER_FILES=/nonexistent/o2g-none.json VK_ICD_FILENAMES=/nonexistent/o2g-none.json timeout 120 %q %q "$@"\n' \
+      "$pfx" "winemenubuilder.exe,winevulkan,vulkan-1,d3d9,d3d10core,d3d11,d3d12,dxgi,opengl32,nvapi,nvapi64=d" \
+      "$WINE" "$OUT/o2g_frame_ring_tool.exe" > "$tool"
+    chmod +x "$tool"
+    if out=$(python3 "$R/tools/framefeed/test_frame_ring.py" "$tool" 2>&1); then
+      echo "ok   python ring reader on rings from the Windows writer: $(echo "$out" | tail -1)"
+    else echo "FAIL python ring reader on rings from the Windows writer"; echo "$out" | grep -E "FAIL|rror" | head -8; fail=1; fi
+  fi
+  # Wake-up jitter of the pacer's wait under Wine (CPU only; not a Windows measurement).
+  echo "     wait jitter under Wine (this CPU, not Windows):"
+  run "$OUT/o2g_wait_jitter.exe" --frames 2000 2>/dev/null | tr -d '\r' | sed 's/^/     /'
   env WINEPREFIX="$pfx" timeout 30 "$(dirname "$WINE")/wineserver" -k >/dev/null 2>&1
   rm -rf "$pfx"
 fi

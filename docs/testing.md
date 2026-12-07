@@ -9,7 +9,7 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 15 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++ and Python), reader fuzz, submit trace (C++ and Python), split properties
+ctest --test-dir build/afrtest          # 17 tests: core, edge, soak, firewall, CLI, fuzz, report, docs, frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer
 ```
 
 | ctest name | Program | Time | What it checks |
@@ -17,25 +17,28 @@ ctest --test-dir build/afrtest          # 15 tests: core, edge, soak, firewall, 
 | `o2g_core_tests` | `core/tests/core_tests.cpp` | ~2 s | behaviour of every core module (section 1) |
 | `o2g_edge_tests` | `core/tests/edge_tests.cpp` | <0.1 s | bad, extreme and odd inputs (section 2), ~150,000 checks |
 | `o2g_soak` | `core/tests/soak.cpp` | ~0.2 s | 10 simulated minutes, 4 runs (section 3) |
-| `o2g_pacer_firewall` | `core/tests/pacer_firewall.sh` | <0.1 s | source check: pacing code reads no per-GPU time |
+| `o2g_pacer_firewall` | `core/tests/pacer_firewall.sh` | <0.1 s | source check: pacing code reads no per-GPU time; the platform wait decides no time |
 | `afrtest_pacer_cli` | `tools/afrtest/test_pacer_cli.sh` | <0.5 s | 33 pacer settings cases (flags and environment) |
 | `afrtest_args_fuzz` | `tools/afrtest/test_args_fuzz.py` | ~5 s | 3,652 command lines exit 0 or 2 cleanly |
 | `afrtest_report` | `tools/afrtest/test_report.py` | <1 s | pass/fail/incomplete verdicts of `p1b_report.py pacer` |
 | `afrtest_docs` | `tools/afrtest/test_docs.py` | <1 s | the user docs are real: every `O2G_*` name is read by the code, every option and command line parses (`--print-config`, no Vulkan driver), documented values and defaults, the app's `env` dry run, links and anchors, quoted figures are in their cited result file |
 | `afrtest_frame_columns` | `tools/afrtest/test_frame_columns.py` | <1 s | frame CSV format: older columns keep their names and positions, `copy_ns` appended; the overlay model, the app's live tail and run summary, the bench reader and `csv.DictReader` read the new and the old format (docs/frame-feed.md) |
-| `o2g_frame_ring_tests` | `core/tests/frame_ring_tests.cpp` | <1 s | live frame ring: order, wrap, slow reader, torn and half-written slots, writer restart, invalid files, writer and reader threads at full speed, frame log publishing (docs/frame-feed.md) |
-| `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, and the CSV fallback |
+| `o2g_frame_ring_tests` | `core/tests/frame_ring_tests.cpp` | <1 s | live frame ring: order, wrap, slow reader, torn and half-written slots, writer restart both ways (renamed new file; in place, the Windows way) with the slot count going 32, 16, 64, a header being set up waited out, a restart in the middle of a batch dropped, invalid files, writer and reader threads at full speed, 100 restarts while a reader polls (both ways), frame log publishing (docs/frame-feed.md) |
+| `framefeed_ring_py` | `tools/framefeed/test_frame_ring.py` | <1 s | the Python ring reader on rings the C++ writer made, a header being set up, a new generation in place, and the CSV fallback |
+| `framefeed_ring_py_in_place` | the same, `--in-place` | <1 s | the same with the writer restarting in place |
 | `o2g_submit_trace_tests` | `core/tests/submit_trace_tests.cpp` | <1 s | `--trace-submit`'s core: a fake queue (2:3 AFR submit path, a 2 ms stall at every 1,021st submission per device, a 1.5 ms stall at every 700th sync-fd export); the slow calls in the trace are exactly the injected ones, with frame, device and submission number; submission counts per device and queue; off = no clock read; capacity and dropped count; 4 threads at once; the CSV |
 | `afrtest_submit_trace` | `tools/afrtest/test_submit_trace.py` | <1 s | the fake run's `submit-trace.csv` through `frame_log_analysis.py trace`: every stall named, gaps of 1,021, export stalls told apart; broken trace files |
 | `o2g_split_property_tests` | `core/tests/split_property_tests.cpp` | <0.5 s | automatic split on simulated GPUs, 60 random seeds (section 7) |
 | `afrtest_reader_fuzz` | `tools/afrtest/test_reader_fuzz.py --cases 120` | ~1.5 s | every frame-log reader on broken input (section 6) |
+| `o2g_platform_tests` | `core/tests/platform_tests.cpp` | ~0.1 s | the platform layer (section 9): the pacer's wait on a fake clock (late, early and exact timers, spin window, passed deadlines, 1,000 random deadlines: never early), counter-to-ns conversion, Windows timer due times, the real clock and timer, shared file mappings |
 
 With `O2G_FORK_SRC=<DXVK build checkout>` the docs test also checks the
 DXVK build's own environment reads.
 
 By hand: `build/afrtest/core/o2g_soak --minutes 600` (10 simulated hours,
 ~11 s), `build/afrtest/core/o2g_tick_study` (pacing study tables,
-`docs/tick-pacing.md`).
+`docs/tick-pacing.md`), `build/afrtest/core/o2g_wait_jitter` (wake-up jitter of
+the pacer's wait on this machine, section 9).
 
 ## Release check (one command)
 
@@ -64,16 +67,20 @@ for the process). The sanitizer variants also run `o2g_tick_study` and a
 one variant per job.
 
 `tools/ci/win-cross-check.sh <llvm-mingw>/bin [wine]` cross-builds the core
-parts without Vulkan and five CPU test programs for Windows and, with a Wine
-binary, runs them headless with graphics DLLs disabled
+parts without Vulkan, seven CPU test programs and two tools for Windows,
+syntax-checks the Vulkan parts and afrtest, and, with a Wine binary, runs the
+tests headless with graphics DLLs disabled, the Python ring reader on rings
+the Windows writer made, and the wait jitter table
 ([portability.md](portability.md)).
 
 Under a sanitizer the memory rules (soak, frame log) measure the live heap
 from the sanitizer's allocator instead of RSS, because RSS there includes the
 sanitizer's own growing memory (`core/tests/mem_probe.h`).
 
-ThreadSanitizer sees little here: the threaded parts (afrtest's submit thread,
-`KeepAlive`) need a Vulkan device and do not run in these tests.
+ThreadSanitizer checks the frame ring (writer and reader threads, restarts
+both ways while a reader polls) and the submit trace's threads. afrtest's
+submit thread and `KeepAlive` need a Vulkan device and do not run in these
+tests.
 
 ## 1. Behaviour (`o2g_core_tests`)
 
@@ -216,5 +223,27 @@ floor up, which gives the same result as before with 2 GPUs.
 | afrtest frame loop on GPUs (submit, copy, wait, hash), `--latest-ready` and `--unshown` at run time | needs GPUs | GPU plan sections 2 and 2b; core logic is in sections 1-2 above |
 | `afr/cpu_transport.h`, `core/link` (`FrameLink`, paired allocation, keep-alive) | needs two Vulkan devices | `o2g_link_test` (two GPUs, not in ctest) |
 | `link/gpu_monitor.h` (`readLink` reads `/sys/bus/pci/devices` directly, NVML by `dlopen`) | path is fixed; no fake sysfs hook | none yet |
-| `vk/device.h`, `vk/resources.h`, `vk/clock.h` | need a Vulkan device | afrtest and link test runs |
+| `vk/device.h`, `vk/resources.h` (including the GPU clock calibration to `monotonicNs()`) | need a Vulkan device | afrtest and link test runs |
+| the platform layer on Windows itself | no Windows machine in the tests | Wine runs (section 9); not the same as Windows |
 | the bench runner (`tools/bench`) | another builder's tool | its own tests |
+
+## 9. Platform layer (`o2g_platform_tests`, `o2g_wait_jitter`)
+
+`core/platform/` holds what differs between Linux and Windows outside the
+link: the clock (`CLOCK_MONOTONIC`; `QueryPerformanceCounter`), the pacer's
+wait (`clock_nanosleep`; a high-resolution waitable timer) and shared file
+mappings (`mmap`; `CreateFileMapping`). The wait sleeps on the system timer
+until `--spin-us` before the show time and busy-waits the rest.
+
+| Test | What |
+|---|---|
+| fake clock | a clock whose timer wakes exactly, 1.2 ms late, 0.3 ms early, or late beyond the spin window; deadline inside the spin window; deadline passed; 1,000 deadlines at 165 Hz with a timer off by -0.4 to +0.9 ms. The wait never returns before its deadline and reports exactly how late it returned; with 1 ms spin it is never more than one clock step late |
+| conversions | counter ticks to ns exact against 128-bit math up to 2^62 ticks at 3.6 MHz to 3 GHz; Windows timer due times rounded so the timer never fires early |
+| real clock | 200,000 reads never go back; 20 waits of 2 ms never return early; on Windows a raw `QueryPerformanceCounter` value (the calibrated-timestamp domain) converts to the same clock |
+| file mappings | create, two views of one file, grow while mapped, never shrink, replace by rename, missing and invalid files |
+
+`o2g_wait_jitter [--hz 165] [--frames 2000] [--spin-us 0,200,1000]` prints how
+late the wait returned, how far off the timer woke and the share of time spent
+busy-waiting, per spin setting. It is a measurement of the machine it runs on;
+`win-cross-check.sh` runs it under Wine (the numbers there are Wine on a Linux
+CPU, not Windows).
