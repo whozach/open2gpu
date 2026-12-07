@@ -1,7 +1,7 @@
 // Open2GPU core tests: memory probe that also works in sanitizer builds.
 // SPDX-License-Identifier: MIT
 //
-// Normal builds: resident set size (VmRSS). Under ASan or TSan the RSS also
+// Normal builds: resident set size (VmRSS; on Windows the working set). Under ASan or TSan the RSS also
 // holds the sanitizer's own memory (freed blocks kept in quarantine, shadow
 // and history pages), which grows on its own; there the probe reads the live
 // heap bytes from the sanitizer's allocator instead. Same unit (KiB), same
@@ -17,6 +17,17 @@
 #endif
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define O2G_SANITIZER_HEAP 1
+#endif
+
+#if defined(_WIN32) && !defined(O2G_SANITIZER_HEAP)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
 #endif
 
 #ifdef O2G_SANITIZER_HEAP
@@ -40,6 +51,10 @@ inline const char* memProbeName() {
 inline long memKib() {
 #ifdef O2G_SANITIZER_HEAP
     return long(__sanitizer_get_current_allocated_bytes() / 1024);
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof pmc;
+    return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc) ? long(pmc.WorkingSetSize / 1024) : 0;
 #else
     long kib = 0;
     if (FILE* f = std::fopen("/proc/self/status", "r")) {

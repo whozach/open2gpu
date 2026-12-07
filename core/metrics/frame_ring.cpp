@@ -1,6 +1,43 @@
 // Open2GPU core: live frame feed ring (see frame_ring.h). SPDX-License-Identifier: MIT
 #include "metrics/frame_ring.h"
 
+#ifdef _WIN32
+// Not built for Windows yet (docs/portability.md): the writer refuses with a clear
+// error and readers see no ring, so the rest of the core links and the frame CSV
+// stays the feed. A Windows ring needs CreateFileMapping / MapViewOfFile and a
+// replace that works while a reader has the file mapped.
+#include <stdexcept>
+
+namespace o2g::core {
+
+FrameRingWriter::~FrameRingWriter() { close(); }
+void FrameRingWriter::open(const std::string&, uint64_t) {
+    throw std::runtime_error("frame ring: not available on Windows yet (docs/portability.md)");
+}
+void FrameRingWriter::publish(const FeedRecord&) {}
+void FrameRingWriter::close() {
+    base_ = nullptr;
+    size_ = 0;
+}
+
+FrameRingReader::~FrameRingReader() { unmap(); }
+void FrameRingReader::unmap() {
+    base_ = nullptr;
+    size_ = 0;
+    slots_ = generation_ = ino_ = dev_ = 0;
+}
+bool FrameRingReader::mapFile() { return false; }
+FrameRingReader::State FrameRingReader::open(const std::string& path) {
+    path_ = path;
+    state_ = State::Missing;
+    return state_;
+}
+size_t FrameRingReader::poll(std::vector<FeedRecord>&, size_t) { return 0; }
+
+}  // namespace o2g::core
+
+#else  // POSIX
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -223,3 +260,5 @@ size_t FrameRingReader::poll(std::vector<FeedRecord>& out, size_t max) {
 }
 
 }  // namespace o2g::core
+
+#endif  // POSIX

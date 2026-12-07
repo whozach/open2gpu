@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     // Variable: ~130 fps on average, +-25% over a 2 s cycle, +-10% per frame.
     scenarios.push_back({"variable 130 fps +-25% (2 s) +-10%", [](double t, int, std::mt19937& rng) {
                              std::uniform_real_distribution<double> j(-0.10, 0.10);
-                             const double r = 130.0 * (1.0 + 0.25 * std::sin(2.0 * M_PI * t / 2.0));
+                             const double r = 130.0 * (1.0 + 0.25 * std::sin(2.0 * 3.14159265358979323846 * t / 2.0));
                              return 2000.0 / r * (1.0 + j(rng));
                          }});
     // Step: 200 fps, then 120 fps after 5 s.
