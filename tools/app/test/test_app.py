@@ -1770,9 +1770,11 @@ class TestGuide(Base):
     def test_one_gpu_and_no_driver(self):
         pci, mod = self.sysfs("one", gpus=1)
         r, st = self.steps(pci, mod)
-        self.assertEqual(st["gpus"]["state"], "error")
+        self.assertEqual(st["gpus"]["state"], "warn")               # one card: the way on is one-GPU mode
         self.assertIn("1 card seen", st["gpus"]["text"])
-        self.assertEqual(r["state"], "error")
+        self.assertIn("One GPU", st["gpus"]["fix"])
+        self.assertEqual(st["gpus"]["action"], "settings")
+        self.assertNotEqual(r["state"], "ok")
         pci, mod = self.sysfs("nodrv", driver="", module_version="")
         r, st = self.steps(pci, mod)
         self.assertEqual(st["driver"]["state"], "error")
@@ -2284,7 +2286,7 @@ class TestStrings(unittest.TestCase):
     MESSAGE_CALLS = {"append", "emit", "_row", "_step", "from_settings", "ImportError_", "Unreadable", "print",
                      "write", "Leak", "FileNotFoundError", "row"}
     MODULES = ("backend", "checks", "diagnostics", "doctor", "fileio", "guide", "launcher", "live", "main", "procs",
-               "profile_io", "profiles", "report", "safety", "titles")
+               "profile_io", "profiles", "report", "results", "safety", "titles")
     # Not messages: TOML text, the run log viewer's text, the error log, shell scripts.
     NOT_MESSAGES = {"profiles.dumps", "backend.runLog", "launcher.plan", "launcher.write_record"}
     NOT_MESSAGE_LISTS = set()

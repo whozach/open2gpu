@@ -100,14 +100,17 @@ def run(s=None, sys_pci=None, free_bytes=None):
     from_settings("smoke_exe", t("doctor.title_smoke"), t("doctor.fix_smoke"))
 
     vm = checks.gpu1_vm_state(s)
-    gpus = display_gpus(sys_pci, gpu0_only=vm["set"])
+    one = profiles.one_gpu(s)
+    gpus = display_gpus(sys_pci, gpu0_only=vm["set"] or one)
     names = ", ".join(f"{g['pci']} {g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
-    if vm["set"]:
+    if one and gpus:
+        rows.append(_row("gpus", t("doctor.title_gpus_one"), OK, t("doctor.gpus_one_mode", names=names)))
+    elif vm["set"]:
         rows.append(_row("gpus", t("doctor.title_gpus"), WARN, t("doctor.gpus_vm", names=names or "-"),
                          t("doctor.fix_vm")))
     elif len(gpus) >= EXPECTED_GPUS:
         rows.append(_row("gpus", t("doctor.title_gpus"), OK, t("doctor.gpus_ok", count=len(gpus), names=names)))
-    elif gpus:
+    elif gpus and not one:
         rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_one", names=names),
                          t("doctor.fix_gpus_one")))
     else:
@@ -116,6 +119,7 @@ def run(s=None, sys_pci=None, free_bytes=None):
     if no_driver:
         rows.append(_row("gpu_driver", t("doctor.title_driver"), WARN, t("doctor.no_driver", cards=", ".join(no_driver)),
                          t("doctor.fix_driver")))
+    from_settings("gpu_mode", t("doctor.title_mode"), t("doctor.fix_mode"))
     from_settings("gpu1_pci", t("doctor.title_gpu1"), t("doctor.fix_gpu1"))
 
     from_settings("gpu_guard", t("doctor.title_guard"), t("doctor.fix_guard"))

@@ -56,6 +56,23 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s16
+                        Column {                // GPUs: two (GPU0 + GPU1) or one (GPU0 only)
+                            width: col.width
+                            spacing: Theme.s4
+                            Txt { text: qsTr("GPUs"); font.pixelSize: Theme.fs12; color: Theme.sub }
+                            Seg {
+                                objectName: "gpuModeSeg"
+                                label: qsTr("GPUs")
+                                options: [{ value: "two", label: qsTr("Two GPUs") }, { value: "one", label: qsTr("One GPU (GPU0 only)") }]
+                                value: sp.s.gpu_mode || "two"
+                                onPicked: v => sp.set("gpu_mode", v)
+                            }
+                            Txt {
+                                width: parent.width; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
+                                text: (sp.checks.gpu_mode || ({})).text || ""
+                                color: (sp.checks.gpu_mode || ({})).state === "error" ? Theme.red : Theme.sub
+                            }
+                        }
                         Repeater {
                             model: [
                                 { k: "dxvk_dlls", label: qsTr("DXVK build"), hint: qsTr("The folder with our d3d11.dll and dxgi.dll (the fork's out/win64/bin)."), ph: qsTr("/path/to/dxvk/out/win64/bin"), dlg: dllDialog },
@@ -130,7 +147,8 @@ Item {
                                 { k: qsTr("Stop file"), st: sp.stopState.set ? "error" : (sp.stopState.path ? "ok" : "warn"),
                                   v: sp.stopState.text + (sp.stopState.path ? "  " + sp.stopState.path : "") },
                                 { k: qsTr("GPUs now"), st: app.gpuState.state === "ok" ? "ok" : (app.gpuState.state === "nodata" || app.gpuState.state === "vm" ? "warn" : "error"),
-                                  v: app.gpuState.state === "ok" ? qsTr("Both GPUs answer.") : (app.gpuState.text || app.gpuError) },
+                                  v: app.gpuState.state === "ok" ? (app.settings.gpu_mode === "one" ? qsTr("GPU0 answers (one-GPU mode).") : qsTr("Both GPUs answer."))
+                                                                 : (app.gpuState.text || app.gpuError) },
                                 { k: qsTr("Sampling"), st: sp.sampling.state, v: sp.sampling.text }
                             ]
                             delegate: Row {

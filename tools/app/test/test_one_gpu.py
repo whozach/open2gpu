@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: MIT
+"""One-GPU mode (Settings → GPUs: One GPU, gpu_mode = "one"), CPU only, with a made-up sysfs and fake NVML:
+  - the setting: default two, an unknown value is an error in the Settings check;
+  - launches: Open2GPU on (two-GPU rendering) is refused with the reason; Open2GPU off and the smoke test
+    with Open2GPU off still plan; two-GPU mode is unchanged;
+  - GPU readings: the sampler opens for GPU0 alone and one GPU is all it expects (no "only 1 of 2" alert);
+    switching the mode both ways;
+  - the health check and the setup guide: GPU0 is enough, and no file of GPU1 or its port's link is read;
+    on a machine with one card and two-GPU mode, the guide points at the setting.
+Run from tools/app:  python3 -m unittest test.test_one_gpu
+"""
+import os
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+from test_app import Base                                    # noqa: E402
+from test_gpu1_vm import GPU1, touches_gpu1, watch_files     # noqa: E402
+
+
+class TestOneGpu(Base):
+    def one(self, s=None):
+        from o2gapp import profiles
+        s = s or self.fake_build()
+        s.gpu_mode = "one"
+        return s
+
+    def test_setting(self):
+        from o2gapp import checks, profiles
+        s = profiles.Settings()
+        self.assertEqual(s.gpu_mode, "two")
+        self.assertFalse(profiles.one_gpu(s))
+        self.assertEqual(checks.check_settings(s)["gpu_mode"]["state"], "ok")
+        s.gpu_mode = "one"
+        self.assertTrue(profiles.one_gpu(s))
+        self.assertIn("GPU0 only", checks.check_settings(s)["gpu_mode"]["text"])
+        s.gpu_mode = "three"
+        self.assertFalse(profiles.one_gpu(s))
+        c = checks.check_settings(s)["gpu_mode"]
+        self.assertEqual(c["state"], "error")
+        self.assertIn("three", c["text"])
+        # saved and read back (TOML)
+        profiles.save_settings(self.one(profiles.Settings()))
+        self.assertTrue(profiles.one_gpu(profiles.load_settings()))
+
+    def test_launches(self):
+        from o2gapp import launcher, profiles
+        exe = self.root / "g/G.exe"
+        exe.parent.mkdir()
+        exe.write_bytes(b"")
+        on = [profiles.Profile(id="w", name="W", kind="wine", exe=str(exe), enabled=True),
+              profiles.Profile(id="n", name="N", kind="native", command="true", enabled=True),
+              profiles.Profile(id="t", name="T", kind="test", hidden=True, enabled=True)]
+        off = [profiles.Profile(id="w0", name="W0", kind="wine", exe=str(exe), enabled=False),
+               profiles.Profile(id="n0", name="N0", kind="native", command="true", enabled=False),
+               profiles.Profile(id="t0", name="T0", kind="test", hidden=True, enabled=False)]
+        two = self.fake_build()
+        for p in on + off:
+            self.assertFalse([e for e in launcher.plan(p, two).errors if "One-GPU mode" in e], p.id)
+        one = self.one(two)
+        for p in on:
+            with self.subTest(p.id):
+                errs = launcher.plan(p, one).errors
+                self.assertTrue([e for e in errs if "One-GPU mode" in e], errs)
+                self.assertFalse(launcher.dry_run(p, one)["ok"])
+        for p in off:
+            with self.subTest(p.id):
+                pl = launcher.plan(p, one)
+                self.assertEqual([e for e in pl.errors if "One-GPU mode" in e], [])
+                self.assertNotIn("O2G_AFR", pl.shown_env)
+                self.assertNotIn("O2G_GPU1", pl.shown_env)
+
+    def test_sampler(self):
+        from o2gapp import live
+        made, log = [], []
+        mode = {"one": True}
+
+        class Fake:
+            def __init__(self, **kw):
+                made.append(kw)
+                self.n = 1 if kw.get("gpu0_only") else 2
+
+            def count(self):
+                return self.n
+
+            def mem(self, i):
+                return {"total_mib": 16000}
+
+            def link_max(self, i):
+                return 4, 16
+
+            def name(self, i):
+                return f"GPU{i}"
+
+            def pci(self, i):
+                return ["0000:01:00.0", GPU1][i]
+
+            def sample(self, i):
+                log.append(i)
+                return {"util_pct": 5}
+
+        def wait_for(cond, timeout=10):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                if cond():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        sm = live.GpuSampler(lambda r: None, interval=0.05, nvml_factory=Fake, one_gpu=lambda: mode["one"])
+        sm.start()
+        try:
+            self.assertTrue(wait_for(lambda: len(log) >= 3))
+            self.assertEqual(made, [{"gpu0_only": True}])
+            self.assertEqual(set(log), {0})
+            self.assertEqual(sm.health()[0], "ok")                     # one GPU is all it expects
+            mode["one"] = False                                        # two-GPU mode: both again
+            self.assertTrue(wait_for(lambda: 1 in log))
+            self.assertEqual(made[1], {})
+            self.assertEqual(sm.health()[0], "ok")
+        finally:
+            sm.stop()
+        # two-GPU mode with one GPU seen: the alert stays
+        sm2 = live.GpuSampler(lambda r: None, nvml_factory=Fake)
+        sm2.static = [{"index": 0}]
+        self.assertEqual(sm2.health()[0], "down")
+        sm2.one_gpu = lambda: True
+        sm2._vm = True
+        self.assertEqual(sm2.health()[0], "ok")
+
+    def test_health_and_guide_read_nothing_of_gpu1(self):
+        from o2gapp import checks, doctor, guide, profiles
+
+        def everything(s):
+            doctor.run(s)
+            guide.steps(s)
+            checks.check_settings(s)
+
+        s = profiles.Settings(gpu1_pci=GPU1)
+        with watch_files() as seen:
+            everything(s)
+        self.assertTrue([p for p in seen if touches_gpu1(p)])           # the control: two-GPU mode reads them
+        s.gpu_mode = "one"
+        with watch_files() as seen:
+            everything(s)
+        self.assertEqual([p for p in seen if touches_gpu1(p)], [])
+        rows = {r["id"]: r for r in doctor.run(s)}
+        self.assertEqual(rows["gpus"]["state"], "ok")
+        self.assertIn("0000:01:00.0", rows["gpus"]["text"])
+        self.assertNotIn(GPU1, rows["gpus"]["text"])
+        self.assertEqual(rows["gpu1_pci"]["state"], "info")
+        self.assertEqual(rows["gpu_mode"]["state"], "ok")
+        g = guide.steps(s)
+        self.assertTrue(g["one_gpu"])
+        step = {x["id"]: x for x in g["steps"]}["gpus"]
+        self.assertEqual(step["state"], "ok")
+        self.assertIn("One-GPU mode", step["text"])
+        self.assertNotIn(GPU1, " ".join(x["text"] for x in g["steps"]))
+
+    def test_guide_on_a_one_card_machine(self):
+        from fakegpu import make_sysfs
+        from o2gapp import guide, profiles
+        pci, mod = make_sysfs(self.root / "one", gpus=1)
+        st = {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
+        self.assertEqual(st["gpus"]["state"], "warn")
+        self.assertIn("Settings → GPUs: One GPU", st["gpus"]["fix"])
+        st = {x["id"]: x for x in guide.steps(profiles.Settings(gpu_mode="one"), sys_pci=pci, sys_module=mod)["steps"]}
+        self.assertEqual(st["gpus"]["state"], "ok")
+
+
+if __name__ == "__main__":
+    unittest.main()

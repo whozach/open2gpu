@@ -56,14 +56,16 @@ class GpuSampler:
 
     While the GPU1_IN_VM file exists (vm_file() returns its path), GPU1 belongs to a virtual machine: the
     sampler drops what it had open and opens again for GPU0 alone (factory(gpu0_only=True)): GPU1 is not
-    listed, no file of it in sysfs is read, no NVML call names it. When the file goes, it opens both again."""
+    listed, no file of it in sysfs is read, no NVML call names it. When the file goes, it opens both again.
+    One-GPU mode (one_gpu() true) opens for GPU0 alone the same way, and one GPU is then all that is expected."""
 
     def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None, gpu1_nvml_ms=0,
-                 vm_file=lambda: ""):
+                 vm_file=lambda: "", one_gpu=lambda: False):
         self.on_sample = on_sample
         self.interval = interval
         self.stop_file = stop_file
         self.vm_file = vm_file
+        self.one_gpu = one_gpu     # one-GPU mode (Settings): GPU0 alone, as with GPU1_IN_VM but no "vm" state
         self._vm = False
         why = check_gpu1_interval(gpu1_nvml_ms) if check_gpu1_interval else None
         if why:
@@ -106,13 +108,17 @@ class GpuSampler:
         b = self._busy_since
         return None if b is None else (now or time.monotonic()) - b
 
+    def gpu0_only(self):
+        return self.vm_set() or bool(self.one_gpu())
+
     def health(self, now=None):
         vm = self.vm_set()
+        one = bool(self.one_gpu())
         # GPU1_IN_VM just removed: the GPUs listed are still GPU0 alone until the thread opens both again (one
         # round); that is not "only 1 of 2 GPUs", so no false "GPU down" alert meanwhile
-        seen = 0 if self._vm and not vm else len(self.static)
+        seen = 0 if self._vm and not self.gpu0_only() else len(self.static)
         return gpu_health(self.stop_set(), self.busy_for(now), self.error, seen, self.failed,
-                          busy_gpu=self.busy_gpu, gpu1_in_vm=vm)
+                          expected=1 if one else EXPECTED_GPUS, busy_gpu=self.busy_gpu, gpu1_in_vm=vm)
 
     def start(self):
         if self.factory is not None and not self._t:
@@ -175,8 +181,8 @@ class GpuSampler:
                 self._stop.wait(self.interval)
                 continue
             self.paused = False
-            vm = self.vm_set()
-            if vm != self._vm:                     # GPU1 handed to a VM, or back: open again for the GPUs we may ask
+            vm = self.gpu0_only()
+            if vm != self._vm:                     # GPU0 alone (GPU1 in a VM, one-GPU mode), or back: open again
                 self._vm = vm
                 self.nv, self.static, self._last, self._next, self.failed = None, [], {}, {}, set()
                 self._emit([])

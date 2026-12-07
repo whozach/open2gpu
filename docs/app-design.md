@@ -19,7 +19,7 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
 
 ## 2. Screens
 
-A narrow rail on the left switches between seven screens.
+A narrow rail on the left switches between eight screens.
 
 | Screen | Shows | Actions |
 |---|---|---|
@@ -27,9 +27,10 @@ A narrow rail on the left switches between seven screens.
 | **Live** | Two GPU cards (load %, VRAM used/total, PCIe link generation and width, PCIe traffic, temperature, power); FPS, average and 1 % low frame time, a frame-time graph of the last ~5 s, and the share of frames each GPU rendered. Shows the running game, or the last run after it ends. A banner shows the GPU state when it is not ok: "GPU work stopped" or "GPU down" (section 6). Below, the overlay view: the compact out-of-game panel (docs/overlay-design.md) fed by the run's growing frame log; it says "No new frames" when the log stops growing and "GPU readings paused" under `GPU_STOP`. | Stop (only processes the app started) |
 | **Runs** | One row per launch (newest first): profile, start time, duration, exit code, guard rc (red dot on a guard STOP). For the selected run a result strip: state, duration, guard rc or refusal reason, whole-run frame figures (frames, average FPS, 1 % low, worst frame time, each GPU's share) and the render build's pacer line; then its log. | Open the run folder, show it on Live, Export report |
 | **Titles** | The title profiles from the render build (section 3, Title profiles): one row per game and API with its decision as a dot and words (Two GPUs allowed, Two GPUs refused, Untested), the `.exe` it matches, the graphics API, for an allowed title the copy budget, rules and the detection run (frames, MiB copied per frame), the date it was tested, the reason for a refusal ("Starts on one GPU: …") and notes; above, the counts per decision. Read-only. | Import (check a file, then replace the list on Replace), Export |
-| **Settings** | Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
+| **Settings** | GPUs: Two GPUs (default) or One GPU (GPU0 only, section 6). Paths: DXVK build (Windows DLL folder), Wine binary, gamescope, test program; optional PCI address of the second GPU; optional GPU guard. Under each a check while typing (`checks.py`: file-system and sysfs reads only, nothing is started): both DLLs present, Wine executable, gamescope on PATH, PCI address present, guard executable. A "GPU safety" card: guard, where `GPU_STOP` would be and whether it is set, the current GPU state. Where files live. | Save |
 | **Health check** | Is this machine ready? One row per check with a green, amber, red or grey dot, and for every warning or failure a plain "What to do". Checks: render build DLLs, Wine, gamescope, smoke test program, two display GPUs (sysfs PCI class files only, no NVML), a driver bound to each, the second-GPU address, GPU guard, `GPU_STOP`, free space for run folders (warn under 2 GiB, fail under 200 MiB), PySide6. Read-only (`doctor.py`): nothing is started and no GPU or driver call is made. Same from the command line: `open2gpu doctor [--json]` (exit 1 = something to fix). | Check again, Open Settings |
 | **Setup guide** | Opens by itself on first start (no settings file yet). The steps to get going, each with what the app sees now and a "What to do": GPU driver (`/sys/module/nvidia/version` and each card's driver link), two GPUs seen (PCI class files), each card's PCIe link ("slot up to GenX xN, now GenY xM", read from the PCI port the card hangs off, never from the card; cards slow the link when idle; a link narrower than x8 gets a note), the render build, Wine or Proton, the GPU guard, a "Not measured here" step (frame copy speed between the cards, two-GPU speed in a game and whether a game works need a run on the GPUs) and the first game profile. With `GPU_STOP` set an amber "GPU work paused" card shows, the link step and the guard step say "Paused", and no link file is read. Read-only (`guide.py`): files and sysfs, nothing started, no NVML. | Check again, Health check, Open Settings, Go to Games |
+| **Results** | A first look at a single-GPU test series (the G3/G5/C0 run folders of the runbook) and the analysers' reports, read from files only. Per cost and stage: runs counted, runs left out, runs with a problem, and per run what its files show (exit code, guard rc before and after, VM record, `guard.invalid`, frames, average FPS, p50/p99 frame time, 1 % low). Problems are named per run (missing file, exit not 0, guard not 0 before or not 0/2 after, a VM during a timed run, not 2000 frames). A series, run or report marked `SIMULATED` gets a loud banner and muted colours. The verdict is the analysers' (the independent check's `*-single-report.md` and the runner's `*-report.txt`), shown as written; when both numbers files are there, the page says whether their numbers agree. Read-only (`results.py`): regular files only, no links, 256 KiB per file, 400 runs. | Open series, Open analysis, Refresh |
 
 The profile editor also shows the exact environment variables a launch will set, so nothing is hidden.
 
@@ -89,7 +90,7 @@ Keyboard shortcuts, also in the app's Help (F1, Ctrl+/ or "Help and shortcuts" a
 
 | Where | Keys | What it does |
 |---|---|---|
-| Anywhere | Ctrl+1 … Ctrl+7 | Go to Games, Live, Runs, Titles, Settings, Health check, Setup guide |
+| Anywhere | Ctrl+1 … Ctrl+8 | Go to Games, Live, Runs, Titles, Settings, Health check, Setup guide, Results |
 | Anywhere | F1 or Ctrl+/ | Show or hide Help (keyboard shortcuts, Save diagnostics) |
 | Anywhere | Tab or Shift+Tab | Next or previous control (a blue outline shows keyboard focus) |
 | Anywhere | Escape | Close a dialog, Help or the Add menu |
@@ -301,6 +302,7 @@ and is not passed to a launch.
 | ok | both GPUs answer | GPU cards | allowed (other checks still apply) |
 | GPU work stopped | the stop file `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the GPU guard's folder) | amber banner; GPU readings paused, no NVML call at all | refused |
 | GPU1 in a virtual machine | the file `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to `GPU_STOP`), or `GPU1_VM_ONLY` next to it (GPU1 kept for a virtual machine for good) | amber banner (also on Games and Setup guide); GPU0 alone is read, no NVML call or sysfs read names GPU1 | refused, every launch (also "off" and smoke tests: they load the same DLLs, which list the GPUs) |
+| One-GPU mode | Settings → GPUs: One GPU (`gpu_mode = "one"`) | GPU0 card alone; one GPU is all that is expected (no "only 1 of 2"); no NVML call or sysfs read names GPU1 | Open2GPU on: refused ("turn Open2GPU off to start it"); Open2GPU off and the smoke test with Open2GPU off: allowed |
 | GPU down | a GPU's reading fails ("No answer" on its card), one NVML call has waited more than 5 s (the GPU is named), or only 1 of 2 GPUs is visible | red banner | refused |
 | no data | NVML missing or cannot open | amber line | allowed |
 
@@ -351,10 +353,11 @@ has a Simulated row, so an exported report cannot pass for a measurement.
 | Health check | `o2gapp/doctor.py` | Machine check from files and sysfs (`$O2G_SYS_PCI` / `$O2G_SYS_MODULE` point tests at a made-up tree) |
 | Setup guide | `o2gapp/guide.py` | First-start steps from files and sysfs; PCIe links from the ports, none under `GPU_STOP` |
 | Run report | `o2gapp/report.py` | report.md without personal paths |
+| Results | `o2gapp/results.py` | Reads a single-GPU series folder and the analysers' outputs for the Results page (problems per run, SIMULATED, agreement of the numbers files) |
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
 | Messages | `o2gapp/strings.py` | Every message the Python code writes for people (window, command line and `--help`, dry run, report.md, diagnostics bundle), keyed, for a later translation. Not yet in it: QML labels (`qsTr` later), fixed tokens that tools read |
-| Pages | `qml/*.qml` | Games, Live, Runs, Titles (`TitlesPage`, `TitlesImportDialog`), Settings, Health check, Setup guide, Help (`HelpDialog`: diagnostics, known limitations, shortcuts), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Pages | `qml/*.qml` | Games, Live, Runs, Titles (`TitlesPage`, `TitlesImportDialog`), Settings, Health check, Setup guide, Results (`ResultsPage`), Help (`HelpDialog`: diagnostics, known limitations, shortcuts), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:

@@ -41,7 +41,7 @@ needs_qt = unittest.skipUnless(HAVE_QT, f"PySide6 cannot load: {QT_ERROR}")
 
 
 # the rail's pages, in order (Main.qml pages)
-PAGE_KEYS = ("games", "live", "runs", "titles", "settings", "health", "guide")
+PAGE_KEYS = ("games", "live", "runs", "titles", "settings", "health", "guide", "results")
 
 
 def qt_app():
@@ -496,6 +496,38 @@ class TestKeyboard(Base):
         self.assertFalse(banner.isVisible())
         self.assertEqual(self.warns, [])
 
+    def test_results_page_shows_a_series(self):
+        from test_results import series, write_reports
+        s = series(self.root / "series", costs=("12ms",))
+        (s / "SIMULATED").write_text("example rehearsal\n")
+        out = self.root / "analysis"
+        write_reports(out)
+        page = self.win.findChild(QObject_(), "resultsPage")
+        self.js(self.win, f"go({PAGE_KEYS.index('results')})")
+        self.pump(400)
+        self.assertFalse(self.win.findChild(QObject_(), "resultsSimulated").isVisible())
+        self.js(page, f"openSeries({json.dumps(s.as_uri())})")
+        self.js(page, f"openReport({json.dumps(out.as_uri())})")
+        self.pump(800)
+        # Repeater delegates are checked from QML (a Python walk over them keeps stale wrappers; see class_name)
+        for name in ("resultsSimulated", "resultsWhere", "resultsAgree"):
+            self.assertTrue(self.win.findChild(QObject_(), name).isVisible(), name)
+        self.assertEqual(self.js(page, "[0, 1].map(i => reportsView.itemAt(i).visible && reportsView.itemAt(i).height > 40)"
+                                       ".join()"), "true,true")
+        self.assertEqual(self.js(page, "reportsView.itemAt(0).children[0].objectName"), "resultsReport_check")
+        self.assertEqual(self.js(page, "costsView.itemAt(0).children.filter(c => c.objectName.startsWith('resultsStage_')"
+                                       " && c.visible && c.height > 40).map(c => c.objectName).join()"),
+                         "resultsStage_12ms_g3,resultsStage_12ms_g5,resultsStage_12ms_c0")
+        self.assertFalse(self.win.findChild(QObject_(), "resultsNoReport").isVisible())
+        self.assertIn("agree", self.js(self.win.findChild(QObject_(), "resultsAgree"), "text"))
+        # its buttons are in the Tab chain (walked in QML: Python wrappers of these delegates crash PySide's GC)
+        chain = self.js(page, "(function () { const seen = []; const first = reportsView.parent; let it = first; "
+                              "for (let i = 0; i < 2000 && it; i++) { seen.push(it.objectName); "
+                              "it = it.nextItemInFocusChain(true); if (it === first) break } return seen.join(',') })()")
+        for name in ("resultsOpen", "resultsOpenReport", "resultsRefresh"):
+            self.assertIn(name, chain.split(","))
+        self.assertEqual(self.warns, [])
+
     def test_dialogs_take_focus_and_keep_tab_inside_the_editor(self):
         ed = self.win.findChild(QObject_(), "editor")
         self.js(self.win, "go(0)")
@@ -947,7 +979,7 @@ class TestKeyboard(Base):
             self.assertIn(r, roles, r)
         tabs = roles[R.PageTab]
         self.assertEqual([t.text(QAccessible.Text.Name) for t in tabs],
-                         ["Games", "Live", "Runs", "Titles", "Settings", "Health check", "Setup guide"])
+                         ["Games", "Live", "Runs", "Titles", "Settings", "Health check", "Setup guide", "Results"])
         self.assertTrue(tabs[0].state().selected)
         self.assertFalse(tabs[1].state().selected)
         seg = next(a for a in roles[R.ComboBox] if a.text(QAccessible.Text.Name).startswith("Launch kind: "))

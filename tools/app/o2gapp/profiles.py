@@ -58,6 +58,7 @@ class Settings:
     smoke_exe: str = ""      # d3d11smoke.exe for the built-in test
     gpu1_pci: str = ""       # O2G_GPU1, empty = the render build picks
     gpu_guard: str = ""      # `<guard> pre|post <dir>` around every run; empty = $O2G_GPU_GUARD; "none" = off
+    gpu_mode: str = "two"    # "two": GPU0 + GPU1 (Open2GPU splits frames); "one": GPU0 only (one_gpu())
 
     def to_dict(self):
         return asdict(self)
@@ -335,6 +336,15 @@ def pacer_status(p, display_hz=0):
 
 def pacer_sent():
     return "O2G_PACER" in FORK_ENV
+
+
+GPU_MODES = ("two", "one")
+
+
+def one_gpu(s):
+    """One-GPU mode: the machine is used with GPU0 alone. Two-GPU rendering (Open2GPU on) is refused at launch,
+    GPU readings and checks look at GPU0 only and never read a file of another GPU."""
+    return (getattr(s, "gpu_mode", "two") or "two").strip() == "one"
 
 
 def render_env(p, s, frames_csv=None, under_wine=True, display_hz=0):

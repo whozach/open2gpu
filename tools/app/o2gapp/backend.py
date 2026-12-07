@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, safety, shortcuts, titles
+from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, results, safety, shortcuts, titles
 from .strings import t
 
 PAGES = ("games", "live", "runs", "titles", "settings", "health", "guide")
@@ -68,6 +68,7 @@ class Backend(QObject):
         self._runChanged.connect(self._on_run_changed)
         self._gpuSample.connect(self._on_gpu_sample)
         self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file,
+                                       one_gpu=lambda: profiles.one_gpu(self._settings),
                                        vm_file=self.vm_file)
         self._gpu_state = {"state": "ok", "text": ""}
         self._titles = {"titles": [], "error": "", "file": "", "summary": {}}
@@ -378,6 +379,11 @@ class Backend(QObject):
         """The end of the error log (for Copy details on the error panel)."""
         from . import errors
         return errors.tail(200)
+
+    @Slot(str, str, result="QVariantMap")
+    def readResults(self, series, report_dir):
+        """Results page: one test series folder and, optionally, the analyser's output folder (files only)."""
+        return results.read_series(self._local(series) if series else "", self._local(report_dir) if report_dir else "")
 
     @Slot(result="QVariantMap")
     def setupGuide(self):

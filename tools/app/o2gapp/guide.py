@@ -77,7 +77,8 @@ def steps(s=None, sys_pci=None, sys_module=None):
     stop = checks.stop_file_state(s)
     paused = bool(stop["set"])
     vm = checks.gpu1_vm_state(s)
-    gpus = doctor.display_gpus(sys_pci, gpu0_only=vm["set"])
+    one = profiles.one_gpu(s)
+    gpus = doctor.display_gpus(sys_pci, gpu0_only=vm["set"] or one)
     out = []
 
     # 1. driver
@@ -96,13 +97,18 @@ def steps(s=None, sys_pci=None, sys_module=None):
 
     # 2. two GPUs
     names = ", ".join(f"{g['pci']} {g['vendor']}" for g in gpus)
-    if vm["set"]:
+    if one and gpus:
+        out.append(_step("gpus", t("guide.title_gpus_one"), OK, t("guide.gpus_one_mode", names=names), "", "settings"))
+    elif vm["set"]:
         out.append(_step("gpus", t("guide.title_gpus"), PAUSED, t("guide.gpus_vm", names=names or "-")))
     elif len(gpus) >= 2:
         out.append(_step("gpus", t("guide.title_gpus"), OK, t("guide.gpus_ok", count=len(gpus), names=names)))
+    elif len(gpus) == 1:                   # one GPU here: one-GPU mode is the way to use it (Settings)
+        out.append(_step("gpus", t("guide.title_gpus"), WARN, t("guide.gpus_one", names=names),
+                         t("guide.fix_gpus_one_mode"), "settings"))
     else:
         out.append(_step("gpus", t("guide.title_gpus"), ERROR,
-                         t("guide.gpus_one", names=names) if gpus else t("guide.gpus_zero"),
+                         t("guide.gpus_zero") if not gpus else t("guide.gpus_one", names=names),
                          t("guide.fix_gpus")))
 
     # 3. PCIe link, from the ports (never while GPU_STOP is set)
@@ -150,4 +156,4 @@ def steps(s=None, sys_pci=None, sys_module=None):
 
     states = [x["state"] for x in out]
     overall = ERROR if ERROR in states else PAUSED if paused or vm["set"] else WARN if WARN in states else OK
-    return {"paused": paused, "gpu1_in_vm": bool(vm["set"]), "state": overall, "steps": out}
+    return {"paused": paused, "gpu1_in_vm": bool(vm["set"]), "one_gpu": one, "state": overall, "steps": out}

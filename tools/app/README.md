@@ -98,6 +98,10 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
   `GPU_STOP`) or `GPU1_VM_ONLY` next to it (GPU1 kept for a virtual machine for good), every launch is refused (`run.sh` checks it again at start), Games, Live and the Setup guide
   show a banner, and the app reads GPU0 alone: no NVML call and no sysfs file of GPU1. The app never makes
   or removes these files.
+- **One-GPU mode:** with Settings → GPUs: One GPU, the app reads GPU0 alone (no NVML call and no sysfs
+  file of GPU1) and expects one GPU. A profile with Open2GPU on is refused ("turn Open2GPU off to start
+  it"); with Open2GPU off a game starts as usual on GPU0. The Setup guide suggests this mode on a machine
+  with one card.
 - Smoke tests run one at a time, with at least 10 s idle after the previous run.
 - Stop only signals the run's own process group (then `wineserver -k` for the run's own prefix).
   Nothing is killed by name; the app never attaches to or injects into a running process.

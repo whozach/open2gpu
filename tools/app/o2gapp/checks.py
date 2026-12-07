@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import launcher
+from . import launcher, profiles
 from .strings import t
 
 OK, WARN, ERROR, INFO = "ok", "warn", "error", "info"
@@ -41,8 +41,15 @@ def check_settings(s, sys_pci=None):
     g = (s.gamescope or "").strip() or "gamescope"
     found = shutil.which(g) if "/" not in g else (str(Path(g).expanduser()) if _exe(g) else None)
     out["gamescope"] = (OK, t("check.gamescope_found", path=found)) if found else (WARN, t("check.gamescope_missing"))
+    mode = (s.gpu_mode or "two").strip()
+    if mode not in profiles.GPU_MODES:
+        out["gpu_mode"] = (ERROR, t("check.gpu_mode_bad", value=mode))
+    else:
+        out["gpu_mode"] = (OK, t("check.gpu_mode_one" if mode == "one" else "check.gpu_mode_two"))
     pci = (s.gpu1_pci or "").strip()
-    if gpu1_vm_state(s)["set"]:
+    if profiles.one_gpu(s):
+        out["gpu1_pci"] = (INFO, t("check.gpu1_one"))            # one-GPU mode: no other GPU is looked at
+    elif gpu1_vm_state(s)["set"]:
         out["gpu1_pci"] = (INFO, t("check.gpu1_in_vm"))          # its sysfs folder is not looked at
     elif not pci:
         out["gpu1_pci"] = (INFO, t("check.gpu1_auto"))

@@ -147,7 +147,10 @@ win, eng, backend = w["win"], w["engine"], w["backend"]
 qwin = win if isinstance(win, QQuickWindow) else shiboken6.wrapInstance(shiboken6.getCppPointer(win)[0], QQuickWindow)
 win.resize(W, H)
 GPU_NAMES = {FakeNvml().name(i) for i in range(2)}
-DATA = sorted(set(NAMES) | GPU_NAMES | {RUN, "Open2GPU", "easyanticheat"} | {e["name"] for e in TITLES}
+# the analyser's own lines on the Results page are data (its report as written), not app text
+VERDICT = "Verdict: SIMULATED (rules computed: PASS; NOT a verdict)"
+REPORT_DATA = {VERDICT, "12ms C0': PASS", "12ms: PASS", "24ms: NO VERDICT", "PASS"}
+DATA = sorted(set(NAMES) | GPU_NAMES | REPORT_DATA | {RUN, "Open2GPU", "easyanticheat"} | {e["name"] for e in TITLES}
               | {e.get("notes", "") for e in TITLES} - {""} | {e.get("reason", "") for e in TITLES} - {""},
               key=len, reverse=True)
 BOXES = ("Card", "Btn", "Chip", "Field", "Toast", "Seg", "Toggle")
@@ -315,6 +318,29 @@ def gpu1_vm(on, then):
     return f
 
 
+def open_results():
+    """An example series (SYNTHETIC, marked SIMULATED) with both analyser reports: every part of the Results page."""
+    from test_results import series, write_reports
+    ser = work / "example-series"
+    if not ser.exists():
+        series(ser, costs=("12ms", "24ms"), g3=3, g5=2)
+        (ser / "SIMULATED").write_text("example data for the screenshots; never evidence\n")
+        bad = ser / "24ms" / "g3" / "r02"
+        (bad / "guard.invalid").write_text("GAME_APPEARED a game started during the run\n")
+        write_reports(work / "example-analysis", verdict=VERDICT)
+    page = win.findChild(QObject, "resultsPage")
+    js(f"openSeries({json.dumps(ser.as_uri())})", page)
+    js(f"openReport({json.dumps((work / 'example-analysis').as_uri())})", page)
+
+
+def gpu_mode(mode, then):
+    def f():
+        backend.saveSettings(dict(backend.settings, gpu_mode=mode))
+        backend._update_gpu_state()
+        then()
+    return f
+
+
 def go(key, select=None):
     def f():
         js("help.open = false")
@@ -344,7 +370,12 @@ STEPS = [("games", go("games")), ("editor", go("games", "demo")), ("editor-dry-r
          ("settings", lambda: (titles_import_closed(), go("settings")())), ("health", go("health")),
          ("guide", go("guide")), ("gpu1-vm-games", gpu1_vm(True, go("games"))), ("gpu1-vm-live", go("live")),
          ("gpu1-vm-guide", go("guide")), ("gpu1-vm-health", go("health")),
-         ("help", gpu1_vm(False, show_help)), ("error", show_error)]
+         ("results", gpu1_vm(False, go("results"))), ("results-series", open_results),
+         ("results-runs", lambda: js("scrollView.contentY = scrollView.contentHeight - scrollView.height",
+                                     win.findChild(QObject, "resultsPage"))),
+         ("one-gpu-settings", gpu_mode("one", go("settings"))), ("one-gpu-games", go("games")),
+         ("one-gpu-guide", go("guide")), ("one-gpu-health", go("health")),
+         ("help", gpu_mode("two", show_help)), ("error", show_error)]
 result = {"pages": 0, "texts": 0, "cut": [], "untranslated": [], "warnings": warnings, "size": None}
 queue = list(STEPS)
 

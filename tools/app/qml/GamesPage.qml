@@ -189,6 +189,13 @@ Item {
                                 font.pixelSize: Theme.fs12; color: Theme.amber
                                 text: visible ? qsTr("One GPU only: %1").arg(refused.map(e => e.reason).filter((v, i, a) => a.indexOf(v) === i).join("; ")) : ""
                             }
+                            Txt {                       // one-GPU mode (Settings): Open2GPU on does not start
+                                objectName: "rowOneMode"
+                                visible: app.settings.gpu_mode === "one" && row.modelData.enabled
+                                width: parent.width; wrapMode: Text.Wrap
+                                font.pixelSize: Theme.fs12; color: Theme.amber
+                                text: qsTr("One-GPU mode: turn Open2GPU off to start it")
+                            }
                         }
                         Toggle {
                             anchors.right: parent.right; anchors.rightMargin: Theme.s24

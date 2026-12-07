@@ -197,6 +197,8 @@ def plan(p, s, now=None, check=True, display_hz=0):
     vmf = vm_file_set(guard)
     if check and vmf and os.path.exists(vmf):
         errs.append(t("launch.gpu1_in_vm", path=vmf))
+    if check and p.enabled and profiles.one_gpu(s):
+        errs.append(t("launch.one_gpu"))
     if check and not procs.current().supported:
         errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):
