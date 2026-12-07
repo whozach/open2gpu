@@ -7,6 +7,7 @@
 #include "route_history.h"
 #include "routing.h"
 #include "swapchain_book.h"
+#include "twin_content.h"
 #include "twin_plan.h"
 
 #include <cstddef>
@@ -559,6 +560,94 @@ void testJsonDump() {
     CHECK(jc.size() > tail.size() && jc.compare(jc.size() - tail.size(), tail.size(), tail) == 0);
     JsonReader rq(o2g::layer::dumpJson(c, nullptr, nullptr, nullptr, "a\"b"));
     CHECK(rq.parse() && rq.flat["build.commit"] == "a\"b" && rq.flat["device"] == "null");
+
+    // the content slice: last in the device section when given, absent otherwise
+    gTest = "json dump: content";
+    CHECK(o2g::layer::dumpJson(c, &ii, &di, &h).find("\"content\"") == std::string::npos);
+    O2gAfrContentInfo ci{};
+    ci.enabled = 1;
+    ci.cmdsReplayed = 132;
+    ci.cmdsBlocked = 11;
+    ci.imagesMirrored = 3;
+    ci.imagesNotMirrored = 4;
+    ci.memoryMirrored = 5;
+    ci.memoryNotMirrored = 6;
+    ci.liveTwinImages = 7;
+    ci.liveTwinMemory = 8;
+    std::snprintf(ci.note, sizeof ci.note, "on; \"q\"\n");
+    const std::string jt = o2g::layer::dumpJson(c, &ii, &di, &h, "abc", &ci);
+    JsonReader rt(jt);
+    CHECK(rt.parse() && rt.flat["device.content.enabled"] == "1" && rt.flat["device.content.cmdsReplayed"] == "132" &&
+          rt.flat["device.content.cmdsBlocked"] == "11" && rt.flat["device.content.imagesMirrored"] == "3" &&
+          rt.flat["device.content.imagesNotMirrored"] == "4" && rt.flat["device.content.memoryMirrored"] == "5" &&
+          rt.flat["device.content.memoryNotMirrored"] == "6" && rt.flat["device.content.liveTwinImages"] == "7" &&
+          rt.flat["device.content.liveTwinMemory"] == "8" && rt.flat["device.content.note"] == "on; \"q\"\n" &&
+          rt.flat["build.commit"] == "abc");
+    CHECK(jt.find("],\"content\":{\"enabled\":1,\"cmdsReplayed\":132,") != std::string::npos &&
+          jt.find("\"content\"") > jt.find("\"routeChanges\""));  // after the route history
+    std::memset(ci.note, 'x', sizeof ci.note);  // no terminator: the dump stops at the field's end
+    JsonReader rx(o2g::layer::dumpJson(c, &ii, &di, &h, nullptr, &ci));
+    CHECK(rx.parse() && rx.flat["device.content.note"] == std::string(sizeof ci.note, 'x'));
+    // no device: no content section either
+    JsonReader rnc(o2g::layer::dumpJson(c, &ii, nullptr, &h, nullptr, &ci));
+    CHECK(rnc.parse() && rnc.flat["device"] == "null" && rnc.flat.count("device.content.enabled") == 0);
+}
+
+// twinMemoryType and ContentBook (src/twin_content.h): the twin's memory
+// type for a game allocation, and why a game image has no twin.
+void testTwinContent() {
+    gTest = "twin content: memory types";
+    VkPhysicalDeviceMemoryProperties a{}, b{};
+    a.memoryTypeCount = 3;
+    a.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
+    a.memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1};
+    a.memoryTypes[2] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0};
+    a.memoryHeapCount = 2;
+    a.memoryHeaps[0] = {1ull << 30, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+    a.memoryHeaps[1] = {1ull << 30, 0};
+    b = a;  // the same GPU model: the same index
+    for (uint32_t t = 0; t < 3; ++t) CHECK(twinMemoryType(a, t, b) == int32_t(t));
+    CHECK(twinMemoryType(a, 3, b) == -1 && twinMemoryType(a, 999, b) == -1);  // past the count
+    // the twin lists them in another order: found by flags, the heap's flags too
+    b.memoryTypes[0] = a.memoryTypes[1];
+    b.memoryTypes[1] = a.memoryTypes[2];
+    b.memoryTypes[2] = a.memoryTypes[0];
+    CHECK(twinMemoryType(a, 0, b) == 2 && twinMemoryType(a, 1, b) == 0 && twinMemoryType(a, 2, b) == 1);
+    // same flags on a heap of another kind: no match
+    b = a;
+    b.memoryTypes[0].heapIndex = 1;
+    CHECK(twinMemoryType(a, 0, b) == -1);
+    b = a;
+    b.memoryTypes[2].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // more flags is not the same type
+    CHECK(twinMemoryType(a, 2, b) == -1);
+    b.memoryTypeCount = 0;
+    CHECK(twinMemoryType(a, 0, b) == -1);
+    VkPhysicalDeviceMemoryProperties bad = a;  // a game type on a heap that does not exist
+    bad.memoryTypes[0].heapIndex = 7;
+    CHECK(twinMemoryType(bad, 0, a) == -1);
+    bad = a;
+    bad.memoryTypeCount = 99;  // a broken count is cut at the array's end
+    CHECK(twinMemoryType(bad, 40, a) == -1 && twinMemoryType(a, 0, bad) == 0);
+
+    gTest = "twin content: book";
+    ContentBook book;
+    std::string why;
+    CHECK(book.image(0, why) == 0 && why == "a null image");
+    CHECK(book.image(5, why) == 0 && why == "an image without a twin");
+    book.images[5] = ContentBook::Image{50, 0, false};
+    CHECK(book.image(5, why) == 0 && why == "an image whose twin is not bound to memory");
+    book.images[5] = ContentBook::Image{50, 7, true};
+    CHECK(book.image(5, why) == 0 && why == "an image in memory without a twin");
+    book.memory[7] = ContentBook::Memory{70, 4096, 0, false};
+    why.clear();
+    CHECK(book.image(5, why) == 50 && why.empty());
+    book.memory[7].mapped = true;
+    CHECK(book.image(5, why) == 0 && why == "an image in memory the CPU writes (mapped)");
+    // a swapchain image: its stand-in, whatever else is known about it
+    book.swap[5] = 99;
+    CHECK(book.image(5, why) == 99);
+    book.swap[6] = 98;
+    CHECK(book.image(6, why) == 98);
 }
 
 // RouteHistory (src/route_history.h): set-up before the start, the start,
@@ -644,6 +733,7 @@ int main() {
     testVisibleGpus();
     testGameExtensions();
     testJsonDump();
+    testTwinContent();
     testRouteHistory();
     std::printf("layer_logic_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;

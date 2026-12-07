@@ -81,6 +81,11 @@ struct DeviceDispatch {
     PFN_vkFreeMemory FreeMemory = nullptr;
     PFN_vkBindImageMemory BindImageMemory = nullptr;
     PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2 = nullptr;  // the twin images' layouts around the link's copy
+    // the content slice (src/twin_content.h): recorded again on the twin, and the game's memory maps
+    PFN_vkCmdPipelineBarrier CmdPipelineBarrier = nullptr;
+    PFN_vkCmdClearColorImage CmdClearColorImage = nullptr;
+    PFN_vkCmdCopyImage CmdCopyImage = nullptr;
+    PFN_vkMapMemory MapMemory = nullptr;
 
     // Every command the routing path needs is there.
     bool canRoute() const {
@@ -94,6 +99,11 @@ struct DeviceDispatch {
     bool canCross() const {
         return CreateImage && DestroyImage && GetImageMemoryRequirements && AllocateMemory && FreeMemory &&
                BindImageMemory && CmdPipelineBarrier2;
+    }
+
+    // Every command the content slice needs on this device is there.
+    bool canContent() const {
+        return canCross() && CmdPipelineBarrier && CmdClearColorImage && CmdCopyImage && MapMemory;
     }
 
     void fill(VkDevice device, PFN_vkGetDeviceProcAddr gdpa) {
@@ -134,6 +144,10 @@ struct DeviceDispatch {
         O2G_D(FreeMemory);
         O2G_D(BindImageMemory);
         O2G_D(CmdPipelineBarrier2);
+        O2G_D(CmdPipelineBarrier);
+        O2G_D(CmdClearColorImage);
+        O2G_D(CmdCopyImage);
+        O2G_D(MapMemory);
 #undef O2G_D
         if (!CmdPipelineBarrier2)
             CmdPipelineBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(gdpa(device, "vkCmdPipelineBarrier2KHR"));

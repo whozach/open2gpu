@@ -1410,7 +1410,9 @@ void checkJsonDump(const RouteRun& r) {
     CHECK(jsonHas(j, "device", "routeStateName", "\"on\"") && jsonHas(j, "device", "gateName", "\"on\""));
     // the route history closes the device section (on for the whole run: no changes)
     CHECK(j.find("\"routeStateInitial\":1,\"routeStateMin\":1,\"routeStateMax\":1,\"routeStateChanges\":0,"
-                 "\"routeChangesDropped\":0,\"routeChanges\":[]}") != std::string::npos);
+                 "\"routeChangesDropped\":0,\"routeChanges\":[],\"content\":{\"enabled\":0,") != std::string::npos);
+    // the content slice closes it: off without its switch (OPEN2GPU_AFR_CONTENT=1)
+    CHECK(j.find("\"note\":\"off: no OPEN2GPU_AFR_CONTENT=1\"}}") != std::string::npos);
     CHECK(jsonHas(j, "instance", "gate", "0,") && jsonHas(j, "instance", "gpusShown", "1,"));
     CHECK(jsonHas(j, "counters", "liveDevices", "1,"));
     // after the teardown: no device or instance asked for, the teardown record is there

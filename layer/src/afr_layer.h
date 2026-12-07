@@ -103,6 +103,28 @@ typedef struct O2gAfrRouteHistory {
 
 typedef int (*PFN_o2gAfrLayerRouteHistory)(void* device, O2gAfrRouteHistory* out);
 
+// The content slice for one device (OPEN2GPU_AFR_CONTENT=1, test driver
+// only; docs/p5-gpu1-frame-content.md): whether it is on, the commands
+// recorded again on the twin, the commands that kept a twin command buffer
+// (and so its frame) off GPU1, and the twin images and memory. Exported as
+// "o2gAfrLayerContentInfo"; returns 0, or -1 for a device the layer does not
+// know.
+typedef struct O2gAfrContentInfo {
+    uint32_t enabled;
+    uint32_t reserved;
+    uint64_t cmdsReplayed;       // commands recorded again on a twin command buffer
+    uint64_t cmdsBlocked;        // commands that blocked a twin command buffer
+    uint64_t imagesMirrored;     // game images that got a twin (since vkCreateDevice)
+    uint64_t imagesNotMirrored;  // game images that did not
+    uint64_t memoryMirrored;     // game allocations that got a twin
+    uint64_t memoryNotMirrored;
+    uint64_t liveTwinImages;     // twin images and allocations that exist now
+    uint64_t liveTwinMemory;
+    char note[160];              // why it is off; or "on: ..." and the first command that blocked a twin
+} O2gAfrContentInfo;
+
+typedef int (*PFN_o2gAfrLayerContentInfo)(void* device, O2gAfrContentInfo* out);
+
 // What the layer recorded for one instance: the GPU list below the layer and
 // what the game sees. Exported as "o2gAfrLayerInstanceInfo"; returns 0, or -1
 // for an instance the layer does not know.

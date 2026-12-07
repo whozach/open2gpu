@@ -3,6 +3,7 @@
 {
   global:
     vkNegotiateLoaderLayerInterfaceVersion;
+    o2gAfrLayerContentInfo;
     o2gAfrLayerCounters;
     o2gAfrLayerDeviceInfo;
     o2gAfrLayerDumpJson;
