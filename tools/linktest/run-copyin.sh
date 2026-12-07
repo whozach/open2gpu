@@ -17,7 +17,7 @@
 # What the run folder gets:
 # - run.log: commit=, linktest_sha256=, start_utc=, command:, guard_pre=,
 #   rc= (124: the timeout sent its TERM), timed_out=, copyin_ok= (from
-#   copyin.json), guard=, end_utc=.
+#   copyin.json), guard_watch=, guard=, end_utc=.
 # - copyin.json (linktest's result), copyin.log (its console output).
 # - guard.txt: everything the guard printed (pre and post).
 # - STOP: when the guard refuses the start, when its post check returns 3 or
@@ -36,7 +36,10 @@
 #   driver (the names in $DRVDIR, default /sys/bus/pci/drivers/nvidia: a
 #   folder listing, no GPU file is opened).
 # - The guard (<testing-dir>/tools/gpu-guard.sh) runs before and after, with
-#   the caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
+#   the caller's GPUS/PORTS/MAX_COR/GUARD_NVML, and its game watch
+#   (gpu-guard.sh watch <run folder> <pid>) beside the run: a game that
+#   starts leaves guard.invalid and sends the run one TERM (guard_watch=3,
+#   exit 1; "ended" when linktest hung).
 # - The layer's and the loader's layer variables never reach linktest: refused
 #   if the caller has any, and removed anyway.
 # - timeout sends TERM once (no -k, no KILL, no second signal). If linktest
@@ -139,11 +142,12 @@ if [ "$dry" = 1 ]; then
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "linktest: $lt sha256 ${lt_sha:-(no file)}"
     echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
+    echo "guard watch: $T/tools/gpu-guard.sh watch $out <the run's pid> beside the run (a game: guard.invalid, one TERM to the run)"
     echo "linktest env removed: ${unset_args[*]}"
     printf 'command:'; printf ' %q' "${cmd[@]}"; echo
     echo "after the timeout's TERM: wait $grace s, then STOP with PIDs and /proc/<pid>/stat, no further signal"
     echo "guard post: $T/tools/gpu-guard.sh post $out (rc >= 3: STOP in $out with its STOP lines)"
-    echo "run.log: commit linktest_sha256 start_utc command guard_pre rc timed_out copyin_ok guard end_utc"
+    echo "run.log: commit linktest_sha256 start_utc command guard_pre rc timed_out copyin_ok guard_watch guard end_utc"
     exit 0
 fi
 
@@ -184,6 +188,11 @@ done
 
 "${cmd[@]}" >>"$out/copyin.log" 2>&1 &
 tpid=$!
+# the guard's game watch beside the run: a game that starts sends the run one TERM (through
+# timeout, to linktest) and leaves guard.invalid in the run folder; not a GPU fault
+echo "== guard watch $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" watch "$out" "$tpid" >>"$out/guard.txt" 2>&1 &
+gwpid=$!
 deadline=$(( $(date +%s) + tmo + grace ))
 while [ -d "/proc/$tpid" ] && [ "$(date +%s)" -lt "$deadline" ]; do sleep 1; done
 if [ -d "/proc/$tpid" ]; then
@@ -195,6 +204,9 @@ if [ -d "/proc/$tpid" ]; then
     echo "rc=hung" >>"$log"
     echo "timed_out=TERM sent after $tmo s" >>"$log"
     rc=99
+    kill -TERM "$gwpid" 2>/dev/null   # our own game watch (it would wait for the hung run), never the run
+    wait "$gwpid" 2>/dev/null
+    gwatch=ended
 else
     wait "$tpid"
     rc=$?
@@ -205,7 +217,11 @@ else
         if grep -q '"ok": true' "$out/copyin.json"; then ok=true; elif grep -q '"ok": false' "$out/copyin.json"; then ok=false; fi
     fi
     echo "copyin_ok=$ok" >>"$log"
+    wait "$gwpid"   # it ends within its poll time once the run has ended
+    gwatch=$?
 fi
+echo "== guard watch rc=$gwatch" >>"$out/guard.txt"
+echo "guard_watch=$gwatch" >>"$log"
 
 echo "== guard post $(utc_now)" >>"$out/guard.txt"
 "$T/tools/gpu-guard.sh" post "$out" 2>&1 | tee -a "$out/guard.txt"
@@ -219,5 +235,5 @@ if [ "$post" -ge 3 ] 2>/dev/null; then
     } >>"$out/STOP"
 fi
 echo "end_utc=$(utc_now)" >>"$log"
-[ "$rc" = 0 ] && [ "$post" = 0 ] && exit 0
+[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && exit 0
 exit 1

@@ -42,6 +42,20 @@ mkdir -p "$T/tools" "$W/bin" "$W/implicit"
 touch "$T/IDLE_PAIR_READY"
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
+# watch <dir> <pid>: STUB_GAME_AFTER=<s> plays a game starting that long after the run did
+if [ "$1" = watch ]; then
+    echo "watch $2 $3" >>"$(dirname "$0")/../guard-watch.log"
+    if [ -n "${STUB_GAME_AFTER-}" ]; then
+        sleep "$STUB_GAME_AFTER"
+        echo "STOP (not a GPU fault): a game started during the run (stand-in)"
+        echo "game appeared during the run: stand-in" >"$2/guard.invalid"
+        kill -TERM "$3" 2>/dev/null
+        exit 3
+    fi
+    while kill -0 "$3" 2>/dev/null; do sleep 0.2; done
+    echo "watch: no game (stand-in)"
+    exit 0
+fi
 echo "$1 $2" >>"$(dirname "$0")/../guard.log"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
 [ "$1" = pre ] && { echo "pre: healthy (stand-in)"; exit 0; }
@@ -269,8 +283,13 @@ check "S3 run.log no timed_out" lacks "$W/s3/run.log" "^timed_out=|^probe_stop="
 check "S3 stage.json no probeStop" test "$(jget "$J" result.probeStop)" = null
 check "S3 guard.txt pre and post" test "$(grep -v '^== guard [a-z]* 20' "$W/s3/guard.txt")" = "pre: healthy (stand-in)
 == guard pre rc=0
+watch: no game (stand-in)
+== guard watch rc=0
 post: clean (stand-in)
 == guard post rc=0"
+check "S3 run.log guard_watch" has "$W/s3/run.log" "^guard_watch=0$"
+check "S3 guard watch on the run's pid" has "$T/guard-watch.log" "^watch $W/s3 [0-9][0-9]*$"
+check "S3 no guard.invalid" test ! -e "$W/s3/guard.invalid"
 check "S3 guard text on the console too" has "$W/run.txt" "^post: clean (stand-in)$"
 for t in stageStart probeStart probeEnd stageEnd; do
     check "S3 stage.json $t UTC" iso_utc "$(jget "$J" times.${t}Utc)"
@@ -335,14 +354,18 @@ check "nothing started by the refusals" test ! -e "$T/guard.log" -a ! -e "$STUB_
 
 # a probe that ignores TERM: one TERM from timeout, then STOP with the PIDs, no other signal
 export STUB_HANG=1 O2G_STAGE_GRACE_S=2
+hang_start=$SECONDS
 run --stage=S0 "${common[@]}" --out="$W/hang" --timeout=10
 rc=$?
+hang_secs=$((SECONDS - hang_start))
 unset STUB_HANG O2G_STAGE_GRACE_S
 check "hang rc" test $rc = 1
 check "hang STOP" has "$W/hang/STOP" "no further signal sent"
 check "hang STOP pids" has "$W/hang/STOP" "^pid [0-9]*: [0-9]* (probe)"
 check "hang run.log" has "$W/hang/run.log" "^rc=hung$"
 check "hang guard post ran" has "$T/guard.log" "^post $W/hang$"
+check "hang guard watch ended by the script" has "$W/hang/run.log" "^guard_watch=ended$"
+check "hang: the script did not wait for the hung probe (its game watch stopped)" test "$hang_secs" -lt 16
 J=$W/hang/stage.json
 check "hang stage.json result" test "$(jget "$J" result.rc) $(jget "$J" result.probeEnded) $(jget "$J" times.probeEndUtc)" = "hung false null"
 check "hang stage.json stage end" iso_utc "$(jget "$J" times.stageEndUtc)"
@@ -429,6 +452,21 @@ J=$W/tmo-die/stage.json
 check "timeout die stage.json" test "$(jget "$J" result.rc) $(jget "$J" result.timedOut) $(jget "$J" result.probeRc) $(jget "$J" result.probeExit) $(jget "$J" result.probeStop)" = \
     "124 true null null null"
 check "timeout die: no probe_stop" lacks "$W/tmo-die/run.log" "^probe_stop="
+
+# ---- a game starts during the run: the guard's watch sends the run one TERM, guard.invalid, exit 1
+rm -f "$STUB_OUT/signals"
+STUB_GAME_AFTER=1 STUB_TERM=1 run --stage=S1 "${common[@]}" --out="$W/game" --timeout=20
+rc=$?
+check "game: exit 1" test $rc = 1
+check "game: guard_watch=3" has "$W/game/run.log" "^guard_watch=3$"
+check "game: guard.invalid" has "$W/game/guard.invalid" "game appeared during the run"
+check "game: the probe ended on the TERM" has "$W/game/run.log" "^probe_exit=stopped by signal$"
+check "game: not a timeout" lacks "$W/game/run.log" "^timed_out=TERM"
+check "game: the watch's text in guard.txt" has "$W/game/guard.txt" "^STOP (not a GPU fault): a game started"
+check "game: no STOP file (not a GPU fault)" test ! -e "$W/game/STOP"
+check "game: guard post still ran" has "$W/game/run.log" "^guard=0$"
+check "game: ended well before the timeout" test "$(jget "$W/game/stage.json" times.probeEndUnixMs)" -lt \
+    $(( $(jget "$W/game/stage.json" times.probeStartUnixMs) + 15000 ))
 
 # ---- one GPU: GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver
 # refused <case> <why text> <run-stage args...>: exit 2, the reason, no run folder, no guard, no probe

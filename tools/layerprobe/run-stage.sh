@@ -19,7 +19,7 @@
 # What the run folder records (it survives copying: no file times are needed):
 # - run.log: stage=, commit=, probe_commit=, probe_sha256=, layer_commit=,
 #   layer_sha256=, surface=, gamescope_version=, start_utc=, command:,
-#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, probe_stop=, guard=,
+#   guard_pre=, rc=, timed_out=, probe_rc=, probe_exit=, probe_stop=, guard_watch=, guard=,
 #   end_utc=.
 #   rc is the command's (timeout's) exit status: 124 when the timeout sent
 #   its TERM. probe_rc and probe_exit are the probe's own exit, from its
@@ -61,6 +61,12 @@
 # - timeout sends TERM once (no -k, no KILL, no second signal). If the probe
 #   is still there 30 s after that, the script writes STOP with the PIDs and
 #   their /proc/<pid>/stat and sends nothing more.
+# - The guard's game watch (gpu-guard.sh watch <run folder> <pid>) runs beside
+#   the run: if a game starts, it writes guard.invalid in the run folder and
+#   sends the run one TERM (timeout passes it to the probe); run.log gets
+#   guard_watch= (0, 3 for a game, "ended" when the probe hung) and the exit
+#   is 1. Should the probe still run when the timeout fires, timeout sends
+#   its own TERM too.
 # - The side watch (--watch-port) runs until the guard's post check has
 #   returned (it looks again 2 s and 10 s after the run), so the log shows how
 #   long the port stays awake after the probe.
@@ -310,7 +316,7 @@ if [ "$dry" = 1 ]; then
     else
         echo "layer: manifest ${layer_manifest:-(none in $layerdir)} library ${layer_lib:-(not resolved)} commit $layer_commit sha256 ${layer_sha:-(no file)}"
     fi
-    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 surface gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc timed_out probe_rc probe_exit guard end_utc"
+    echo "run.log: stage commit probe_commit probe_sha256 layer_commit layer_sha256 surface gamescope_version start_utc command guard_pre probe_start_utc probe_end_utc rc timed_out probe_rc probe_exit guard_watch guard end_utc"
     if [ "$surface" = xcb ]; then
         echo "surface: xcb, the probe inside a headless gamescope ($gamescope)"
     else
@@ -318,6 +324,7 @@ if [ "$dry" = 1 ]; then
     fi
     echo "stage.json: $out/stage.json, at the start and again at the end (UTC times of the stage's start, the probe's start and end, the stage's end)"
     echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
+    echo "guard watch: $T/tools/gpu-guard.sh watch $out <the run's pid> beside the run (a game: guard.invalid, one TERM to the run)"
     [ -n "$watchport" ] && echo "side watch: once a second $sysfs/$watchport/current_link_speed and current_link_width -> $out/side-watch.log; journalctl -k -f -> $out/journal.log; until guard post has returned"
     if [ "$surface" = xcb ]; then
         echo "gamescope env removed: ${unset_args[*]}"
@@ -400,6 +407,11 @@ probe_start_ms=$(unix_ms)
 echo "probe_start_utc=$probe_start_utc" >>"$log"
 "${cmd[@]}" >>"$out/probe.log" 2>&1 &
 tpid=$!
+# the guard's game watch beside the run: a game that starts sends the run one TERM (through
+# timeout, to the probe) and leaves guard.invalid in the run folder; not a GPU fault
+echo "== guard watch $(utc_now)" >>"$out/guard.txt"
+"$T/tools/gpu-guard.sh" watch "$out" "$tpid" >>"$out/guard.txt" 2>&1 &
+gwpid=$!
 # timeout sends TERM at $tmo s; give the probe 30 s more to end, then report and leave it
 deadline=$(( $(date +%s) + tmo + grace ))
 while [ -d "/proc/$tpid" ] && [ "$(date +%s)" -lt "$deadline" ]; do sleep 1; done
@@ -413,6 +425,9 @@ if [ -d "/proc/$tpid" ]; then
     echo "rc=hung" >>"$log"
     echo "timed_out=TERM sent after $tmo s" >>"$log"
     rc=99 rc_s=hung probe_ended=false timed_out=true
+    kill -TERM "$gwpid" 2>/dev/null   # our own game watch (it would wait for the hung run), never the run
+    wait "$gwpid" 2>/dev/null
+    gwatch=ended
 else
     wait "$tpid"
     rc=$?
@@ -435,7 +450,11 @@ else
         probe_stop="stopped by TERM"
         echo "probe_stop=$probe_stop" >>"$log"
     fi
+    wait "$gwpid"   # it ends within its poll time once the run has ended
+    gwatch=$?
 fi
+echo "== guard watch rc=$gwatch" >>"$out/guard.txt"
+echo "guard_watch=$gwatch" >>"$log"
 
 echo "== guard post $(utc_now)" >>"$out/guard.txt"
 "$T/tools/gpu-guard.sh" post "$out" 2>&1 | tee -a "$out/guard.txt"
@@ -451,5 +470,5 @@ if [ "$post" -ge 3 ] 2>/dev/null; then  # the guard says stop: in the run folder
     } >>"$out/STOP"
 fi
 end_stage
-[ "$rc" = 0 ] && [ "$post" = 0 ] && exit 0
+[ "$rc" = 0 ] && [ "$post" = 0 ] && [ "$gwatch" = 0 ] && exit 0
 exit 1

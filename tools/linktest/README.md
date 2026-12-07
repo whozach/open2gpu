@@ -64,7 +64,9 @@ what it would do). Fewer than two GPUs visible is a refusal (exit 2).
 `GPU1_IN_VM` or `GPU1_VM_ONLY` exists in the testing folder or fewer than
 two GPUs are bound to the nvidia driver (the names in `$DRVDIR`, default
 `/sys/bus/pci/drivers/nvidia`), and gives linktest both `GPU_STOP` and
-`GPU1_IN_VM` as stop files. Tests without a GPU, built with the layer
+`GPU1_IN_VM` as stop files. The guard's game watch runs beside the run (a
+game that starts: `guard.invalid`, one TERM to the run, `guard_watch=3`,
+exit 1). Tests without a GPU, built with the layer
 (`layer/CMakeLists.txt`): `copyin_test.cpp` on the layer's test driver,
 `run_copyin_test.sh` with stand-ins, and `copyin_analysis_check.sh` when
 CMake gets `-DO2G_COPYIN_ANALYZER=<analysis tool>`.

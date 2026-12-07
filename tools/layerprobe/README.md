@@ -150,6 +150,11 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   this run only): `probe_rc=8`, `probe_exit=stopped by signal` and
   `probe_stop=stopped by TERM` is a probe that ended on that TERM; `none`
   when it wrote nothing (timeout's status hides the probe's own then).
+- The guard's game watch (`gpu-guard.sh watch <run folder> <pid>`) runs
+  beside the run: a game that starts leaves `guard.invalid` in the run
+  folder and sends the run one TERM (not a GPU fault: no `STOP`);
+  `run.log` gets `guard_watch=` (0; 3 for a game; `ended` when the probe
+  hung and the script stopped its own watch) and the exit is 1.
 - With `--watch-port`, a side watch writes the port's link speed and width
   once a second (never GPU1's own) and follows the kernel journal, until the
   guard's post check has returned: its looks 2 s and 10 s after the run are

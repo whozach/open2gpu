@@ -33,6 +33,20 @@ mkdir -p "$T/tools" "$W/bin"
 touch "$T/IDLE_PAIR_READY"
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
+# watch <dir> <pid>: STUB_GAME_AFTER=<s> plays a game starting that long after the run did
+if [ "$1" = watch ]; then
+    echo "watch $2 $3" >>"$(dirname "$0")/../guard-watch.log"
+    if [ -n "${STUB_GAME_AFTER-}" ]; then
+        sleep "$STUB_GAME_AFTER"
+        echo "STOP (not a GPU fault): a game started during the run (stand-in)"
+        echo "game appeared during the run: stand-in" >"$2/guard.invalid"
+        kill -TERM "$3" 2>/dev/null
+        exit 3
+    fi
+    while kill -0 "$3" 2>/dev/null; do sleep 0.2; done
+    echo "watch: no game (stand-in)"
+    exit 0
+fi
 echo "$1 $2" >>"$(dirname "$0")/../guard.log"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_TOUCH-}" ] && touch "$STUB_GUARD_PRE_TOUCH"
 [ "$1" = pre ] && [ -n "${STUB_GUARD_PRE_RC-}" ] && { echo "pre: not healthy (stand-in)"; exit "$STUB_GUARD_PRE_RC"; }
@@ -52,6 +66,13 @@ env >"$STUB_OUT/linktest.env"
 printf '%s\n' "$@" >"$STUB_OUT/linktest.args"
 o=
 for a in "$@"; do case $a in --out=*) o=${a#--out=} ;; esac; done
+if [ "${STUB_SLOW-}" = 1 ]; then
+    rm -f "$STUB_OUT/linktest.term"
+    trap 'echo TERM >>"$STUB_OUT/linktest.term"; printf "{\n  \"ok\": false\n}\n" >"$o"; exit 4' TERM
+    end=$((SECONDS + 15))
+    while [ $SECONDS -lt $end ]; do sleep 1 & wait $!; done
+    exit 0
+fi
 if [ "${STUB_HANG-}" = 1 ]; then
     echo $$ >"$STUB_OUT/linktest.pid"
     trap '' TERM
@@ -166,6 +187,9 @@ check "run.log: rc" has "$out/run.log" "^rc=0$"
 check "run.log: not timed out" has "$out/run.log" "^timed_out=no$"
 check "run.log: copyin ok" has "$out/run.log" "^copyin_ok=true$"
 check "run.log: guard post" has "$out/run.log" "^guard=0$"
+check "run.log: guard watch" has "$out/run.log" "^guard_watch=0$"
+check "guard watch on the run's pid" has "$T/guard-watch.log" "^watch $out [0-9][0-9]*$"
+check "guard.txt has the watch" has "$out/guard.txt" "^watch: no game (stand-in)$"
 check "run.log: start and end" has "$out/run.log" "^end_utc=20"
 check "guard ran pre then post" [ "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre post " ]
 check "guard.txt has both" has "$out/guard.txt" "post: clean (stand-in)"
@@ -198,6 +222,17 @@ check "GPU1_IN_VM during guard pre: STOP" has "$out/STOP" "STOP: $T/GPU1_IN_VM a
 check "GPU1_IN_VM during guard pre: linktest not run" [ ! -e "$W/linktest.args" ]
 rm -f "$T/GPU1_IN_VM"
 
+# 5c. a game starts during the run: the watch sends one TERM, guard.invalid, exit 1, no STOP
+out=$W/run-game
+STUB_GAME_AFTER=1 STUB_SLOW=1 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
+check "game: exit 1" [ $? = 1 ]
+check "game: guard_watch=3" has "$out/run.log" "^guard_watch=3$"
+check "game: guard.invalid" has "$out/guard.invalid" "game appeared during the run"
+check "game: linktest ended on the TERM" has "$W/linktest.term" "^TERM$"
+check "game: not a timeout" has "$out/run.log" "^timed_out=no$"
+check "game: no STOP file (not a GPU fault)" [ ! -e "$out/STOP" ]
+check "game: guard post still ran" has "$out/run.log" "^guard=0$"
+
 # 6. the guard's post check says stop: STOP in the run folder only
 out=$W/run-post
 STUB_GUARD_POST_RC=3 "$script" "${base[@]}" --out="$out" >/dev/null 2>&1
@@ -216,7 +251,9 @@ check "hang: STOP says no further signal" has "$out/STOP" "no further signal sen
 check "hang: STOP has the pid's stat" has "$out/STOP" "^pid [0-9]*: [0-9]* ("
 check "hang: run.log rc=hung" has "$out/run.log" "^rc=hung$"
 check "hang: guard post still ran" has "$out/run.log" "^guard=0$"
+check "hang: guard watch ended by the script" has "$out/run.log" "^guard_watch=ended$"
 check "hang: waited timeout + grace" [ $((SECONDS - start)) -ge 12 ]
+check "hang: the script did not wait for the hung linktest (its game watch stopped)" [ $((SECONDS - start)) -lt 19 ]
 # the stand-in ends by itself (20 s after it started); wait for it so nothing is left
 hp=$(cat "$W/linktest.pid" 2>/dev/null)
 check "hang: the stand-in's pid" [ -n "$hp" ]
