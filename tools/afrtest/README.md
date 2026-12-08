@@ -2,7 +2,7 @@
 
 Headless Vulkan program: renders a procedural raymarched scene offscreen (no
 window, no swapchain) with a cost knob, and writes frame times in the shared
-format (`specs/METRICS.md`). One GPU, or two-GPU AFR (frames alternate
+format ([docs/metrics.md](../../docs/metrics.md)). One GPU, or two-GPU AFR (frames alternate
 between the GPUs; the second GPU's frames are copied to the first).
 
 ## Build (from the repo root)
