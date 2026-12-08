@@ -2,7 +2,7 @@
 Type=Application
 Name=Open2GPU
 GenericName=Two-GPU game launcher
-Comment=Turn two-GPU rendering on or off per game and watch both GPUs live
+Comment=Experimental two-GPU rendering. Not for games with anti-cheat: you risk a ban.
 Exec=@EXEC@
 Icon=open2gpu
 Terminal=false
