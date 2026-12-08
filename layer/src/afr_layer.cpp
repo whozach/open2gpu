@@ -201,6 +201,9 @@ struct Route {
     // counters (under `submit`)
     uint64_t routedGpu0 = 0, routedGpu1 = 0, bridges = 0, handoffs = 0, acquireMoved = 0, fallbacks = 0,
              otherQueueSubmits = 0;
+    // the last emitPlan ran the game's batches on the order lane (GPU0) and the twin's lane never
+    // went: that call's work went to GPU0 only, whatever the plan said (under `submit`)
+    bool replayedOnGpu0 = false;
 };
 
 // ---- every vkCmd* of the headers, by number (src/vk_cmd_list.h) -----------------------
@@ -2122,6 +2125,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
     //     wrote only the twin's copies); waits the bridges already took are not waited again.
     // A second failure there: routing is lost and that error goes back.
     bool twinSubmitted = false, gameLaneSubmitted = false, anySubmitted = false;
+    rt.replayedOnGpu0 = false;
     auto lost = [&](VkResult r, const std::string& what) {
         // what the order lane holds runs first (later calls go down on the game's queue unchanged)
         d.next.QueueWaitIdle(rt.orderQueue);
@@ -2148,6 +2152,7 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
             r = d.next.QueueSubmit(rt.orderQueue, 1, st.infos.data(), fence);
         } else {
             r = replayOnOrder(d, game, fence, bridged);
+            rt.replayedOnGpu0 = r == VK_SUCCESS && !twinSubmitted;
         }
         return r == VK_SUCCESS ? r : lost(r, "the game's batches failed on the order queue too");
     };
@@ -2403,7 +2408,7 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
     VkResult r = emitPlan(*d, p, *batches, fence);
     rt.planner.commit(p);  // also after a failure: a value a lane took is never used again (timelines only go up)
     if (r != VK_SUCCESS) return r;  // routing is lost; the driver's error, unchanged
-    (c.frameGpu == 1 ? rt.routedGpu1 : rt.routedGpu0)++;
+    (c.frameGpu == 1 && !rt.replayedOnGpu0 ? rt.routedGpu1 : rt.routedGpu0)++;  // where the work went
     rt.bridges += p.bridges;
     rt.acquireMoved += p.acquireWaitsMoved;
     if (c.fallback) rt.fallbacks++;

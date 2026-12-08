@@ -582,6 +582,29 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   them) cross with ring slots and copy offsets sized for them; 15 others
   (block-compressed, depth/stencil, multi-planar, 4:2:2, 3/6/12/24-byte,
   undefined, an unknown value) stay GPU0-only with nothing made on GPU1.
+- Frame owners (`layer_steps_test`, `testFrameOwners`): per frame, which
+  GPU ran each of the rich game's two batches and whether its present
+  crossed, from the simulated GPUs' events. Frame N runs on GPU N % 2 (the
+  layer's `RoutingTable`) and exactly GPU1's frames cross (6 seeds, both
+  submit calls). The link failing at the third GPU1 frame (frame 5): frames
+  1 and 3 crossed, frame 5 ran on GPU1 and is shown as GPU0 has it, every
+  later frame (odd ones too) runs and presents on GPU0, nothing more is
+  submitted to GPU1, the AFR rule's decisions are still counted, the route
+  history has one change (frame 5, on to GPU0-only) and every present and
+  submit the game makes succeeds. GPU0-only and then a swapchain of a new
+  size: no stand-ins, no link, no host import made on GPU1. GPU0-only before
+  any GPU1 frame (the twin's first submit failing), no stand-in images, and
+  routing off: every frame on GPU0. Counter fix found by these tests: a
+  submit whose twin lane never ran (the twin's submit failed, the game's
+  batches replayed on the order queue) counted in `routedGpu1`; it now counts
+  in `routedGpu0` (a GPU1 frame whose twin lane ran and whose relays then
+  failed still counts in `routedGpu1`). `layer_logic_test`
+  (`testOwnerRuleMatchesCore`): the layer's frame rule equals the core's
+  owners at 1:1 with one warm-up frame (`core/afr/logical_owners.h`), 1000
+  frames. Mutation check (not in ctest, about 4 minutes):
+  `python3 -I layer/tests/owner_mutants.py`, 12 broken versions of the frame
+  rule, the frame boundary, the crossing, the fall back to GPU0 only and the
+  counters; 12 of 12 caught (2026-12-08).
 - `tests/submit_plan_test.cpp`: the plan alone on the simulated GPUs: a
   random game (1-3 submits per frame, binary chains, a timeline across
   frames, fence-only submits, submits without signals, acquire and present),

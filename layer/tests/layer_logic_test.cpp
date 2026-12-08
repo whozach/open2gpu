@@ -11,6 +11,7 @@
 #include "twin_content.h"
 #include "frame_track.h"
 #include "twin_plan.h"
+#include "afr/logical_owners.h"  // core: the owner rule the other front ends use
 
 #include <cstddef>
 #include <cstdint>
@@ -120,6 +121,30 @@ void testRouting() {
     CHECK(many.counts().wouldGpu0 == 1500 && many.counts().wouldGpu1 == 1500);
     CHECK(many.counts().forwardedGpu0 == 3000);  // stub: everything still goes to GPU0
     CHECK(many.counts().submits == many.counts().wouldGpu0 + many.counts().wouldGpu1);
+}
+
+// The layer's frame rule is the core's owner rule at 1:1 with one warm-up frame
+// (core/afr/logical_owners.h, docs/logical-owner-mode.md): frame 0 on GPU0, then N % 2. Without
+// a twin every frame is GPU0's, as the core's broadcast owner.
+void testOwnerRuleMatchesCore() {
+    gTest = "routing: the layer's frame rule = the core's owners at 1:1";
+    RoutingTable afr(true), none(false);
+    o2g::core::FrameOwners owners(o2g::core::OwnerMode::Afr, {1, 1}, 1),
+        logical(o2g::core::OwnerMode::Logical, {1, 1}, 1), bc(o2g::core::OwnerMode::Broadcast, {1, 1}, 1);
+    o2g::core::FrameRouter router(2);
+    int bad = 0;
+    for (uint64_t f = 0; f < 1000; ++f) {
+        owners.startFrame(f), logical.startFrame(f), bc.startFrame(f);
+        const uint32_t layerGpu = afr.target() == Gpu::Gpu1 ? 1u : 0u;
+        bad += layerGpu != owners.owner() || layerGpu != logical.owner() || layerGpu != router.deviceFor(f);
+        bad += (none.target() == Gpu::Gpu1 ? 1u : 0u) != bc.owner();
+        // the frame's actions go to its owner: the route the core gives for an action
+        bad += owners.route(true) != (f == 0 ? o2g::core::kOnBoth : (layerGpu ? o2g::core::kOnGpu1 : o2g::core::kOnGpu0));
+        afr.recordPresent();
+        none.recordPresent();
+    }
+    CHECK(bad == 0);
+    CHECK(afr.counts().frame == 1000);
 }
 
 void testSwapchainBook() {
@@ -1104,6 +1129,7 @@ int main() {
     testGateEnv();
     testGateEngines();
     testRouting();
+    testOwnerRuleMatchesCore();
     testSwapchainBook();
     testTwinPlan();
     testChainCopy();

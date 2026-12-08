@@ -170,8 +170,9 @@ refused by `buildTitle`, the same stream in AFR mode builds an entry with the
 detector's numbers. Mutation check: `core/tests/logical_owner_mutants.py`
 (ctest `o2g_logical_owner_mutants`, label `mutants`), 36 mutants.
 
-Not built: the Vulkan layer and the D3D12 build do not call it yet (the
-layer's routing is frame N on GPU N % 2, no warm-up, no split).
+Not built: the Vulkan layer and the D3D12 build do not call it yet. The
+layer's routing is frame N on GPU N % 2 (no split setting); `layer_logic_test`
+checks that this is the core's owner rule at 1:1 with one warm-up frame.
 
 ## Who builds what
 

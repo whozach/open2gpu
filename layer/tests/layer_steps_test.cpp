@@ -2,6 +2,7 @@
 // and a fake driver that log every call (tests/fake_env.h). No Vulkan loader,
 // no GPU driver. SPDX-License-Identifier: MIT
 #include "fake_env.h"
+#include "routing.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -2341,6 +2342,192 @@ void testLogLines() {
     rmdir(dir);
 }
 
+// Per frame: which GPU ran each of the frame's two batches (A, B) and whether its present
+// crossed (a link copy-out after the frame's work and before its present), from the simulated
+// GPUs' event list.
+struct FrameOwner {
+    int gpuA = -1, gpuB = -1;
+    bool crossed = false;
+};
+std::vector<FrameOwner> frameOwners(const RouteRun& r, int frames) {
+    std::map<int, std::deque<uint64_t>> runs;
+    std::vector<uint64_t> presentAt, copyOut;
+    for (const sim::Event& e : r.ev) {
+        if (e.kind != sim::Event::Run) continue;
+        if (e.tag >= 0) runs[e.tag].push_back(e.time);
+        if (e.queue == fake::kPresentQueue) presentAt.push_back(e.time);
+        if (e.queue == 10 && r.copyOutCbs.count(e.tag)) copyOut.push_back(e.time);
+    }
+    std::vector<FrameOwner> out(static_cast<size_t>(frames));
+    std::vector<uint64_t> doneB(static_cast<size_t>(frames), 0);
+    for (int f = 0; f < frames; ++f) {
+        const int k = f % 3;
+        for (int j = 0; j < 2; ++j) {
+            int g = r.gameCb[k].size() > size_t(j) ? r.gameCb[k][j] : -1;
+            int t = r.twinCb[k].size() > size_t(j) ? r.twinCb[k][j] : -1;
+            auto& rg = runs[g];
+            auto& rt = runs[t];
+            bool twin = !rt.empty() && (rg.empty() || rt.front() < rg.front());
+            auto& q = twin ? rt : rg;
+            if (q.empty()) continue;  // stays -1: the batch never ran
+            (j ? out[f].gpuB : out[f].gpuA) = twin ? 1 : 0;
+            if (j) doneB[f] = q.front();
+            q.pop_front();
+        }
+    }
+    for (int f = 0; f < frames && size_t(f) < presentAt.size(); ++f) {
+        const uint64_t after = std::max(doneB[f], f ? presentAt[f - 1] : 0);
+        for (uint64_t t : copyOut) out[f].crossed |= t > after && t < presentAt[f];
+    }
+    return out;
+}
+
+size_t queueSubmits(const RouteRun& r, const char* prefix) {
+    return size_t(std::count_if(r.submits.begin(), r.submits.end(),
+                                [&](const std::string& l) { return l.rfind(prefix, 0) == 0; }));
+}
+
+// The frame owner through a whole run, and the device going GPU0-only part way: every frame's
+// batches run on the frame's owner (frame N on GPU N % 2: the layer's RoutingTable, the core's
+// FrameRouter with 1:1); exactly GPU1's frames cross; after a fall back to GPU0 only every later
+// frame (odd ones too) runs and presents on GPU0, nothing more is submitted or made on GPU1 (not
+// at a new swapchain either), the AFR rule's decisions go on being counted, and the game sees
+// every submit and present succeed.
+void testFrameOwners() {
+    const int frames = 12;
+    auto ownersAre = [&](const std::vector<FrameOwner>& o, const std::function<int(int)>& gpuOf,
+                         const std::function<bool(int)>& crossedAt) {
+        int bad = 0;
+        for (int f = 0; f < frames && size_t(f) < o.size(); ++f)
+            if (o[f].gpuA != gpuOf(f) || o[f].gpuB != gpuOf(f) || o[f].crossed != crossedAt(f)) {
+                if (bad++ < 4)
+                    std::fprintf(stderr, "  frame %d: A on GPU%d, B on GPU%d, crossed %d (expected GPU%d, %d)\n", f,
+                                 o[f].gpuA, o[f].gpuB, int(o[f].crossed), gpuOf(f), int(crossedAt(f)));
+            }
+        CHECK(o.size() == size_t(frames) && bad == 0);
+    };
+    auto allSuccess = [](const RouteRun& r) {
+        bool ok = r.presentResults.size() == size_t(frames) && r.submitErrors.empty();
+        for (VkResult pr : r.presentResults) ok &= pr == VK_SUBOPTIMAL_KHR;  // the fake driver's own result
+        return ok;
+    };
+
+    // GPU1's submits per GPU1 frame on its queue (Q10): A, B and the link's; the link's layout
+    // set-up at swapchain creation goes first
+    gTest = "frame owners: submits on GPU1 per GPU1 frame";
+    gOpt = {};
+    RouteRun base = runRoute(frames);
+    checkClean(base);
+    const size_t q10 = queueSubmits(base, "Q10 ");
+    CHECK(q10 > 1 && (q10 - 1) % (frames / 2) == 0);
+    const int perGpu1Frame = int((q10 - 1) / (frames / 2));
+    CHECK(perGpu1Frame >= 3);  // A, B, at least one of the link's
+
+    for (int submit2 = 0; submit2 < 2; ++submit2)
+        for (unsigned seed = 1; seed <= 6; ++seed) {
+            const std::string sd = ", seed " + std::to_string(seed) + (submit2 ? ", vkQueueSubmit2" : "");
+            gTest = "frame owners: frame N on GPU N % 2, GPU1 frames cross" + sd;
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.submit2 = submit2;
+            RouteRun r = runRoute(frames);
+            checkClean(r);
+            o2g::layer::RoutingTable rule(true);  // the layer's own rule, frame by frame
+            std::vector<int> want;
+            for (int f = 0; f < frames; ++f, rule.recordPresent()) want.push_back(int(rule.target()));
+            for (int f = 0; f < frames; ++f) CHECK(want[f] == f % 2);
+            ownersAre(frameOwners(r, frames), [&](int f) { return want[f]; }, [&](int f) { return want[f] == 1; });
+            CHECK(r.info.frame == uint64_t(frames) && r.info.crossings == uint64_t(frames / 2));
+            CHECK(allSuccess(r));
+
+            // the link fails at the third GPU1 frame (frame 5): frames 1 and 3 crossed, frame 5 ran
+            // on GPU1 and is shown as GPU0 has it, then GPU0 only for good
+            gTest = "frame owners: the link fails at frame 5 -> GPU0 only from there" + sd;
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.submit2 = submit2;
+            gOpt.failSubmitOnQueue = 10;
+            gOpt.failSubmitSkip = 1 + 2 * perGpu1Frame + 2;  // set-up, frames 1 and 3, frame 5's A and B
+            r = runRoute(frames);
+            checkClean(r);
+            CHECK(r.info.routeState == 2 && contains(r.info.routeNote, "the link failed"));
+            CHECK(histIs(r.hist, 1, 1, 2, 1) && changeIs(r.hist, 0, 5, 1, 2));
+            ownersAre(frameOwners(r, frames), [](int f) { return f <= 5 ? f % 2 : 0; },
+                      [](int f) { return f == 1 || f == 3; });
+            CHECK(r.info.crossings == 2 && r.info.crossSkipped == 1 && r.info.linkCopies == 2);
+            CHECK(r.info.routedGpu1 == 6 && r.info.routedGpu0 == uint64_t(2 * frames - 6));
+            // the AFR rule's decision is still made for every frame (and the transfer queue's)
+            CHECK(r.info.submitsWouldGpu1 == base.info.submitsWouldGpu1);
+            checkStrict(r, frames, 3, 2);
+            CHECK(allSuccess(r));
+            // presented from GPU0 only, on the game's queue and swapchain
+            CHECK(countLines(r.v.driverLog, "QueuePresentKHR Q0 ") == size_t(frames) &&
+                  countLines(r.v.driverLog, "QueuePresentKHR") == size_t(frames));
+            // nothing on GPU1's queue after frame 5's failed link submit
+            CHECK(queueSubmits(r, "Q10 ") == size_t(1 + 2 * perGpu1Frame + 2));
+        }
+
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        const std::string sd = ", seed " + std::to_string(seed);
+        // GPU0 only, then the game makes a swapchain of a new size: no new stand-ins, no new
+        // link, no host memory import, nothing submitted on GPU1
+        gTest = "frame owners: GPU0 only, then a new swapchain -> nothing made on GPU1" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 3;  // set-up; frame 1: A and B on GPU1, the link's first submit fails
+        gOpt.recreateAt = 7;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.recreations == 1 && r.info.routeState == 2 && changeIs(r.hist, 0, 1, 1, 2));
+        ownersAre(frameOwners(r, frames), [](int f) { return f == 1 ? 1 : 0; }, [](int) { return false; });
+        CHECK(countLines(r.v.driverLog, "CreateImage D1 640x360") == 3 && countLines(r.v.driverLog, "CreateImage D1") == 3);
+        CHECK(countLines(r.v.driverLog, "CreateBuffer D1") == 1 &&
+              countLines(r.v.driverLog, "AllocateMemory D1 type=2 host") == 1);
+        CHECK(r.info.crossings == 0 && r.info.linkReuses == 0);
+        CHECK(queueSubmits(r, "Q10 ") == 3);  // set-up, frame 1's A and B (the failed submit is not logged)
+        CHECK(E.images.empty() && E.memory.empty() && E.buffers.empty());  // all gone after teardown
+        checkStrict(r, frames, 1, 0);
+        CHECK(allSuccess(r));
+
+        // GPU0 only before any GPU1 frame ran (the twin's first submit fails): every frame on GPU0
+        gTest = "frame owners: the twin's first submit fails -> every frame on GPU0" + sd;
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.failSubmitOnQueue = 10;
+        gOpt.failSubmitSkip = 1;
+        r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 2);
+        ownersAre(frameOwners(r, frames), [](int) { return 0; }, [](int) { return false; });
+        // the failed submit was replayed on GPU0's order queue: counted where its work went
+        CHECK(r.info.routedGpu1 == 0 && r.info.routedGpu0 == uint64_t(2 * frames) && r.info.crossings == 0);
+        CHECK(allSuccess(r));
+    }
+
+    // GPU0 only from the swapchain on (no stand-ins): every frame on GPU0, nothing crosses
+    gTest = "frame owners: no stand-in images -> every frame on GPU0";
+    gOpt = {};
+    gOpt.failImageOnDevice = 1;
+    RouteRun r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 2);
+    ownersAre(frameOwners(r, frames), [](int) { return 0; }, [](int) { return false; });
+    CHECK(queueSubmits(r, "Q10 ") == 0);
+    CHECK(allSuccess(r));
+
+    // routing off (no timeline semaphores): the game's submits as they are, every frame on GPU0
+    gTest = "frame owners: routing off -> every frame on GPU0";
+    gOpt = {};
+    gOpt.timeline = false;
+    r = runRoute(frames);
+    checkClean(r);
+    CHECK(r.info.routeState == 0 && r.info.crossings == 0 && r.info.routedGpu1 == 0);
+    CHECK(queueSubmits(r, "Q10 ") == 0);
+    CHECK(allSuccess(r));
+    gOpt = {};
+}
+
 int main() {
     if (!L.open(O2G_LAYER_PATH)) {
         std::fprintf(stderr, "cannot open the layer: %s\n", dlerror());
@@ -2360,6 +2547,7 @@ int main() {
     testLinkExtensions();
     testRouting();
     testPresentPath();
+    testFrameOwners();
     testFailedGpu0Submit();
     testFormats();
     std::printf("layer_steps_test: %d checks, %d failed\n", gChecks, gFailed);

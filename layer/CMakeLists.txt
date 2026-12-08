@@ -121,8 +121,8 @@ if(BUILD_TESTING)
   add_test(NAME layer_steps_realtwin COMMAND layer_steps_realtwin_test)
 
   # Pure logic (gate, routing, swapchain book, twin plan): no Vulkan at all.
-  add_executable(layer_logic_test tests/layer_logic_test.cpp)
-  target_include_directories(layer_logic_test PRIVATE src ${VULKAN_HEADERS_DIR})
+  add_executable(layer_logic_test tests/layer_logic_test.cpp ${O2G_CORE_DIR}/afr/logical_owners.cpp)
+  target_include_directories(layer_logic_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
   target_compile_options(layer_logic_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   target_link_libraries(layer_logic_test PRIVATE Threads::Threads)
   add_test(NAME layer_logic COMMAND layer_logic_test)

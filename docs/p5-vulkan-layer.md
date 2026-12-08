@@ -209,6 +209,9 @@ Details and test lists are in `layer/README.md`.
     minimising, out-of-date and device-lost results, link failure (GPU0-only)
     and core/link/teardown.h's order are tested. See layer/README.md,
     "Present path";
+  - frame owners per frame and the fall back to GPU0 only part way through a
+    run (`testFrameOwners`, layer/README.md): after it, every frame runs and
+    presents on GPU0 and nothing more is made or submitted on GPU1;
   - swapchain images and which ones the game holds;
   - present as the frame boundary.
 
