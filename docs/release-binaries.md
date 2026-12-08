@@ -55,10 +55,17 @@ that nothing is missed if it ever is. The components and their licences are in [
 - [ ] Every Qt module the app loads is available under the LGPL (not GPL-only): checked module by module
       (QtCore, QtGui, QtQml, QtQuick, QtQuick.Controls.Basic, QtQuick.Dialogs, QtNetwork).
 - [ ] The AppImage runtime and any other bundled tool: its licence checked and its text included.
+- [ ] No font is bundled today: the app asks for the Inter font and falls back to the system's font. If a
+      font is ever bundled, its licence text goes with it (Inter: SIL Open Font License 1.1).
 - [ ] `tools/app/packaging/appimage.sh` copies all of the above into the image.
 
 ## Compiled Vulkan layer (`.so`)
 
+- [ ] This repository's `LICENSE` (MIT) and `NOTICE`: the layer is Open2GPU's own code.
+- [ ] Its JSON manifest (`layer/VkLayer_open2gpu_afr.json`) in the same archive, with the library path it
+      names matching where the `.so` is installed.
+- [ ] The commit the layer reports (`O2G_SOURCE_COMMIT`, written at build time) is the release commit, not
+      `unknown` (a build from the source tarball takes it from the tarball's `COMMIT` file).
 - [ ] Vulkan-Headers under the MIT option: the MIT text with the binary.
 - [ ] Built against the system's libraries only, nothing linked statically that is not listed in THIRD-PARTY.md.
 

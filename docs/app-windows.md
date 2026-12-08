@@ -66,10 +66,10 @@ for section 4.
 | Zip with an embedded Python | A folder: python.org's embeddable Python, the PySide6 wheels, the app, and a small `open2gpu.cmd` | — (the user pins it themselves) | Free. A console window flashes unless `pythonw.exe` is used. | Fastest way to let testers try it |
 | PyInstaller or Nuitka, one-folder build | `Open2GPU.exe` with its own icon and name | Icon only | Free. Antivirus tools sometimes flag unsigned frozen Python apps. | Gives a real app name in the taskbar |
 | Inno Setup installer around the one-folder build | An installer, a Start-menu entry, an uninstaller | ✓ | Free | Recommended once the app starts games on Windows |
-| MSIX | A Store-style package | ✓ | Needs a code-signing certificate, which is paid. That is the project owner's decision. | Not now |
+| MSIX | A Store-style package | ✓ | Needs a code-signing certificate, which is paid. That is a separate decision, not part of this plan. | Not now |
 
 Code signing removes the SmartScreen warning on first start. It needs a paid certificate, so it is
-not part of this plan unless the project owner decides on it. Recommended path: a one-folder build with
+not part of this plan unless that is decided separately. Recommended path: a one-folder build with
 PyInstaller or Nuitka, then an Inno Setup installer around it. Both are free, and both can be
 built from Linux in a Windows VM or CI later. Nothing is built for Windows yet.
 
