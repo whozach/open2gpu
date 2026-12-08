@@ -13,7 +13,8 @@
 //    present is not crossed). A frame chosen for GPU0 keeps every later
 //    submit on GPU0, even one GPU1 could run.
 //
-// 2. Contents across frames. The layer records which images each command
+// 2. Contents across frames. The layer records which images (and buffers in
+//    device memory, under their own keys) each command
 //    buffer reads and writes (only the commands it understands). At submit
 //    it knows, per image, whether GPU0's and GPU1's copies are current:
 //    - a submit that would read an image whose copy on GPU1 is out of date
@@ -160,6 +161,19 @@ public:
     uint64_t keptCount() const {
         uint64_t n = 0;
         for (auto& [h, i] : imgs_) n += i.kept;
+        return n;
+    }
+    // The same, for the keys `pick` accepts (the layer keys buffers apart from images).
+    template <class P>
+    uint64_t tracked(P pick) const {
+        uint64_t n = 0;
+        for (auto& [h, i] : imgs_) n += pick(h);
+        return n;
+    }
+    template <class P>
+    uint64_t keptCount(P pick) const {
+        uint64_t n = 0;
+        for (auto& [h, i] : imgs_) n += i.kept && pick(h);
         return n;
     }
 

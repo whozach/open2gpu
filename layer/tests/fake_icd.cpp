@@ -31,6 +31,7 @@
 #include <vulkan/vk_icd.h>
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -361,7 +362,7 @@ bool waitOk(VkSemaphore s, uint64_t v) {
 // Only swapchain images hold a colour (set by a clear); only memory the fake
 // allocated itself (not imported host memory) has bytes behind it.
 struct Op {
-    enum Kind { Clear, ToBuffer, FromBuffer, ImageToImage, BufferToBuffer, Timestamp, QueryReset } kind = Clear;
+    enum Kind { Clear, ToBuffer, FromBuffer, ImageToImage, BufferToBuffer, Timestamp, QueryReset, Fill, Update } kind = Clear;
     uint64_t image = 0;   // the cleared image, the copy's image, or the destination of ImageToImage
     uint64_t source = 0;  // ImageToImage: the source image
     float colour[4] = {};
@@ -371,6 +372,9 @@ struct Op {
     VkBufferCopy copy{};
     uint64_t pool = 0;       // Timestamp, QueryReset: the query pool
     uint32_t query = 0, count = 0;
+    VkDeviceSize offset = 0, size = 0;  // Fill, Update: the range of `buffer` (size VK_WHOLE_SIZE: to its end)
+    uint32_t value = 0;                 // Fill: the 4-byte word
+    std::vector<uint8_t> bytes;         // Update: the bytes (copied when recorded, as the API does)
 };
 std::map<const void*, std::vector<Op>> gOps;             // per command buffer (under gObjLock)
 std::map<uint64_t, std::array<uint8_t, 4>> gImageBytes;            // swapchain image -> its texel bytes
@@ -382,6 +386,8 @@ std::map<uint64_t, VkDeviceSize> gBufferSize;            // buffer -> size
 std::map<uint64_t, std::pair<uint64_t, VkDeviceSize>> gBufferBind;  // buffer -> memory, offset
 std::map<uint64_t, std::pair<uint8_t*, VkDeviceSize>> gHostMem;  // imported host memory -> its bytes
 std::map<uint64_t, int> gOwner;                          // object -> the device (creation order) it belongs to
+std::map<uint64_t, bool> gBufferHostOk;                  // buffer -> created for host-allocation imports
+std::atomic<int> gBadBinds{0};                           // binds the API forbids (counted as misuse too)
 std::atomic<int> gMisuse{0};                             // commands that named another device's object
 uint64_t hkey(const void* p) { return reinterpret_cast<uint64_t>(p); }
 // The bytes behind a memory object (allocated by the fake, or imported host memory); null if none.
@@ -430,6 +436,22 @@ void runOps(VkCommandBuffer cb) {
                                               std::chrono::steady_clock::now().time_since_epoch()).count());
             for (uint32_t i = op.query; i < op.query + (op.kind == Op::Timestamp ? 1 : op.count) && i < q->second.size(); ++i)
                 q->second[i] = op.kind == Op::Timestamp ? std::make_pair(true, now) : std::make_pair(false, uint64_t(0));
+            continue;
+        }
+        if (op.kind == Op::Fill || op.kind == Op::Update) {  // bytes into a buffer whose memory has bytes
+            auto b = gBufferBind.find(op.buffer);
+            auto bs = gBufferSize.find(op.buffer);
+            if (b == gBufferBind.end() || bs == gBufferSize.end() || op.offset > bs->second) continue;
+            VkDeviceSize ms = 0;
+            uint8_t* m = memBytes(b->second.first, ms);
+            VkDeviceSize n = op.kind == Op::Update ? op.bytes.size()
+                             : op.size == VK_WHOLE_SIZE ? (bs->second - op.offset) & ~VkDeviceSize(3) : op.size;
+            n = std::min(n, bs->second - op.offset);
+            const VkDeviceSize at = b->second.second + op.offset;
+            if (!m || at + n > ms) continue;
+            if (op.kind == Op::Update) std::memcpy(m + at, op.bytes.data(), size_t(n));
+            else
+                for (VkDeviceSize i = 0; i + 4 <= n; i += 4) std::memcpy(m + at + i, &op.value, 4);
             continue;
         }
         if (op.kind == Op::BufferToBuffer) {  // bytes between two buffers whose memory has bytes
@@ -712,8 +734,13 @@ VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice, VkDeviceMemory m, const VkAlloca
     }
     delete reinterpret_cast<uint64_t*>(m);
 }
-VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) {
+void checkBind(VkDevice dev, uint64_t obj, uint64_t mem, bool hostOk);
+VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice dev, VkImage i, VkDeviceMemory m, VkDeviceSize) {
     logCall("BindImageMemory");
+    if (execMode()) {  // no image here is made for host-allocation imports
+        std::lock_guard<std::mutex> lk(gObjLock);
+        checkBind(dev, hkey(i), hkey(m), false);
+    }
     return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo*) {
@@ -769,6 +796,12 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice dev, const VkBufferCreateIn
         std::lock_guard<std::mutex> lk(gObjLock);
         gBufferSize[hkey(b)] = ci->size;
         gOwner[hkey(b)] = ownerId(dev);
+        bool hostOk = false;
+        for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p; p = p->pNext)
+            if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO)
+                hostOk = hostOk || (reinterpret_cast<const VkExternalMemoryBufferCreateInfo*>(p)->handleTypes &
+                                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT);
+        gBufferHostOk[hkey(b)] = hostOk;
     }
     gBuffers++;
     *out = reinterpret_cast<VkBuffer>(b);
@@ -782,6 +815,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice, VkBuffer b, const VkAllocatio
         std::lock_guard<std::mutex> lk(gObjLock);
         gBufferSize.erase(hkey(b));
         gBufferBind.erase(hkey(b));
+        gBufferHostOk.erase(hkey(b));
         gOwner.erase(hkey(b));
     }
     delete reinterpret_cast<uint64_t*>(b);
@@ -797,10 +831,20 @@ VKAPI_ATTR void VKAPI_CALL GetBufferMemoryRequirements(VkDevice, VkBuffer b, VkM
     r->alignment = 256;
     r->memoryTypeBits = 3;
 }
-VKAPI_ATTR VkResult VKAPI_CALL BindBufferMemory(VkDevice, VkBuffer b, VkDeviceMemory m, VkDeviceSize off) {
+// EXEC: a bind the API forbids is counted as misuse: an object of another device, or imported
+// host memory under a buffer not created for that handle type (VUID-vkBindBufferMemory-memory-02985).
+void checkBind(VkDevice dev, uint64_t obj, uint64_t mem, bool hostOk) {
+    auto o = gOwner.find(obj), m = gOwner.find(mem);
+    const int d = ownerId(dev);
+    const bool bad = (o != gOwner.end() && o->second != d) || (m != gOwner.end() && m->second != d) ||
+                     (gHostMem.count(mem) && !hostOk);
+    if (bad) gBadBinds++, gMisuse++;
+}
+VKAPI_ATTR VkResult VKAPI_CALL BindBufferMemory(VkDevice dev, VkBuffer b, VkDeviceMemory m, VkDeviceSize off) {
     logCall("BindBufferMemory");
     if (execMode()) {
         std::lock_guard<std::mutex> lk(gObjLock);
+        checkBind(dev, hkey(b), hkey(m), gBufferHostOk[hkey(b)]);
         gBufferBind[hkey(b)] = {hkey(m), off};
     }
     return VK_SUCCESS;
@@ -809,6 +853,12 @@ VKAPI_ATTR VkResult VKAPI_CALL MapMemory(VkDevice, VkDeviceMemory m, VkDeviceSiz
                                          void** out) {
     logCall("MapMemory");
     std::lock_guard<std::mutex> lk(gObjLock);
+    auto h = gHostMem.find(hkey(m));
+    if (h != gHostMem.end()) {  // imported host memory: its own pages
+        if (off > h->second.second) return VK_ERROR_MEMORY_MAP_FAILED;
+        *out = h->second.first + off;
+        return VK_SUCCESS;
+    }
     auto it = gBacking.find(hkey(m));
     if (it == gBacking.end() || off > it->second.size() || gDeviceLocalMem.count(hkey(m))) return VK_ERROR_MEMORY_MAP_FAILED;
     *out = it->second.data() + off;
@@ -972,6 +1022,34 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuf
         gOps[cb].push_back(op);
     }
 }
+VKAPI_ATTR void VKAPI_CALL CmdFillBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size,
+                                         uint32_t value) {
+    logCall("CmdFillBuffer");
+    if (!execMode()) return;
+    std::lock_guard<std::mutex> lk(gObjLock);
+    if (!sameDevice(cb, {hkey(dst)})) return;
+    Op op;
+    op.kind = Op::Fill;
+    op.buffer = hkey(dst);
+    op.offset = off;
+    op.size = size;
+    op.value = value;
+    gOps[cb].push_back(op);
+}
+VKAPI_ATTR void VKAPI_CALL CmdUpdateBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size,
+                                           const void* data) {
+    logCall("CmdUpdateBuffer");
+    if (!execMode()) return;
+    std::lock_guard<std::mutex> lk(gObjLock);
+    if (!sameDevice(cb, {hkey(dst)})) return;
+    Op op;
+    op.kind = Op::Update;
+    op.buffer = hkey(dst);
+    op.offset = off;
+    const auto* p = static_cast<const uint8_t*>(data);
+    op.bytes.assign(p, p + size_t(size));
+    gOps[cb].push_back(op);
+}
 // Swapchains: three images, handed out in turn. No surface or memory behind them.
 struct Swapchain {
     uint64_t images[3];
@@ -1116,6 +1194,8 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char*
         {"vkCmdCopyImageToBuffer", FN(CmdCopyImageToBuffer)},
         {"vkCmdCopyBufferToImage", FN(CmdCopyBufferToImage)},
         {"vkCmdCopyBuffer", FN(CmdCopyBuffer)},
+        {"vkCmdFillBuffer", FN(CmdFillBuffer)},
+        {"vkCmdUpdateBuffer", FN(CmdUpdateBuffer)},
         {"vkCmdCopyImage", FN(CmdCopyImage)},
         {"vkMapMemory", FN(MapMemory)},
         {"vkUnmapMemory", FN(UnmapMemory)},

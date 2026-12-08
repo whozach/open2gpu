@@ -13,6 +13,7 @@
 #include "twin_plan.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -577,6 +578,11 @@ void testJsonDump() {
     ci.memoryNotMirrored = 6;
     ci.liveTwinImages = 7;
     ci.liveTwinMemory = 8;
+    ci.buffersMirrored = 9;
+    ci.buffersNotMirrored = 10;
+    ci.memoryShared = 12;
+    ci.liveTwinBuffers = 13;
+    static_assert(sizeof(O2gAfrContentInfo) == 2 * 4 + 8 * 8 + 160 + 4 * 8, "O2gAfrContentInfo changed: update json_dump.h");
     std::snprintf(ci.note, sizeof ci.note, "on; \"q\"\n");
     const std::string jt = o2g::layer::dumpJson(c, &ii, &di, &h, "abc", &ci);
     JsonReader rt(jt);
@@ -584,7 +590,9 @@ void testJsonDump() {
           rt.flat["device.content.cmdsBlocked"] == "11" && rt.flat["device.content.imagesMirrored"] == "3" &&
           rt.flat["device.content.imagesNotMirrored"] == "4" && rt.flat["device.content.memoryMirrored"] == "5" &&
           rt.flat["device.content.memoryNotMirrored"] == "6" && rt.flat["device.content.liveTwinImages"] == "7" &&
-          rt.flat["device.content.liveTwinMemory"] == "8" && rt.flat["device.content.note"] == "on; \"q\"\n" &&
+          rt.flat["device.content.liveTwinMemory"] == "8" && rt.flat["device.content.buffersMirrored"] == "9" &&
+          rt.flat["device.content.buffersNotMirrored"] == "10" && rt.flat["device.content.memoryShared"] == "12" &&
+          rt.flat["device.content.liveTwinBuffers"] == "13" && rt.flat["device.content.note"] == "on; \"q\"\n" &&
           rt.flat["build.commit"] == "abc");
     CHECK(jt.find("],\"content\":{\"enabled\":1,\"cmdsReplayed\":132,") != std::string::npos &&
           jt.find("\"content\"") > jt.find("\"routeChanges\""));  // after the route history
@@ -597,7 +605,7 @@ void testJsonDump() {
 
     // per-frame routing: after the content section, every field, absent when not given
     gTest = "json dump: frames";
-    static_assert(sizeof(O2gAfrFrameInfo) == 11 * 8, "O2gAfrFrameInfo changed: update json_dump.h");
+    static_assert(sizeof(O2gAfrFrameInfo) == 13 * 8, "O2gAfrFrameInfo changed: update json_dump.h");
     CHECK(o2g::layer::dumpJson(c, &ii, &di, &h, nullptr, &ci).find("\"frames\"") == std::string::npos);
     O2gAfrFrameInfo fr{};
     uint64_t fv = 100;
@@ -780,6 +788,91 @@ void testTwinContent() {
     CHECK(book.image(5, why) == 99);
     book.swap[6] = 98;
     CHECK(book.image(6, why) == 98);
+    // an image in shared host memory: GPU writes there would be read-backs, so no twin use
+    book.swap.erase(5);
+    book.memory[7].mapped = false;
+    book.memory[7].shared = true;
+    CHECK(book.image(5, why) == 0 && why == "an image in host memory");
+}
+
+// Build-order step 2 (src/twin_content.h): buffers, shared
+// host memory, buffer write ranges, and buffer keys in the content tracker.
+void testTwinBuffers() {
+    gTest = "twin buffers: shareable memory";
+    VkPhysicalDeviceMemoryProperties a{};
+    a.memoryTypeCount = 5;
+    a.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
+    a.memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1};
+    a.memoryTypes[2] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0};  // resizable BAR: step 7
+    a.memoryTypes[3] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 1};  // not coherent
+    a.memoryTypes[4] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 1};
+    CHECK(!shareableType(a, 0) && shareableType(a, 1) && !shareableType(a, 2) && !shareableType(a, 3) &&
+          shareableType(a, 4));
+    CHECK(!shareableType(a, 5) && !shareableType(a, 999));  // past the count
+    a.memoryTypes[1].propertyFlags |= VK_MEMORY_PROPERTY_PROTECTED_BIT;
+    CHECK(!shareableType(a, 1));
+
+    gTest = "twin buffers: host page sizes";
+    CHECK(hostShareSize(1, 4096) == 4096 && hostShareSize(4096, 4096) == 4096 && hostShareSize(4097, 4096) == 8192);
+    CHECK(hostShareSize(100000, 65536) == 131072);
+    CHECK(hostShareSize(0, 4096) == 0 && hostShareSize(10, 0) == 0 && hostShareSize(10, 3000) == 0);  // empty, bad
+    CHECK(hostShareSize(~VkDeviceSize(0) - 10, 4096) == 0);  // would overflow
+    CHECK(hostShareSize(~VkDeviceSize(0) - 4095, 4096) == ~VkDeviceSize(0) - 4095);  // the largest that fits
+
+    gTest = "twin buffers: write ranges";
+    CHECK(bufferWrite(1024, 0, 1024) == BufWrite::Whole && bufferWrite(1024, 0, VK_WHOLE_SIZE) == BufWrite::Whole);
+    CHECK(bufferWrite(1024, 0, 2048) == BufWrite::Whole);  // more than the buffer (not valid, but all of it)
+    CHECK(bufferWrite(1024, 0, 1020) == BufWrite::Part && bufferWrite(1024, 4, VK_WHOLE_SIZE) == BufWrite::Part &&
+          bufferWrite(1024, 4, 1020) == BufWrite::Part);
+    CHECK(bufferWrite(0, 0, 4) == BufWrite::Whole);  // an unknown size (0) is covered by any write from 0
+
+    gTest = "twin buffers: keys";
+    CHECK(bufferKey(0x1234) != 0x1234 && isBufferKey(bufferKey(0x1234)) && !isBufferKey(0x1234) &&
+          bufferKey(bufferKey(0x1234)) == 0x1234);
+    CHECK(bufferKey(0x55aa00001000ull) != 0x55aa00001000ull);  // a pointer-like handle: images and buffers apart
+
+    gTest = "twin buffers: book";
+    ContentBook book;
+    std::string why;
+    CHECK(book.buffer(0, why) == 0 && why == "a null buffer");
+    CHECK(book.buffer(5, why) == 0 && why == "a buffer without a twin");
+    book.buffers[5] = ContentBook::Buffer{50, 0, false, 256};
+    CHECK(book.buffer(5, why) == 0 && why == "a buffer whose twin is not bound to memory");
+    CHECK(!book.tracked(5) && !book.inHostMemory(5) && book.bufferSize(5) == 256 && book.bufferSize(6) == 0);
+    book.buffers[5] = ContentBook::Buffer{50, 7, true, 256};
+    CHECK(book.buffer(5, why) == 0 && why == "a buffer in memory without a twin");
+    CHECK(!book.tracked(5) && !book.inHostMemory(5));
+    book.memory[7] = ContentBook::Memory{70, 4096, 0, false};
+    why.clear();
+    CHECK(book.buffer(5, why) == 50 && why.empty() && book.tracked(5) && !book.inHostMemory(5));
+    book.memory[7].mapped = true;  // device memory the CPU maps (not shared): no twin use
+    CHECK(book.buffer(5, why) == 0 && why == "a buffer in memory the CPU writes (mapped)");
+    book.memory[7].shared = true;  // shared pages: the CPU's bytes are on both GPUs
+    why.clear();
+    CHECK(book.buffer(5, why) == 50 && why.empty() && book.inHostMemory(5) && !book.tracked(5));
+    CHECK(!book.tracked(6) && !book.inHostMemory(6));
+
+    gTest = "twin buffers: tracked contents";
+    ContentTracker t;
+    const uint64_t img = 0xA, buf = bufferKey(0xA);  // the same handle value as an image and as a buffer
+    CmdUses up, rd;
+    up.uses = {{buf, Use::Write}};
+    rd.uses = {{buf, Use::Read}, {img, Use::Read}};
+    t.ran(1, {&up});  // the buffer's update ran on GPU0 only
+    CHECK(t.stale(1, {&rd}) == buf && t.validOn(1, img) && !t.validOn(1, buf) && t.stale(0, {&rd}) == 0);
+    t.ran(3, {&up});  // on both
+    CHECK(t.stale(1, {&rd}) == 0);
+    t.endFrame();  // written first in that frame: per-frame
+    CHECK(t.keptCount() == 0);
+    t.ran(2, {&rd});
+    t.endFrame();  // read first in the next: kept
+    CHECK(t.tracked() == 2 && t.tracked(isBufferKey) == 1 && t.tracked([](uint64_t k) { return !isBufferKey(k); }) == 1);
+    CHECK(t.keptCount() == 2 && t.keptCount(isBufferKey) == 1);
+    CHECK(t.wantsBoth(0, {&up}, false));  // a write to a kept buffer runs on both GPUs
+    t.forget(buf);
+    CHECK(t.tracked(isBufferKey) == 0 && t.tracked() == 1);
 }
 
 // RouteHistory (src/route_history.h): set-up before the start, the start,
@@ -1018,6 +1111,7 @@ int main() {
     testGameExtensions();
     testJsonDump();
     testTwinContent();
+    testTwinBuffers();
     testFrameTrack();
     testRouteHistory();
     testLogLine();

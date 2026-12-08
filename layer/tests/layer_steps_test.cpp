@@ -1425,7 +1425,8 @@ void checkJsonDump(const RouteRun& r) {
     // per-frame routing closes it: one submit per frame here, so nothing moved, held or split;
     // without the content switch nothing is broadcast or tracked
     CHECK(j.find("\"framesMoved\":0,\"framesSplit\":0,\"submitsHeld\":0,\"cmdBuffersCaughtUp\":0,\"broadcasts\":0,"
-                 "\"warmupBroadcasts\":0,\"staleGpu1\":0,\"staleGpu0\":0,\"imagesTracked\":0,\"imagesKept\":0}}") !=
+                 "\"warmupBroadcasts\":0,\"staleGpu1\":0,\"staleGpu0\":0,\"imagesTracked\":0,\"imagesKept\":0,"
+                 "\"buffersTracked\":0,\"buffersKept\":0}}") !=
           std::string::npos);
     CHECK(jsonHas(j, "instance", "gate", "0,") && jsonHas(j, "instance", "gpusShown", "1,"));
     CHECK(jsonHas(j, "counters", "liveDevices", "1,"));

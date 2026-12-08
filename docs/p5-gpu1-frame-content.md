@@ -145,8 +145,8 @@ data]**.
   hand-off. It signals the game's semaphores and fence after GPU1's work.
   A frame whose twin command buffer is blocked is submitted to GPU0
   unchanged (the routing's fallback) **[built]**.
-- **Barriers**: replayed with translated images. They block on buffer
-  barriers (buffers have no twins yet), on a `pNext` chain, and on a
+- **Barriers**: replayed with translated images and buffers. They block on
+  a buffer or image without a twin, on a `pNext` chain, and on a
   queue-family ownership transfer **[built]**. Supporting transfers needs
   both halves (release and acquire) on GPU1 in the same frame, which holds
   if every queue's work for a frame goes to the same GPU.
@@ -171,11 +171,11 @@ data]**.
 | Kind | Where the bytes are | What GPU1 needs | Plan |
 |---|---|---|---|
 | push constants, `vkCmdUpdateBuffer`, `vkCmdPushDescriptorSet` | inline in the command | nothing extra (replayed with the command) | replay; push descriptors translate their handles |
-| staging uploads (host-visible, not device-local memory, then a copy command) | system RAM | the same bytes | import the game's host-visible memory into **both** devices. The layer allocates the pages itself and imports them into the game's device and the twin (`docs/link-paired-alloc.md` section 2, `PairedHostHeap`: one mmap in both GPUs, 0 bad words of 786,436 **[measured]**). The copy then reads the same bytes on either GPU, and no CPU write needs repeating. GPU1 reads them over its x4 link (host→GPU1 bandwidth **not measured**) |
+| staging uploads (host-visible, not device-local memory, then a copy command) | system RAM | the same bytes | **[built on the test driver, section 13]** import the game's host-visible memory into **both** devices. The layer allocates the pages itself and imports them into the game's device and the twin (`docs/link-paired-alloc.md` section 2, `PairedHostHeap`: one mmap in both GPUs, 0 bad words of 786,436 **[measured]**). The copy then reads the same bytes on either GPU, and no CPU write needs repeating. GPU1 reads them over its x4 link (host→GPU1 bandwidth **not measured**) |
 | persistently mapped device-local + host-visible memory (resizable BAR rings for constants) | GPU0's VRAM | a copy in GPU1's VRAM | the CPU writes GPU0's VRAM directly, and coherent memory gives no flush ranges. Options: (a) hide device-local + host-visible types, so the game uses host memory (shared as above, at some GPU0 cost); (b) track written pages (write protection or a shadow compare) and copy the ranges. An unranged copy is ruinous: a 4 MB ring mapped 200 times a frame is 800 MB per frame, 132 GB/s at 165 fps **[calc; failure mode in `docs/dxvk-unmirrored.md` item 3]**. Decide after measuring a real game's use (build order step 7) |
 | descriptor writes, including update-after-bind | CPU calls | the twin set updated with twin handles | repeat each update call on the twin set at the time of the call. Update-after-bind is then covered: the update is a CPU call before the submit, and the layer sees it |
 | buffer device addresses stored in memory (bindless, GPU-driven) | buffers written by CPU or GPU | the **same address** on GPU1 | paired allocations: the game's allocation gets `DEVICE_ADDRESS_CAPTURE_REPLAY` and the twin replays its opaque address. 48/48 buffer addresses were equal on both GPUs, both directions **[measured: `docs/link-paired-alloc.md` section 1]**. Rules from there: never a capture/replay allocation on one GPU only; a failed replay makes **every** later allocation on that device fail until freed; a game (or capture tool) that uses capture/replay itself conflicts. Not built in the layer |
-| one-off uploads and level loads after the first frame | a submit routed to one GPU | the same contents on both | *upload-once* **[built for images, section 11]**: every submit runs on both GPUs until the first present (warm-up). After it, a submit runs on both when it writes an image whose contents live across frames ("kept": read in a frame before that frame wrote it), and, in a GPU1 frame, when it writes an image not yet seen to be per-frame. A submit GPU1 cannot record (for example a copy from a buffer, as buffers have no twins yet) runs on GPU0 only; GPU1's copy of what it writes is then out of date, and a later submit that reads it stays on GPU0 |
+| one-off uploads and level loads after the first frame | a submit routed to one GPU | the same contents on both | *upload-once* **[built for images, section 11]**: every submit runs on both GPUs until the first present (warm-up). After it, a submit runs on both when it writes an image whose contents live across frames ("kept": read in a frame before that frame wrote it), and, in a GPU1 frame, when it writes an image not yet seen to be per-frame. Buffers in device memory follow the same rule **[built, section 13]**. A submit GPU1 cannot record (for example one with a read-back into host memory) runs on GPU0 only; GPU1's copy of what it writes is then out of date, and a later submit that reads it stays on GPU0 |
 
 ## 7. Bytes that must cross PCIe per frame
 
@@ -240,10 +240,10 @@ cross-frame state at a cost, or ran a game written to avoid it.
    unknown command stops the content path. The test driver gained
    per-device ownership checks, image copies and a log of presented
    colours (first slice, section 10).
-2. Buffers, buffer copies, `vkCmdUpdateBuffer`, `vkCmdFillBuffer`. Host
-   memory shared by both devices for host-visible allocations. Warm-up:
-   every submit runs on both GPUs until the first present. Test: a staged
-   texture upload shows on GPU1's frames.
+2. **[built, section 13]** Buffers, buffer copies, `vkCmdUpdateBuffer`,
+   `vkCmdFillBuffer`. Host memory shared by both devices for host-visible
+   allocations. Warm-up: every submit runs on both GPUs until the first
+   present. Test: a staged texture upload shows on GPU1's frames.
 3. Per-command-buffer state and translation without the device lock.
    Measure the double-recording cost (commands per second, with and
    without the switch).
@@ -270,10 +270,8 @@ cross-frame state at a cost, or ran a game written to avoid it.
 8. Several queues (per-frame routing for one queue is built, section 11),
    secondary command buffers, events, queries per GPU.
 
-Next by this order: step 2 (buffers, buffer copies, and host memory shared
-by both devices). The content cases of section 11 stop at images on
-purpose: a staged upload needs buffer twins, which are step 2, not more
-image cases.
+Next by this order: step 3 (per-command-buffer state, translation without
+the device lock, and the double-recording cost).
 
 Not planned for v1: ray tracing, descriptor buffers, sparse resources,
 external memory and interop, video.
@@ -452,6 +450,117 @@ link reads per copy; the two files), `tools/linktest/run_copyin_test.sh`
 output: refused as simulated, and with its simulated switch 120 rows, 3
 sizes and the link generations read). Mutations: 12 in the copy and its
 writers, 7 in the run script, each caught.
+
+## 13. Third slice: buffers and shared host memory (built)
+
+Same switch (`OPEN2GPU_AFR_CONTENT=1`, test driver only). Code:
+`layer/src/twin_content.h` (buffers in the book, shareable memory types,
+page sizes, write ranges, buffer keys), `layer/src/afr_layer.cpp`; the
+pages come from `core/platform/host_memory.h` (as the link's paired host
+heap).
+
+**Shared host memory.** At `vkCreateDevice` the layer reads both GPUs'
+host import alignment (`minImportedHostPointerAlignment`, at least a page;
+no sharing when it is above the platform's block alignment).
+Sharing is on when both devices have `VK_EXT_external_memory_host` (the
+link adds it) and `vkGetMemoryHostPointerPropertiesEXT`; the note says
+`host memory shared` or `not shared`. Then a `vkAllocateMemory` of a type
+that is host-visible, host-coherent, not device-local and not protected,
+with nothing chained, becomes:
+- pages of the allocation's size rounded up to the alignment, allocated by
+  the layer (`allocHostMemory`: anonymous, zero-filled, touched);
+- the game's allocation: those pages imported into the game's device in
+  the type the game asked for;
+- the twin: the same pages imported into the twin, in the matching type.
+
+Both imports are checked against the pages' allowed types first. When any
+step fails, nothing is left and the game's allocation is made as asked (no
+twin). `vkMapMemory` goes to the driver as before; shared memory is not
+marked as mapped, because a CPU write reaches both GPUs. `vkFreeMemory`
+frees the twin, then the game's allocation, then the pages; pages the game
+did not free are unmapped after its device is destroyed. Non-coherent and
+device-local host-visible types (resizable BAR) are not shared: step 7.
+
+**Buffers.** `vkCreateBuffer` with sharing on chains
+`VkExternalMemoryBufferCreateInfo` (host allocation) to the game's buffer
+unless the game chained one, because a buffer bound to imported memory
+must name the handle type at creation (VUID-vkBindBufferMemory-memory-
+02985). A plain buffer (no flags, nothing chained by the game) gets a twin
+with the same create info. `vkBindBufferMemory` binds the twin at the same
+offset after checking the twin's requirements. `vkDestroyBuffer` destroys
+the twin. A buffer in device memory has its contents followed per GPU, the
+same as images (section 11), under its own key (`bufferKey`: bit 63
+flipped, so a buffer's key never equals an image handle). A buffer in
+shared memory is not followed: both GPUs see the same bytes.
+
+**Recorded again on the twin**, with translated handles:
+`vkCmdCopyBuffer`, `vkCmdCopyBufferToImage`, `vkCmdCopyImageToBuffer`,
+`vkCmdUpdateBuffer` (its bytes are inline), `vkCmdFillBuffer`, and buffer
+barriers in `vkCmdPipelineBarrier` and `vkCmdPipelineBarrier2`. A GPU
+write into shared host memory (a copy into a host buffer, or an update or
+fill of one) blocks the twin: read-backs stay on GPU0 by design. What a
+write does to a buffer: all of it (offset 0, size `VK_WHOLE_SIZE` or at
+least the buffer's size) or part. A partial write first in a frame makes
+the buffer "kept" (the layer does not add up ranges).
+
+**Test driver.** It gained `vkCmdUpdateBuffer` and `vkCmdFillBuffer` (they
+write bytes at submit), maps imported host memory to its pages, and counts
+as misuse a bind of another device's object or memory, and a bind of
+imported host memory under a buffer created without the host-allocation
+handle type (or under any image).
+
+**What the tests show** (the probe on the test driver, 22 frames, odd
+frames on GPU1; every case: all 22 presented colours right, misuse 0):
+
+| Case | Result |
+|---|---|
+| `--scene=staged` (the CPU writes the colour into a host buffer, a copy takes it into the asset; step 2's test) | 11 crossings, 0 fallbacks, 0 out-of-date reads; 4 broadcasts (1 warm-up); 6 shared allocations (3 staging, 3 read-back), 6 buffer twins, no buffer followed per GPU. Before this slice: 0 crossings, 11 fallbacks |
+| `--scene=buffer` (each update fills device-local buffer A, or writes its first 64 KiB with `vkCmdUpdateBuffer` and fills the rest, copies A into B; every frame copies B into its image) | 11 crossings, 0 fallbacks; 4 broadcasts (1 warm-up); 2 buffers followed, both kept (A conservatively: its update starts with a partial write) |
+| `--scene=buffer --upload-every=5` (two updates in GPU1 frames) | 11 crossings; 5 broadcasts |
+| `--scene=buffer-readback` (each update also copies B into a host buffer: a read-back) | the read-back blocks the update's twin: it runs on GPU0 only, GPU1's B is out of date, 0 crossings, 11 fallbacks, 11 out-of-date reads on GPU1 |
+| `--scene=copy` (section 10) | as before; the read-back buffers' memory is now shared (3), and their copy blocks the twin with `vkCmdCopyImageToBuffer: a write into host memory (a read-back) stays on GPU0` |
+
+Unit tests (`layer/tests/layer_logic_test.cpp`): shareable types (device-
+local, resizable BAR, non-coherent, protected, past the count), page sizes
+(rounding, bad alignment, overflow), write ranges, buffer keys, every "why no twin"
+reason for buffers, shared and followed buffers, and a buffer and an image
+with the same handle value followed apart in the tracker.
+
+Mutations, each made in a copy of the source and the layer tests run (an
+unchanged copy first: it passes):
+
+| Mutation | Fails |
+|---|---|
+| a buffer's translation returns the game's handle | unit tests, probe |
+| the twin does not import the host pages | probe |
+| game buffers lack the host-allocation handle type | probe |
+| a buffer copy into host memory is replayed on GPU1 | probe |
+| buffer uses not noted | probe |
+| `vkCmdUpdateBuffer` not recorded on the twin | probe |
+| `vkCmdFillBuffer` not recorded on the twin | probe |
+| `vkCmdCopyBuffer` not recorded on the twin | probe |
+| `vkCmdCopyBufferToImage` not recorded on the twin | probe |
+| twin buffers never bound | probe |
+| every buffer write counted as whole | probe |
+| device-local types shared too | unit tests |
+
+**Limits** (all keep the frame on GPU0, or are open before a real GPU):
+- An image the game binds to host-visible memory that the layer shared is
+  not valid on a real driver (the image does not name the handle type);
+  the test driver counts it as misuse. Before step 6: give such images
+  (linear tiling) the handle type, or stop sharing an allocation once an
+  image is bound to it.
+- Adding the handle type to every buffer may change its memory types on a
+  real driver, or be unsupported for some usages
+  (`vkGetPhysicalDeviceExternalBufferProperties` is not asked). Not checked.
+- `vkBindBufferMemory2`, `vkBindImageMemory2`, the `copy_commands2`
+  commands (`vkCmdCopyBuffer2` and the rest) and buffer device addresses
+  are not mirrored: their twins stay unbound, or the command blocks the
+  twin, and the frame stays on GPU0.
+- Each shared allocation is rounded up to the import alignment and pinned
+  in both devices; many small host allocations cost a page each.
+- Buffer barriers are recorded, but the test driver does not run barriers,
+  so a wrong buffer barrier on the twin is not seen by these tests.
 
 ## Not checked
 

@@ -16,11 +16,13 @@
 // Then, when the caller has it, the content slice (O2gAfrContentInfo):
 //   "content":{"enabled":..,"cmdsReplayed":..,"cmdsBlocked":..,"imagesMirrored":..,
 //              "imagesNotMirrored":..,"memoryMirrored":..,"memoryNotMirrored":..,
-//              "liveTwinImages":..,"liveTwinMemory":..,"note":".."}
+//              "liveTwinImages":..,"liveTwinMemory":..,"buffersMirrored":..,
+//              "buffersNotMirrored":..,"memoryShared":..,"liveTwinBuffers":..,"note":".."}
 // Then, when the caller has it, per-frame routing (O2gAfrFrameInfo):
 //   "frames":{"framesGpu1":..,"framesMoved":..,"framesSplit":..,"submitsHeld":..,
 //             "cmdBuffersCaughtUp":..,"broadcasts":..,"warmupBroadcasts":..,"staleGpu1":..,
-//             "staleGpu0":..,"imagesTracked":..,"imagesKept":..}
+//             "staleGpu0":..,"imagesTracked":..,"imagesKept":..,"buffersTracked":..,
+//             "buffersKept":..}
 // Last, when the caller gives it: "build":{"commit":".."} (the source commit
 // the layer was built from, src/source_commit.h).
 // Numbers are plain integers (uint32/uint64), strings are escaped JSON
@@ -184,7 +186,11 @@ inline void jsonRouteHistory(std::string& out, bool& first, const O2gAfrRouteHis
     X(memoryMirrored)       \
     X(memoryNotMirrored)    \
     X(liveTwinImages)       \
-    X(liveTwinMemory)
+    X(liveTwinMemory)       \
+    X(buffersMirrored)      \
+    X(buffersNotMirrored)   \
+    X(memoryShared)         \
+    X(liveTwinBuffers)
 
 inline void jsonContent(std::string& out, bool& first, const O2gAfrContentInfo& c) {
     jsonKey(out, first, "content");
@@ -209,7 +215,9 @@ inline void jsonContent(std::string& out, bool& first, const O2gAfrContentInfo& 
     X(staleGpu1)           \
     X(staleGpu0)           \
     X(imagesTracked)       \
-    X(imagesKept)
+    X(imagesKept)          \
+    X(buffersTracked)      \
+    X(buffersKept)
 
 inline void jsonFrames(std::string& out, bool& first, const O2gAfrFrameInfo& fi) {
     jsonKey(out, first, "frames");
