@@ -78,7 +78,7 @@ Common options: `--out=file.json`, `--gpu0=BB:DD.F --gpu1=BB:DD.F` (or env
 `bw` options: `--fmt=rgba8|rgba16f`, `--mode=pipelined|serial`,
 `--path=hostptr|memcpy`, `--rate=0` (max) or copies/s, `--seconds`
 (≤ 20), `--slots=3`, `--load=none|gpu0|gpu1`, `--verify-every=32`,
-`--w=2560 --h=1440`, `--csv` (GPU samples, specs/METRICS.md format),
+`--w=2560 --h=1440`, `--csv` (GPU samples, [docs/metrics.md](../../docs/metrics.md) format),
 `--frames-csv` (METRICS frame format), `--copy-csv` (per-frame copy times;
 the link generation columns only with `--per-frame-link`, which reads the
 link state of the port above GPU1 twice per frame).

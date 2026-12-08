@@ -15,9 +15,36 @@ the game supporting multi-GPU itself.
 - **Split:** alternate-frame rendering (AFR) first: GPU 1 renders one frame, GPU 2 the next. Split-frame and offloading work are later ideas, not scheduled.
 - **Link:** no bridge needed. Finished frames move between the cards over PCIe through shared system memory, then get shown on the display GPU with frame pacing.
 
+The DXVK and vkd3d-proton forks are not published yet, and `patches/` is empty for now. What you can
+build and test today: the render core, the link, afrtest, the desktop app, the Vulkan layer and the
+Direct3D 11 test program.
+
 ## Roadmap
 
 See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## What works today, what is parked
+
+- **Works (measured on one test PC with two identical NVIDIA cards, 2026-12-05 and 2026-12-06):**
+  alternate-frame rendering on a synthetic test scene, up to about 1.65x one GPU; the PCIe frame link;
+  the same alternation on our own Direct3D 11 test program through the modified DXVK (picture identical
+  to one GPU, about 1.2x the faster card alone on an idle pair, no frame pacer).
+- **Works on one GPU or on the CPU only:** the desktop app, the test suites, and the Vulkan layer and the
+  Direct3D 12 work on stand-in drivers.
+- **Not done:** no real game runs on both GPUs; Direct3D 12 and native Vulkan have not run on a real GPU.
+- **Parked:** two-GPU repeats, real-game runs on two GPUs and real-hardware tests of the Direct3D 12 and
+  Vulkan parts are paused until two GPUs are available for testing again. The numbers above are past
+  results and have not been repeated since.
+
+## Documentation
+
+- **Use it:** [using Open2GPU](docs/using-open2gpu.md), [troubleshooting](docs/troubleshooting.md),
+  [app messages](docs/app-faq.md)
+- **Words:** [glossary](docs/glossary.md)
+- **Understand it:** [architecture](docs/architecture.md), [AFR in the render core](docs/afr-design.md)
+- **Measurements:** [P1 results](docs/P1-RESULTS.md), [P1b results](docs/P1b-RESULTS.md),
+  [file formats](docs/metrics.md)
+- **Everything else:** [docs/README.md](docs/README.md) lists every document.
 
 ## Target platforms
 
@@ -31,9 +58,9 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Only a test scene so far.** The two-GPU numbers in this repository come from a synthetic test scene
   and from short runs on 2026-12-05 and 2026-12-06 on one PC with two identical NVIDIA cards. **No game
   runs on both GPUs yet.**
-- **Not repeated since.** Two-GPU runs cannot be repeated on that PC at the moment, so changes made after
-  those runs were checked on one GPU and on the CPU only. Treat any two-GPU number here as a past
-  result, not a promise.
+- **Not repeated since.** Two-GPU runs have not been repeated since those dates, so changes made after
+  them were checked on one GPU and on the CPU only. Treat any two-GPU number here as a past result, not
+  a promise.
 - **One pacer was measured.** Every two-GPU number on the synthetic scene was measured with the opt-in
   `ema` pacer. The default `tick` pacer has only simulated results so far.
 

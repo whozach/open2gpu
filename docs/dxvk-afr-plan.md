@@ -1,5 +1,7 @@
 # DXVK AFR plan: smallest change that runs frame N on GPU N%2 (W4)
 
+> This describes code in a fork that is not published yet.
+
 Base: DXVK v3.2 (fork branch `o2g/main`, local). Code references: `docs/dxvk-map.md` (section numbers below point there).
 Link facts used here: the link builder's P0 results (`docs/P0-RESULTS.md` on branch `p0`): one host buffer imported into both GPUs works both ways and is coherent; GPU1 copy-out of a 1440p RGBA8 frame takes 2.06 ms (7.15 GB/s, Gen4 x4), GPU0 copy-in 0.5 ms; cross-GPU sync costs 0.02–0.06 ms (CPU timeline wait or sync_fd); same buffer address on both GPUs works with capture/replay; opaque-fd VRAM import silently returns wrong data (never use).
 Status (P2 round 2): step A done; step B's correctness gate done **with a different design than section 2 describes**: a D3D11-level broadcast tee instead of DxvkContext-level mirrors. Step D (AFR routing) done in the tee (W9); step E done with a D3D11-level transport, the Vulkan link is the next step (W10). See section 7. Step C is optional for the tee; step F not started.
@@ -128,7 +130,7 @@ Fork branch `o2g/afr` (local). All changes are behind `O2G_AFR`; unset means ups
 | `broadcast` | Broadcast gate: a complete second D3D11 device on GPU1 repeats every call; GPU0 presents |
 | `afr` | Step D: like broadcast, but action calls run only on the GPU that owns the frame (below) |
 
-Other variables: `O2G_GPU1` (PCI address of the second GPU; default = first other GPU of the same vendor in PCI order; never picked by name, both cards have the same name), `O2G_VERIFY_CSV` (hash both back buffers at every present: `frame,owner,hash_gpu0,hash_gpu1,hash_owner,match`), `O2G_FRAMES_CSV` (one row per present in `specs/METRICS.md` format; `gpu` = the frame's owner), `O2G_SPLIT=a:b` (afr: frames per GPU in each round, default `1:1`, spread like `core::FrameRouter`), `O2G_WARMUP=N` (afr: the first N frames run everything on both GPUs, default 1), `O2G_CLOCK_OFFSET_NS` (Windows build under Wine only, see below).
+Other variables: `O2G_GPU1` (PCI address of the second GPU; default = first other GPU of the same vendor in PCI order; never picked by name, both cards have the same name), `O2G_VERIFY_CSV` (hash both back buffers at every present: `frame,owner,hash_gpu0,hash_gpu1,hash_owner,match`), `O2G_FRAMES_CSV` (one row per present in the [metrics.md](metrics.md) format; `gpu` = the frame's owner), `O2G_SPLIT=a:b` (afr: frames per GPU in each round, default `1:1`, spread like `core::FrameRouter`), `O2G_WARMUP=N` (afr: the first N frames run everything on both GPUs, default 1), `O2G_CLOCK_OFFSET_NS` (Windows build under Wine only, see below).
 
 ### Why the tee instead of mirrors inside DxvkContext
 

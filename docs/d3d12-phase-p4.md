@@ -1,5 +1,7 @@
 # P4: D3D12 games through VKD3D-Proton (design note and build status)
 
+> This describes code in a fork that is not published yet.
+
 Goal: the same two pieces as the D3D11 work, i.e. a **tee** that mirrors the game's API calls onto a hidden second device on GPU1, and the **frame link** that brings GPU1's frames to GPU0. This time inside VKD3D-Proton (D3D12 on Vulkan) instead of DXVK. This note lists what carries over, what differs, and the order to build it in. Source line numbers are for VKD3D-Proton commit `0959f0e4` ("meta: Changelog for 3.2"), the build Proton Experimental 11.0 (2026-12-03) ships. The DXVK side refers to the fork on branch `o2g/afr`. Guesses are marked.
 
 ## 1. What carries over unchanged

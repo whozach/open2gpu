@@ -13,10 +13,14 @@ test is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | afrtest | `tools/afrtest/` | Headless Vulkan test program: renders a synthetic scene with a cost knob on one GPU or two, through the core and the link, and writes frame logs. Lets the core be measured without a game. Also its run scripts and report tools. |
 | DXVK build | separate tree ([dxvk-build.md](dxvk-build.md)) | A modified DXVK (Direct3D 11 to Vulkan) that puts a game's frames on two GPUs, using a copy of the link. Runs inside Wine/Proton. |
 | App | `tools/app/` | Linux desktop app (PySide6): game profiles, launching with the right settings, a live page and overlay model fed by the frame log. |
-| Bench | `tools/bench/` | Runs a program under a GPU guard, samples the GPUs, reads its frame log and writes a summary. |
+| Bench | `tools/bench/` | Runs a program (under a GPU guard if you have one; without one only when told so), samples the GPUs, reads its frame log and writes a summary. |
 | Frame feed reader | `tools/framefeed/` | Python reader for the live frame ring, with the frame CSV as fallback. |
 | Link test | `tools/linktest/` | Measurements of the PCIe link between the cards (P0). |
 | Direct3D 11 smoke test | `tools/d3d11smoke/` | A tiny Direct3D 11 program to check the DXVK build. |
+| Vulkan layer | `layer/` | An implicit Vulkan layer for native Vulkan games (P5). Tested on a stand-in driver only; nothing has run on a real GPU yet. See `layer/README.md`. |
+| Layer probe | `tools/layerprobe/` | The smallest Vulkan program that turns the layer's alternate-frame path on, for the first runs of the layer on real GPUs. Tested on the layer's stand-in driver only. See `tools/layerprobe/README.md`. |
+| Fork patches | `patches/` | Patch series for the DXVK and vkd3d-proton forks. Empty until a series is published. |
+| Scripts | `scripts/` | Checks to run before a push or a release: `prepush-scan.sh` (private details), `release-check.sh`, `check-patches.py`, `spdx-headers.py`. |
 | CI | `tools/ci/`, `.github/workflows/` | CPU test matrix, Windows cross-build check. |
 
 ## Inside the core
@@ -52,6 +56,10 @@ frame comes from the router (fixed) or the split controller (automatic); the
 split controller learns each GPU's cost per frame from finished frames. Frames
 rendered on the other GPU are copied to the display GPU by the link. The pacer
 decides when each ready frame is shown.
+
+The diagram shows afrtest. In the DXVK fork the tee (see the
+[glossary](glossary.md#labels-used-in-the-docs)) decides which GPU renders each
+frame in the router's place; in the Vulkan layer, the layer does.
 
 Threads in afrtest: the present loop; optionally a submit thread
 (`--submit-thread`) so a slow submit never delays showing a ready frame; in the

@@ -1,5 +1,7 @@
 # What the tee does not handle yet: broadcast (W9) and AFR (W12)
 
+> This describes code in a fork that is not published yet.
+
 Scope: the fork's `O2G_AFR=broadcast` mode (branch `o2g/afr`, design in `docs/dxvk-afr-plan.md` section 7). A second D3D11 device on GPU1 repeats every immediate-context call with twin objects; GPU0 presents. d3d11smoke passes (every frame equal on both GPUs). A real game uses more of D3D11. This list is what would go wrong, ordered by how likely a tier-1 benchmark (Unigine Heaven/Valley, simple D3D11 titles) hits it, and the plan for each.
 
 "Counted" means the fork logs the call once by name (`O2G: ... not mirrored`) and the exit summary gives the total, so a game run shows which items it hits. "Silent" means nothing is logged today.

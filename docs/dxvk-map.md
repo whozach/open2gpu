@@ -1,5 +1,7 @@
 # DXVK v3.2 code map for a two-GPU AFR fork (W3)
 
+> This describes code in a fork that is not published yet.
+
 Source: upstream DXVK tag `v3.2` (commit `1011dd97`), the base of our local fork branch `o2g/main`.
 Paths are relative to DXVK's `src/`. `file:line` is the function start unless noted; line numbers are for v3.2 and will drift.
 **[inferred]** = a conclusion, not stated in the code. Read-only study; spot-checked against the source (createDevice call, buffer Unmap, CB memory flags, BDA usage, push-data VA, `trackId`, `vkQueuePresentKHR`).

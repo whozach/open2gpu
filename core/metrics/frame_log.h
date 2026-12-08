@@ -1,4 +1,4 @@
-// Open2GPU core: frame log + summary in the shared format (specs/METRICS.md).
+// Open2GPU core: frame log + summary in the shared format (docs/metrics.md).
 // SPDX-License-Identifier: MIT
 #pragma once
 

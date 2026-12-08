@@ -33,7 +33,7 @@ flowchart LR
 | Resources | `core/vk/resources.h` | Buffer/image/shader/barrier/timeline helpers. Plain structs, no hidden state. |
 | `FrameRouter` | `core/afr/router.h` | `deviceFor(frame) = frame % deviceCount`. One device = plain single-GPU path through the same code. |
 | `makeShowPacer` | `core/afr/show_pacer.h` | Picks the frame pacer by the `pacer` setting: `tick` (default, `TickPacer`, `core/afr/tick_pacer.h`), `ema` (`FramePacer`, `core/afr/pacer.h`, opt-in) or `off` (section 5). |
-| `FrameLog` | `core/metrics/frame_log.h` | Frame CSV + summary JSON in the shared format (`specs/METRICS.md`), same stat definitions as the baseline harness. |
+| `FrameLog` | `core/metrics/frame_log.h` | Frame CSV + summary JSON in the shared format ([metrics.md](metrics.md)), same stat definitions as the baseline harness. |
 | `FrameTransport` | `core/afr/transport.h` | Interface for moving a finished frame to the display GPU: `send(frame, src, srcReady, value, dst, dstLayout) -> Done{sem, value}`. Implemented by core/link's `FrameLink` (through a small adapter) and by `CpuCopyTransport` (`core/afr/cpu_transport.h`, CPU memcpy stand-in). |
 | Link | `core/link/` | `FrameLink`: ring of pinned host slots imported into both GPUs, copy engines, sync_fd; also paired allocations, keep-alive, monitor. |
 

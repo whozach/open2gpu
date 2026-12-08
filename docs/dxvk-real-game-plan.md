@@ -1,5 +1,7 @@
 # Running a real D3D11 title on the DXVK fork (plan, no runs yet)
 
+> This describes code in a fork that is not published yet.
+
 Scope: a Windows D3D11 program under Proton's Wine on Linux, with the fork's `d3d11.dll` and `dxgi.dll` (branch `o2g/afr`, see `dxvk-afr-plan.md` section 7). First titles: standalone, DRM-free benchmarks from the Tier 1 list (Unigine Heaven 4.0 Basic first, then Valley and GravityMark). Programs that need the Steam client running are out of scope for this plan (see "Not covered").
 
 ## 1. Hard rules (apply to every run)

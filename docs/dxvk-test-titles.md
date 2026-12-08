@@ -1,5 +1,7 @@
 # D3D11 test titles for P2 and how to launch them on our DXVK build (W5)
 
+> This describes code in a fork that is not published yet.
+
 Builds on a list of candidate titles and their licence notes, kept outside this repository; this file adds how each title runs through **our** DXVK build. Nothing here was downloaded or launched except our own `tools/d3d11smoke`.
 Tags: [ran] = run on the project's test PC. [unverified] = not tested. The licence column is a reading of each licence, not advice.
 

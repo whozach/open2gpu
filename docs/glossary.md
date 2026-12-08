@@ -81,6 +81,24 @@ Two cards cannot help then.
 **Anti-cheat.** Software in some online games that checks the game's files and
 loaded libraries. See the warning in the [README](../README.md#warning).
 
+## Labels used in the docs
+
+| Label | Meaning | Where |
+|---|---|---|
+| P0-P5 | The project's steps, from the link test (P0) to the Vulkan layer (P5) | [ROADMAP.md](ROADMAP.md) |
+| F1-F5 | Steps of the synthetic two-GPU test (P1) | [P1-RESULTS.md](P1-RESULTS.md) |
+| P1b-1 to P1b-4 | Checks after P1: automatic split, the low-cost case, latency, repeats of the F5 setups | [P1b-RESULTS.md](P1b-RESULTS.md) |
+| L1-L4 | Link work: L1 frame stream test, L2 link dip to Gen2, L3 paired allocations, L4 showing GPU1's frames on GPU0 | [link-gen2-dip.md](link-gen2-dip.md), [link-paired-alloc.md](link-paired-alloc.md), [present-gpu0.md](present-gpu0.md) |
+| W1-W15 | Work items and test runs of the DXVK fork (for example W11: first numbers, one GPU against AFR; W15: numbers on an idle pair) | [dxvk-afr-plan.md](dxvk-afr-plan.md) |
+| Steps A-F | Build order of the DXVK fork: A two devices, B mirrored objects, C shared host memory, D AFR routing, E showing GPU1's frames on GPU0, F dependencies between frames | [dxvk-afr-plan.md](dxvk-afr-plan.md) |
+| tee | The part of the DXVK fork that repeats the game's Direct3D 11 calls on a hidden second device on GPU1 and routes each frame | [dxvk-afr-plan.md](dxvk-afr-plan.md) |
+| test PC | The one PC with two identical NVIDIA cards where the two-GPU numbers were measured | |
+
+**GPU guard (optional, read-only).** A script that runs before and after a GPU
+test and only reads: the kernel log, PCIe error counters and the driver's
+health. It never resets a GPU. None ships with Open2GPU. The app uses one if you
+name it in its settings; the bench runs without one only when told so.
+
 ## Words on the Results page (single-card checks)
 
 These words come from the fixed plan of the single-card test of the Vulkan

@@ -1,5 +1,5 @@
 // Open2GPU - core/link: background per-GPU sampler (NVML loaded at run time +
-// PCIe link state from sysfs). Row format follows specs/METRICS.md:
+// PCIe link state from sysfs). Row format follows docs/metrics.md:
 // t_ns,gpu,util_pct,mem_used_mib,pcie_tx_kbs,pcie_rx_kbs,pcie_gen,pcie_width,power_w
 // SPDX-License-Identifier: MIT
 //

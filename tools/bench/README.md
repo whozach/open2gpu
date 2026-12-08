@@ -1,7 +1,7 @@
 # o2g-bench: benchmark runner
 
 Runs a command (test program or game), samples **both GPUs at 10 Hz** through NVML, reads the frame times,
-and writes a summary in the shared format (`METRICS.md` in the project notes). `compare` turns two summaries
+and writes a summary in the shared format ([docs/metrics.md](../../docs/metrics.md)). `compare` turns two summaries
 (for example 1 GPU vs AFR) into a speedup with a noise check. Every "faster than one GPU" claim should come
 with two `summary.json` files and the `compare` output.
 

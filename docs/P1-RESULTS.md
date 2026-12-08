@@ -11,7 +11,7 @@ with the `ema` pacer; the default `tick` pacer has no two-GPU measurement yet) i
 than the clean GPU alone and 1.87-2.25x faster than the GPU that also drives
 the desktop, with better 1% lows and no runts, from 6 to 24 ms per frame.
 Below that (3 ms per frame) the 1% lows get worse.
-Program: `tools/afrtest` (headless, no window). Format: `specs/METRICS.md`.
+Program: `tools/afrtest` (headless, no window). Format: [metrics.md](metrics.md).
 
 ## Setup
 

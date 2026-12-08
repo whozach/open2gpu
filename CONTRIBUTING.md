@@ -5,10 +5,15 @@ run, no game runs on two GPUs yet. Start with
 [docs/architecture.md](docs/architecture.md) for how the parts fit, then
 [docs/testing.md](docs/testing.md) for what each test checks.
 
+The DXVK and vkd3d-proton forks are not published yet, and `patches/` is empty for now. What you can
+build and test today: the render core, the link, afrtest, the desktop app, the Vulkan layer and the
+Direct3D 11 test program.
+
 ## Build
 
 Needs CMake 3.20 or newer, a C++17 compiler (gcc or clang), the Vulkan headers
-and loader, `glslc`, and Python 3. The app also needs PySide6.
+and loader, `glslc`, and Python 3. The app also needs PySide6. Ninja is optional: without it, leave
+out `-G Ninja`.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest -G Ninja   # builds the core, the link and afrtest
