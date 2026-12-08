@@ -25,7 +25,7 @@ between runs, and one-GPU runs work either way.
 |---|---|---|---|---|
 | `tools/layerprobe/run-stage.sh` | both markers, the nvidia driver folder (2 GPUs bound) | S2, S3, `--watch-port` and `--pci=<GPU1>` refused (exit 2, no run folder). S0 and S1 run on GPU0 | S2/S3 run when 2 GPUs are on the driver, the real-twin OK file exists **and (new)** `IDLE_PAIR_READY` is a two-GPU idle flag of this boot (section 3) | `run_stage_test.sh`: `flip-<marker>-on/off-S2/S3`, `flip-both`, `flip-left`, `pair-*` |
 | `tools/linktest/run-copyin.sh` | both markers, the driver folder. linktest also gets `--stop-file=GPU_STOP,GPU1_IN_VM` (the copy ends if either appears mid-run) | refused (exit 2, nothing started) | runs when 2 GPUs are on the driver **and (new)** the two-GPU idle flag is valid | `run_copyin_test.sh`: `flip <marker> present/removed`, `pair flag *` |
-| `tools/afrtest/run_p1b_common.sh`, `run_f5.sh` (sources the first) | both markers next to `$O2G_STOP_FILE`. That variable is required: the run stops without it | refused (exit 2). A marker appearing mid-series stops the next run (exit 3) | runs. `GPU_SAMPLING=none` stays the default, so GPU1 gets no NVML call unless that rate is cleared | `test_runners.py`: `... while <marker> exists (flip)`, `... after <marker> is removed` |
+| `tools/afrtest/run_p1b_common.sh`, `run_f5.sh` (sources the first) | both markers next to `$O2G_STOP_FILE`. That variable is required: the run stops without it | refused (exit 2). A marker appearing mid-series stops the next run (exit 3) | runs only through the two-GPU gates, asked once at the start of the series: a pair idle flag of this boot (`kind=pair-idle`, at most 3600 s old), `idle-flag.sh check-pair` and `pair-refuse.sh` (`PAIR_STAGE=full`); else exit 2, nothing started (section 2). `GPU_SAMPLING=none` stays the default, so GPU1 gets no NVML call unless that rate is cleared | `test_runners.py`: `... while <marker> exists (flip)`, `... after <marker> is removed`, the pair-gate section (`pair flag: ...`, `<marker> removed, ...`, the claim runners) |
 | `layer/src/real_twin_gate.h` (real-GPU twin, checked at every `vkCreateDevice`) | `GPU_STOP`, both markers next to `$O2G_LAYER_REAL_OK_FILE` | no twin. The game's own device is unchanged | twin made at the next device creation, **only if** the OK file exists too (a second, separate key) | `layer_logic_test` (gate verdicts). `layer_steps_realtwin_test`: `... before the unlock`, `... removed`, `both markers`, `both markers removed` |
 | D3D12 fork (vkd3d-proton, `libs/vkd3d/vkd3d_o2g_twin_device.h`, `o2g.c`) | the file named by `O2G_GPU1_IN_VM_FILE` (at twin creation, then every N presents). The file named by `O2G_GPU1_VM_ONLY_FILE` (at device creation). Only when the runner names them | `GPU1_IN_VM`: no twin. If it appears mid-run, the twin is destroyed and is not made again in that process. `GPU1_VM_ONLY`: plain one-GPU mode (`O2G_AFR` ignored, GPU1 never enumerated). Unreadable counts as present | AFR and the twin as asked, from the next process | `tests/o2g/o2g_twin_device_test.c` (created when absent, refused when present or unknown, watch). `o2g_hooks_test.c` `test_plain_one_gpu` (absent: AFR plus twin. Present or unreadable: off) |
 | D3D11 fork (DXVK, `src/dxvk/dxvk_o2g_vm.h`) | the same two variables | the same: no second device. Plain one-GPU mode | as asked | `tests/o2g/vm_test.cpp`, `tests/o2g/run.sh` (`[afr]` without the file, `[]` with it) |
@@ -70,7 +70,18 @@ between runs, and one-GPU runs work either way.
   - `run-copyin.sh`: `PAIR_STAGE=full`, asked after its own checks, with linktest's arguments plus
     `--gpus=gpu0,gpu1`. The copy always uses both GPUs, and its arguments need not name the second GPU
     (without that word `pair-refuse.sh` lets it through as a command that names no GPU1).
-  - Tests: `run_stage_test.sh` (`refusal ...`, `pr-*`), `run_copyin_test.sh` (section 6).
+  - The P1 runners (`tools/afrtest/run_p1b_common.sh`, so every `run_p1b_*.sh`, `run_f5.sh`, `run_split_claim.sh`,
+    `run_pacer_compare.sh`, `run_rss_check.sh`, `run_submit_trace.sh`): once, at the start of a series, before the
+    guard, after the marker check: the runner's own check of `IDLE_PAIR_READY` (`kind=pair-idle`, `boot_id` of
+    this boot, `created_epoch` at most 3600 s old or the flag's smaller `max_age_s`, not in the future), then
+    `tools/idle-flag.sh check-pair` (what `run-queue.sh --pair` checks), then `pair-refuse.sh` with
+    `PAIR_STAGE=full`, `RUN_KIND` (default `perf`) and the script's name and arguments plus `--gpus=gpu0,gpu1`.
+    Unlike `run-stage.sh`, a missing tool refuses (every one of these runs uses both GPUs). The flag is read once,
+    like `run-queue.sh --pair` without `--flag-each`: the guard and the marker and stop-file checks still run
+    before every run.
+  - Tests: `run_stage_test.sh` (`refusal ...`, `pr-*`), `run_copyin_test.sh` (section 6), `test_runners.py`
+    (pair-gate section; `O2G_TEST_PAIR_TOOLS=<testing-dir>/tools` also runs it against copies of the real tools;
+    `--mutants-only`: 18 mutants of the gate).
 
 ## 3. New on this branch: the two-GPU idle flag
 

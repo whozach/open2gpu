@@ -5,6 +5,9 @@
 #        machine) or GPU1_VM_ONLY (kept for one) exists next to the stop file, sourcing this file
 #        refuses with exit 2 before anything starts (no guard, no bench, no NVML call, no run
 #        folder); if one appears during a series, the next run does not start (exit 3).
+#        With the markers gone, the series still starts only through the two-GPU gates (see pair_gate
+#        below: a pair idle flag of this boot, idle-flag.sh check-pair, pair-refuse.sh PAIR_STAGE=full).
+#      RUN_KIND (perf | correctness, default perf: passed to pair-refuse.sh),
 #      O2G_PRERUN,
 #      RAMP_S (1.5), IDLE_GAP (10), BENCH_IDLE_S (3: s the bench samples before each run), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
@@ -38,6 +41,46 @@ gpu1_vm() {  # prints why the second GPU is not usable, or nothing
 }
 GPU1_VM_WHY=$(gpu1_vm)
 [ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }
+# Two GPUs once the markers are gone: the series asks the testing folder's two-GPU gates ONCE, here, before anything starts
+# (as run-queue.sh --pair does before it starts a command; the guard and the marker/stop checks still run before every run):
+#   1. IDLE_PAIR_READY next to the stop file: kind=pair-idle (the single-GPU flag's copy does not count), boot_id of this boot,
+#      created_epoch at most 3600 s old (or the flag's own max_age_s if smaller), not in the future;
+#   2. tools/idle-flag.sh check-pair (the same check run-queue.sh --pair makes: also the pair G2 it was made from);
+#   3. tools/pair-refuse.sh with PAIR_STAGE=full, RUN_KIND (default perf) and the script's words plus --gpus=gpu0,gpu1
+#      (every runner here uses both GPUs; its gates: no marker, no GPU_STOP, no game, post-reboot reads of this boot,
+#      the pair flag, GPU1_TOUCH_OK of this boot).
+# Any of them missing or refusing: exit 2, no guard, no bench, no NVML call, no run folder. Test hooks: O2G_BOOT_ID_FILE, O2G_NOW_EPOCH.
+P1_SERIES_WORDS=("$(basename "$0")" "$@")
+pair_flag_kv() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1; }
+pair_flag_why() {  # testing dir: prints why IDLE_PAIR_READY is not a valid two-GPU idle flag of this boot, or nothing
+  local f=$1/IDLE_PAIR_READY cur ce ma now lim=3600
+  [ -f "$f" ] || { echo "no $f"; return; }
+  [ "$(pair_flag_kv kind "$f")" = pair-idle ] || { echo "$f is not a two-GPU idle flag (kind=$(pair_flag_kv kind "$f"), needs pair-idle)"; return; }
+  cur=$(cat "${O2G_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null) || cur=
+  [ -n "$cur" ] || { echo "the boot id is unreadable"; return; }
+  [ "$(pair_flag_kv boot_id "$f")" = "$cur" ] || { echo "$f is not from this boot"; return; }
+  ce=$(pair_flag_kv created_epoch "$f"); ma=$(pair_flag_kv max_age_s "$f")
+  case $ce in ''|*[!0-9]*) echo "$f has no numeric created_epoch"; return ;; esac
+  case $ma in ''|*[!0-9]*) ;; *) [ "$ma" -ge "$lim" ] || lim=$ma ;; esac
+  now=${O2G_NOW_EPOCH:-$(date +%s)}
+  [ $((now - ce)) -ge 0 ] || { echo "$f is dated in the future"; return; }
+  [ $((now - ce)) -le "$lim" ] || echo "$f is $((now - ce)) s old (limit $lim s)"
+}
+pair_gate() {  # prints why the two-GPU gates refuse this series, or nothing
+  local t out
+  [ -n "${O2G_STOP_FILE:-}" ] || { echo "O2G_STOP_FILE is not set, so the testing folder (IDLE_PAIR_READY, tools/pair-refuse.sh) is unknown"; return; }
+  t=$(dirname "$O2G_STOP_FILE")
+  out=$(pair_flag_why "$t")
+  [ -z "$out" ] || { echo "$out (a two-GPU series needs a pair idle flag of this boot: start it through run-queue.sh --pair)"; return; }
+  [ -x "$t/tools/idle-flag.sh" ] || { echo "$t/tools/idle-flag.sh is missing (fail closed)"; return; }
+  out=$("$t/tools/idle-flag.sh" check-pair 2>&1) || { echo "idle-flag.sh check-pair: $out"; return; }
+  [ -x "$t/tools/pair-refuse.sh" ] || { echo "$t/tools/pair-refuse.sh is missing (fail closed)"; return; }
+  out=$(PAIR_STAGE=full RUN_KIND=${RUN_KIND:-perf} "$t/tools/pair-refuse.sh" "${P1_SERIES_WORDS[@]}" --gpus=gpu0,gpu1 2>&1) \
+    || { echo "pair-refuse.sh (PAIR_STAGE=full): $out"; return; }
+}
+PAIR_WHY=$(pair_gate)
+[ -z "$PAIR_WHY" ] || { echo "refused: these runs use both GPUs: $PAIR_WHY - not starting" >&2; exit 2; }
+echo "two-GPU gates: pair idle flag of this boot, idle-flag.sh check-pair and pair-refuse.sh (PAIR_STAGE=full) passed"
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
 # GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited; docs/nvml-policy.md).

@@ -45,6 +45,10 @@ target_compile_options(o2g_simrun PRIVATE -Wall -Wextra -Wno-missing-field-initi
 enable_testing()
 add_test(NAME afrtest_pacer_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_pacer_cli.sh $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_runners COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_runners.py)
+# Mutation check of run_p1b_common.sh's two-GPU gate (label mutants, skipped unless O2G_MUTANTS=1).
+add_test(NAME afrtest_runners_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
+  python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_runners.py --mutants-only)
+set_tests_properties(afrtest_runners_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 3600)
 add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_claim_pins.py)
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)

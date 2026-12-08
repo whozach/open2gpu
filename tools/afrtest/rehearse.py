@@ -18,7 +18,8 @@ asked (--allow-simulated) and never give it a verdict.
 
 What stands in for the GPU side: o2g_simrun (no Vulkan), a fake sysfs tree with two made-up GPUs
 (O2G_SYS_PCI; nothing under the real /sys is read for GPU data), the bench with --no-nvml
-(GPU_SAMPLING=none), a fake guard and stop file in a temporary folder, and an nvidia-smi on PATH
+(GPU_SAMPLING=none), a fake guard and stop file in a temporary folder (with SIMULATED stand-ins for the two-GPU
+gate: a pair idle flag, idle-flag.sh and pair-refuse.sh that allow, pair_gate_fakes.py), and an nvidia-smi on PATH
 that only counts calls (the rehearsal fails if any is made). The Vulkan loader is pointed at no
 driver. The real stop file is never touched and is not needed: no GPU is used.
 Exit: 0 rehearsal complete, 1 it failed (message says why), 2 usage.
@@ -32,6 +33,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pair_gate_fakes  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -125,6 +129,8 @@ class Stage:
             "VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
             "VK_LOADER_LAYERS_DISABLE": "~all~",
         })
+        # the runners' two-GPU gate (pair idle flag, idle-flag.sh check-pair, pair-refuse.sh): SIMULATED stand-ins that allow
+        self.env.update(pair_gate_fakes.install(os.path.join(self.tmp, "testing")))
 
     def smi_calls(self):
         with open(self.smi_log) as f:

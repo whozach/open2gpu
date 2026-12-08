@@ -12,8 +12,13 @@ Every NVML call and nvidia-smi query lands in one log. Checks: the default run m
 nothing but none while the stop file exists; GUARD_NVML is 0 under none; the guard's query is kept
 GPU_SAMPLING s away from the sampler; GPU1_IN_VM / GPU1_VM_ONLY next to the stop file refuses with exit 2
 before anything starts (no run folder), and one that appears mid-series stops it (exit 3). No GPU, no driver: the real libnvidia-ml is never loaded.
+The two-GPU gates (pair_tests): with the markers gone a series starts only with a pair idle flag of this boot (kind=pair-idle,
+<= 3600 s old), idle-flag.sh check-pair and pair-refuse.sh PAIR_STAGE=full all passing (fakes that log their calls; each asked
+once, before the guard), for run_p1b_common.sh and the claim runners run_f5.sh, run_split_claim.sh, run_pacer_compare.sh.
+O2G_TEST_PAIR_TOOLS=<testing folder>/tools also runs them against copies of the real tools (fixed boot id, clock, empty /proc).
 
-Usage: tools/afrtest/test_runners.py [--keep DIR]      SPDX-License-Identifier: MIT
+Usage: tools/afrtest/test_runners.py [--keep DIR] | --mutants-only (break the pair gate in a copy, MUTANTS; every one must fail)
+SPDX-License-Identifier: MIT
 """
 import os
 import shutil
@@ -23,6 +28,8 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+RROOT = os.environ.get("O2G_TEST_RUNNER_ROOT") or ROOT      # the runner scripts under test (a mutated copy in --mutants-only)
+PAIR_ONLY = os.environ.get("O2G_TEST_PAIR_ONLY") == "1"
 sys.path.insert(0, os.path.join(ROOT, "tools", "bench", "tests"))
 sys.path.insert(0, os.path.join(ROOT, "tools", "bench"))
 import fake_nvml_lib  # noqa: E402
@@ -107,6 +114,26 @@ print("result: fake afrtest, 40 frames")
 '''
 
 
+# Fakes of the testing folder's two-GPU gates (the real ones: testing/tools/idle-flag.sh check-pair and pair-refuse.sh;
+# O2G_TEST_PAIR_TOOLS=DIR runs the pair-gate section against copies of the real ones too). Each logs its call and exits
+# with the number in <its name>.rc next to it (default 0).
+GATE = '''#!/usr/bin/env bash
+n=$(basename "$0" .sh)
+echo "$(date +%s.%N | cut -c1-14) gate-$n PAIR_STAGE=${PAIR_STAGE:-unset} RUN_KIND=${RUN_KIND:-unset} $*" >> "$O2G_TEST_LOG"
+rc=$(cat "$0.rc" 2>/dev/null || echo 0)
+[ "$rc" = 0 ] && echo "fake $n: allowed" || echo "REFUSED (fake $n): rc $rc"
+exit "$rc"
+'''
+BOOT = "11111111-2222-3333-4444-555555555555"
+NOW = 2000000000
+
+
+def pair_flag(kind="pair-idle", boot=BOOT, age=60, max_age=3600, extra=""):
+    lines = [f"kind={kind}" if kind is not None else "", f"boot_id={boot}" if boot is not None else "",
+             f"created_epoch={NOW - age}" if age is not None else "", f"max_age_s={max_age}" if max_age is not None else ""]
+    return "\n".join(x for x in lines if x) + "\n" + extra
+
+
 def write(path, text, mode=0o755):
     with open(path, "w") as f:
         f.write(text)
@@ -129,14 +156,34 @@ class Env:
         self.cleared = os.path.join(self.testing, "GPU_SAMPLING_CLEARED")
         self.in_vm = os.path.join(self.testing, "GPU1_IN_VM")
         self.vm_only = os.path.join(self.testing, "GPU1_VM_ONLY")
+        self.flag = os.path.join(self.testing, "IDLE_PAIR_READY")
+        self.idle_tool = os.path.join(self.testing, "tools", "idle-flag.sh")
+        self.pair_tool = os.path.join(self.testing, "tools", "pair-refuse.sh")
+        self.boot_file = os.path.join(base, "boot_id")
+        write(self.boot_file, BOOT + "\n", 0o644)
         self.sys_pci = fake_sysfs(os.path.join(base, "sysfs"))
         self.fake_nvml = fake_nvml
         self.n = 0
 
-    def reset(self, stop=False, cleared=None, vm=None):
-        for p in (self.stop, self.cleared, self.in_vm, self.vm_only):
+    def gates(self, idle_rc=0, pair_rc=0):
+        """The fake two-GPU gates, each exiting with the given code (None: the tool is missing)."""
+        for tool, rc in ((self.idle_tool, idle_rc), (self.pair_tool, pair_rc)):
+            for p in (tool, tool + ".rc"):
+                if os.path.exists(p):
+                    os.remove(p)
+            if rc is not None:
+                write(tool, GATE)
+                write(tool + ".rc", f"{rc}\n", 0o644)
+
+    def reset(self, stop=False, cleared=None, vm=None, flag=None):
+        """flag: the IDLE_PAIR_READY text (default: a valid pair flag of this boot, 60 s old; "" = no flag)."""
+        for p in (self.stop, self.cleared, self.in_vm, self.vm_only, self.flag):
             if os.path.exists(p):
                 os.remove(p)
+        self.gates()
+        flag = pair_flag() if flag is None else flag
+        if flag:
+            write(self.flag, flag, 0o644)
         if stop:
             write(self.stop, "test\n", 0o644)
         if vm:
@@ -149,7 +196,8 @@ class Env:
         log = os.path.join(self.base, f"calls-{self.n}.log")
         open(log, "w").close()
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("GPU_SAMPLING", "GUARD_NVML", "O2G_", "VK_", "PACER", "SPLITS"))}
+               if not k.startswith(("GPU_SAMPLING", "GUARD_NVML", "O2G_", "VK_", "PACER", "SPLITS", "RUN_KIND", "PAIR_STAGE",
+                                    "BOOTIDF", "NOWF", "RESDIR", "IDLE_", "BOOT_ID_FILE", "PROCDIR", "REPEATS", "FIRST", "PARTS"))}
         env.update({
             "PATH": self.bin + os.pathsep + env.get("PATH", ""),
             "O2G_TEST_LOG": log, "O2G_TEST_ROOT": ROOT, "O2G_TEST_FAKE_NVML": self.fake_nvml,
@@ -157,6 +205,7 @@ class Env:
             "O2G_BENCH": os.path.join(self.bin, "bench"), "O2G_AFRTEST": os.path.join(self.bin, "afrtest"),
             "O2G_GUARD": self.guard, "O2G_STOP_FILE": self.stop, "O2G_GPU_STOP_FILE": self.stop,
             "IDLE_GAP": "0", "RAMP_S": "0",
+            "O2G_BOOT_ID_FILE": self.boot_file, "O2G_NOW_EPOCH": str(NOW),
             # a path that reached a Vulkan driver would fail, not touch a GPU
             "VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
             "VK_LOADER_LAYERS_DISABLE": "~all~",
@@ -197,8 +246,260 @@ def refused(e, r, what):
           f"{what}: refused, {r.describe()}")
 
 
+def gate_calls(r, name):
+    return [l for l in r.log.splitlines() if f" gate-{name} " in l]
+
+
+def pair_tests(e, tmp, P1, F5):
+    """The two-GPU gates of run_p1b_common.sh: asked once per series, before the guard; any of them refusing or missing
+    refuses the series with exit 2 before anything starts."""
+    def out(name):
+        return os.path.join(tmp, "out", "pair", name)
+    SPLIT = ["bash", os.path.join(RROOT, "tools", "afrtest", "run_split_claim.sh")]
+    PACER = ["bash", os.path.join(RROOT, "tools", "afrtest", "run_pacer_compare.sh")]
+
+    def nothing(r, what, why, gates_asked=None):
+        refused(e, r, what)
+        ok = why in r.out
+        if gates_asked is not None:
+            ok = ok and [len(gate_calls(r, "idle-flag")), len(gate_calls(r, "pair-refuse"))] == gates_asked
+        check(ok, f"{what}: says '{why}'" + (f", gates asked {gates_asked}" if gates_asked is not None else "")
+              + ("" if ok else f" | {r.out.strip()[-400:]}"))
+
+    # allowed: each gate asked once, before the first guard call, with the script's own words and --gpus=gpu0,gpu1
+    e.reset()
+    r = e.run(P1 + [out("ok")])
+    idle, pair = gate_calls(r, "idle-flag"), gate_calls(r, "pair-refuse")
+    lines = r.log.splitlines()
+    first_gate = next((i for i, l in enumerate(lines) if " gate-" in l), None)
+    first_guard = next((i for i, l in enumerate(lines) if " guard " in l), None)
+    check(r.rc == 0 and len(r.bench_runs) == 1 and len(idle) == 1 and idle[0].endswith(" check-pair") and len(pair) == 1
+          and " PAIR_STAGE=full RUN_KIND=perf " in pair[0] and pair[0].endswith(f" one_run.sh {out('ok')} --gpus=gpu0,gpu1")
+          and first_gate is not None and first_guard is not None and first_gate < first_guard
+          and "two-GPU gates: " in r.out,
+          f"pair gate met: runs; idle-flag.sh check-pair, then pair-refuse.sh PAIR_STAGE=full RUN_KIND=perf with the "
+          f"script's words + --gpus=gpu0,gpu1, both before the guard; {r.describe()} {pair}")
+    r = e.run(P1 + [out("ok-corr")], {"RUN_KIND": "correctness"})
+    pair = gate_calls(r, "pair-refuse")
+    check(r.rc == 0 and len(pair) == 1 and " RUN_KIND=correctness " in pair[0], "RUN_KIND=correctness is passed to pair-refuse.sh")
+    r = e.run(F5 + [out("f5-ok")], {"SPLITS": "1:1"})
+    pair = gate_calls(r, "pair-refuse")
+    check(r.rc == 0 and len(r.bench_runs) == 9 and len(gate_calls(r, "idle-flag")) == 1 and len(pair) == 1
+          and pair[0].endswith(f" run_f5.sh {out('f5-ok')} --gpus=gpu0,gpu1"),
+          f"run_f5.sh: the gates are asked once for the series of 9 runs, with its name; {r.describe()}")
+
+    # the pair idle flag (the runner's own check, before the tools): IDLE_PAIR_READY of this boot, kind=pair-idle, <= 3600 s
+    bad = [("no flag", "", "no "),
+           ("the single-GPU flag's copy", pair_flag(kind="single-gpu-idle"), "needs pair-idle"),
+           ("a flag without kind", pair_flag(kind=None), "needs pair-idle"),
+           ("another kind", pair_flag(kind="pair-idle-old"), "needs pair-idle"),
+           ("another boot", pair_flag(boot="99999999-2222-3333-4444-555555555555"), "not from this boot"),
+           ("no boot_id", pair_flag(boot=None), "not from this boot"),
+           ("3601 s old", pair_flag(age=3601), "3601 s old (limit 3600 s)"),
+           ("3601 s old with max_age_s 99999", pair_flag(age=3601, max_age=99999), "3601 s old (limit 3600 s)"),
+           ("601 s old with max_age_s 600", pair_flag(age=601, max_age=600), "601 s old (limit 600 s)"),
+           ("dated 1 s in the future", pair_flag(age=-1), "dated in the future"),
+           ("no created_epoch", pair_flag(age=None), "no numeric created_epoch"),
+           ("created_epoch not a number", pair_flag(age=None, extra=f"created_epoch={NOW - 10}x\n"), "no numeric created_epoch")]
+    for what, text, why in bad:
+        e.reset(flag=text)
+        r = e.run(P1 + [out("flag")])
+        nothing(r, f"pair flag: {what}", why, gates_asked=[0, 0])
+        check(not os.path.exists(out("flag")), f"pair flag: {what}: no run folder")
+    for what, text in (("3600 s old", pair_flag(age=3600)), ("600 s old with max_age_s 600", pair_flag(age=600, max_age=600)),
+                       ("3600 s old without max_age_s", pair_flag(age=3600, max_age=None)),
+                       ("max_age_s not a number", pair_flag(age=3600, max_age="x")), ("0 s old", pair_flag(age=0))):
+        e.reset(flag=text)
+        r = e.run(P1 + [out("flag-ok")])
+        check(r.rc == 0 and len(r.bench_runs) == 1, f"pair flag {what}: allowed, {r.describe()}")
+    e.reset()
+    r = e.run(P1 + [out("noboot")], {"O2G_BOOT_ID_FILE": os.path.join(tmp, "no-such-boot-id")})
+    nothing(r, "boot id unreadable", "boot id is unreadable", gates_asked=[0, 0])
+    e.reset(flag=pair_flag(boot=None))
+    r = e.run(P1 + [out("noboot2")], {"O2G_BOOT_ID_FILE": os.path.join(tmp, "no-such-boot-id")})
+    nothing(r, "boot id unreadable and a flag without boot_id", "boot id is unreadable", gates_asked=[0, 0])
+
+    # the testing folder's tools: refusing (any non-zero) or missing refuses
+    for what, idle_rc, pair_rc, why, asked in (
+            ("idle-flag.sh check-pair refuses", 2, 0, "idle-flag.sh check-pair: REFUSED (fake idle-flag)", [1, 0]),
+            ("idle-flag.sh check-pair fails (1)", 1, 0, "idle-flag.sh check-pair: ", [1, 0]),
+            ("idle-flag.sh missing", None, 0, "idle-flag.sh is missing (fail closed)", [0, 0]),
+            ("pair-refuse.sh refuses", 0, 2, "pair-refuse.sh (PAIR_STAGE=full): REFUSED (fake pair-refuse)", [1, 1]),
+            ("pair-refuse.sh fails (1)", 0, 1, "pair-refuse.sh (PAIR_STAGE=full): ", [1, 1]),
+            ("pair-refuse.sh missing", 0, None, "pair-refuse.sh is missing (fail closed)", [1, 0])):
+        e.reset()
+        e.gates(idle_rc, pair_rc)
+        r = e.run(P1 + [out("tool")])
+        nothing(r, what, why, gates_asked=asked)
+    e.reset()
+    os.chmod(e.pair_tool, 0o644)
+    r = e.run(P1 + [out("noexec")])
+    nothing(r, "pair-refuse.sh not executable", "pair-refuse.sh is missing (fail closed)", gates_asked=[1, 0])
+    e.reset()
+    r = e.run(P1 + [out("nostop")], {"O2G_STOP_FILE": ""})
+    nothing(r, "O2G_STOP_FILE unset", "O2G_STOP_FILE is not set", gates_asked=[0, 0])
+
+    # markers: refused by the marker check before any gate is asked; the unlock in one folder, nothing remembered
+    for name, path in (("GPU1_IN_VM", e.in_vm), ("GPU1_VM_ONLY", e.vm_only)):
+        e.reset(vm=path)
+        r = e.run(P1 + [out("vm")])
+        nothing(r, f"{name} with a valid pair flag", f"{name} exists", gates_asked=[0, 0])
+        os.remove(path)
+        os.remove(e.flag)
+        r = e.run(P1 + [out("vm-noflag")])
+        nothing(r, f"{name} removed, no pair flag yet", "IDLE_PAIR_READY", gates_asked=[0, 0])
+        write(e.flag, pair_flag(), 0o644)
+        r = e.run(P1 + [out("vm-flag")])
+        check(r.rc == 0 and len(r.bench_runs) == 1, f"{name} removed, pair flag written: runs, {r.describe()}")
+
+    # the P1 claim runners: refused without the flag (no run folder) and when pair-refuse.sh refuses; they name themselves
+    for what, cmd in (("run_split_claim.sh", SPLIT), ("run_pacer_compare.sh", PACER), ("run_f5.sh", F5)):
+        e.reset(flag="")
+        r = e.run(cmd + [out(what)], {"RAMP_S": "1.5", "SPLITS": "1:1"})
+        nothing(r, f"{what} without a pair flag", "IDLE_PAIR_READY", gates_asked=[0, 0])
+        check(not os.path.exists(out(what)), f"{what} without a pair flag: no run folder")
+        e.reset()
+        e.gates(0, 2)
+        r = e.run(cmd + [out(what)], {"RAMP_S": "1.5", "SPLITS": "1:1"})
+        pair = gate_calls(r, "pair-refuse")
+        nothing(r, f"{what} when pair-refuse.sh refuses", "pair-refuse.sh (PAIR_STAGE=full)", gates_asked=[1, 1])
+        check(len(pair) == 1 and pair[0].endswith(f" {what} {out(what)} --gpus=gpu0,gpu1") and not os.path.exists(out(what)),
+              f"{what}: pair-refuse.sh gets its name, its OUTDIR and --gpus=gpu0,gpu1; no run folder")
+    e.reset()
+    r = e.run(SPLIT + [out("split-ok")], {"RAMP_S": "1.5", "REPEATS": "1"})
+    check(len(r.bench_runs) == 6 and len(gate_calls(r, "idle-flag")) == 1 and len(gate_calls(r, "pair-refuse")) == 1,
+          f"run_split_claim.sh REPEATS=1 with the gates met: 6 runs, gates asked once; {r.describe()}")
+    r = e.run(PACER + [out("pacer-ok")], {"RAMP_S": "1.5", "PARTS": "check"})
+    check(len(r.bench_runs) == 2 and len(gate_calls(r, "idle-flag")) == 1 and len(gate_calls(r, "pair-refuse")) == 1,
+          f"run_pacer_compare.sh PARTS=check with the gates met: 2 runs, gates asked once; {r.describe()}")
+
+    real = os.environ.get("O2G_TEST_PAIR_TOOLS")
+    if real:
+        real_tool_tests(e, tmp, P1, real)
+    else:
+        print("skip real testing tools (set O2G_TEST_PAIR_TOOLS to the testing folder's tools/ to run them too)")
+
+
+def real_tool_tests(e, tmp, P1, src):
+    """The same runner against copies of the testing folder's real idle-flag.sh / pair-refuse.sh / single-gpu-refuse.sh /
+    lib-game.sh (their own test hooks: fixed boot id and clock, an empty fake /proc)."""
+    import hashlib
+    def out(name):
+        return os.path.join(tmp, "out", "real", name)
+    tools = ("idle-flag.sh", "pair-refuse.sh", "single-gpu-refuse.sh", "lib-game.sh")
+    g2 = os.path.join(tmp, "pair-g2")
+    os.makedirs(g2, exist_ok=True)
+    write(os.path.join(g2, "RESULT.txt"), "PASS: test pair G2\n", 0o644)
+    write(os.path.join(g2, "quiet-baseline.txt"), "test\n", 0o644)
+    sha = hashlib.sha256(open(os.path.join(g2, "RESULT.txt"), "rb").read()).hexdigest()
+    flag = pair_flag(extra=f"g2_dir={g2}\ng2_result_sha256={sha}\n")
+    proc = os.path.join(tmp, "proc-empty")
+    os.makedirs(proc, exist_ok=True)
+    nowf = os.path.join(tmp, "now")
+    write(nowf, f"{NOW}\n", 0o644)
+    res = os.path.join(e.testing, "results", "post")
+    env = {"BOOTIDF": e.boot_file, "NOWF": nowf, "BOOT_ID_FILE": e.boot_file, "IDLE_NOW": str(NOW), "PROCDIR": proc}
+
+    def setup(touch=True, read="OK", **kw):
+        e.reset(flag=flag, **kw)
+        for t in tools:
+            for p in (os.path.join(e.testing, "tools", t), os.path.join(e.testing, "tools", t) + ".rc"):
+                if os.path.exists(p):
+                    os.remove(p)
+            shutil.copy(os.path.join(src, t), os.path.join(e.testing, "tools", t))
+        os.makedirs(res, exist_ok=True)
+        write(os.path.join(res, "POST-UNLOCK-READ.txt"), f"post-unlock read: boot_id {BOOT}; test\nRESULT: {read}\n", 0o644)
+        p = os.path.join(e.testing, "GPU1_TOUCH_OK")
+        if os.path.exists(p):
+            os.remove(p)
+        if touch:
+            write(p, f"boot_id={BOOT}\n", 0o644)
+
+    setup()
+    r = e.run(P1 + [out("ok")], env)
+    check(r.rc == 0 and len(r.bench_runs) == 1, f"real tools, every gate met: runs; {r.describe()}"
+          + ("" if r.rc == 0 else f" | {r.out.strip()[-600:]}"))
+    for what, kw, why in (("no GPU1_TOUCH_OK", {"touch": False}, "G4"), ("post-reboot read not OK", {"read": "FAIL"}, "G2"),
+                          ("GPU_STOP", {"stop": True}, "GPU_STOP"), ("GPU1_VM_ONLY", {"vm": e.vm_only}, "GPU1_VM_ONLY exists")):
+        setup(**kw)
+        r = e.run(P1 + [out("x")], env)
+        check(r.rc == 2 and not r.guard and not r.bench_runs and why in r.out,
+              f"real tools, {what}: refused (exit 2) naming {why}; {r.describe()}" + ("" if why in r.out else f" | {r.out.strip()[-400:]}"))
+    setup()
+    write(os.path.join(g2, "RESULT.txt"), "PASS: changed\n", 0o644)
+    r = e.run(P1 + [out("g2changed")], env)
+    check(r.rc == 2 and not r.bench_runs and "check-pair" in r.out, f"real tools, the pair G2 result changed: refused; {r.describe()}")
+    write(os.path.join(g2, "RESULT.txt"), "PASS: test pair G2\n", 0o644)
+    setup()
+    game = os.path.join(tmp, "proc-game", "4242")
+    os.makedirs(game, exist_ok=True)
+    write(os.path.join(game, "stat"), "4242 (reaper) S 1 1 1 0\n", 0o644)
+    r = e.run(P1 + [out("game")], dict(env, PROCDIR=os.path.dirname(game)))
+    check(r.rc == 2 and not r.bench_runs and "a game is running (reaper)" in r.out, f"real tools, a game running: refused; {r.describe()}")
+
+
+MUTANTS = [  # run_p1b_common.sh: name, original (exactly once), replacement
+    ("pair gate result ignored", '[ -z "$PAIR_WHY" ] || { echo "refused: these runs use both GPUs', 'true || { echo "refused: these runs use both GPUs'),
+    ("single-GPU flag copy accepted", '[ "$(pair_flag_kv kind "$f")" = pair-idle ] ||', 'true ||'),
+    ("flag of another boot accepted", '[ "$(pair_flag_kv boot_id "$f")" = "$cur" ] ||', 'true ||'),
+    ("unreadable boot id accepted", '[ -n "$cur" ] || { echo "the boot id is unreadable"; return; }', ':'),
+    ("no age limit", '[ $((now - ce)) -le "$lim" ] ||', 'true ||'),
+    ("limit not 3600", 'now lim=3600', 'now lim=36000'),
+    ("flag's smaller max_age_s ignored", '[ "$ma" -ge "$lim" ] || lim=$ma', ':'),
+    ("flag's larger max_age_s used", '[ "$ma" -ge "$lim" ] || lim=$ma', 'lim=$ma'),
+    ("future flag accepted", '[ $((now - ce)) -ge 0 ] || { echo "$f is dated in the future"; return; }', ':'),
+    ("non-numeric created_epoch accepted", "case $ce in ''|*[!0-9]*) echo", "case $ce in '') echo"),
+    ("idle-flag.sh refusal ignored", 'check-pair 2>&1) || { echo "idle-flag.sh check-pair: $out"; return; }', 'check-pair 2>&1) || true'),
+    ("single-GPU flag check asked", '"$t/tools/idle-flag.sh" check-pair', '"$t/tools/idle-flag.sh" check'),
+    ("pair-refuse.sh refusal ignored", '    || { echo "pair-refuse.sh (PAIR_STAGE=full): $out"; return; }', '    || true'),
+    ("PAIR_STAGE=touch", 'out=$(PAIR_STAGE=full RUN_KIND', 'out=$(PAIR_STAGE=touch RUN_KIND'),
+    ("no --gpus=gpu0,gpu1", '"${P1_SERIES_WORDS[@]}" --gpus=gpu0,gpu1 2>&1)', '"${P1_SERIES_WORDS[@]}" 2>&1)'),
+    ("script words not passed", 'P1_SERIES_WORDS=("$(basename "$0")" "$@")', 'P1_SERIES_WORDS=()'),
+    ("RUN_KIND always correctness", 'RUN_KIND=${RUN_KIND:-perf} "$t/tools/pair-refuse.sh"', 'RUN_KIND=correctness "$t/tools/pair-refuse.sh"'),
+    ("gate before the marker check", 'GPU1_VM_WHY=$(gpu1_vm)\n[ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }\n',
+     'GPU1_VM_WHY=$(gpu1_vm)\npair_gate >/dev/null\n[ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }\n'),
+]
+
+
+def mutants():
+    """Break run_p1b_common.sh's pair gate in a copy of tools/afrtest (MUTANTS) and require the pair-gate tests to fail on each."""
+    src = open(os.path.join(ROOT, "tools", "afrtest", "run_p1b_common.sh")).read()
+    survivors = []
+    with tempfile.TemporaryDirectory(prefix="o2g-runner-mut-") as tmp:
+        shutil.copytree(os.path.join(ROOT, "tools", "afrtest"), os.path.join(tmp, "tools", "afrtest"),
+                        ignore=shutil.ignore_patterns("__pycache__", "build*"))
+        target = os.path.join(tmp, "tools", "afrtest", "run_p1b_common.sh")
+        env = {k: v for k, v in os.environ.items() if k != "O2G_TEST_PAIR_TOOLS"}
+        env.update(O2G_TEST_RUNNER_ROOT=tmp, O2G_TEST_PAIR_ONLY="1")
+
+        def run(text):
+            with open(target, "w") as f:
+                f.write(text)
+            return subprocess.run([sys.executable, os.path.abspath(__file__)], capture_output=True, text=True,
+                                  timeout=1200, env=env)
+
+        p = run(src)
+        if p.returncode != 0:
+            print("the unmutated runner does not pass in the copy:")
+            print("\n".join(x for x in (p.stdout + p.stderr).splitlines() if not x.startswith("ok"))[-3000:])
+            return 1
+        for name, old, new in MUTANTS:
+            if src.count(old) != 1:
+                print(f"STALE mutant '{name}': its text occurs {src.count(old)} times")
+                survivors.append(name)
+            elif run(src.replace(old, new, 1)).returncode == 0:
+                print(f"SURVIVED '{name}'")
+                survivors.append(name)
+            else:
+                print(f"caught    {name}")
+    print(f"runner pair-gate mutants: {len(MUTANTS) - len(survivors)}/{len(MUTANTS)} caught")
+    return 1 if survivors else 0
+
+
 def main():
-    keep = sys.argv[sys.argv.index("--keep") + 1] if "--keep" in sys.argv else None
+    if "--mutants-only" in sys.argv:
+        return mutants()
+    keep =sys.argv[sys.argv.index("--keep") + 1] if "--keep" in sys.argv else None
     tmp = tempfile.mkdtemp(prefix="o2g-runners-")
     try:
         fake, why = fake_nvml_lib.build(tmp)
@@ -209,13 +510,17 @@ def main():
         one = os.path.join(tmp, "one_run.sh")      # one run() of run_p1b_common.sh, as every run_p1b_*.sh does
         write(one, f'''#!/usr/bin/env bash
 set -euo pipefail
-source "{ROOT}/tools/afrtest/run_p1b_common.sh"
+source "{RROOT}/tools/afrtest/run_p1b_common.sh"
 OUT=$1
 run probe single --gpu gpu1 --steps 10 --frames 20 --warmup 2
 ''')
         P1 = ["bash", one]
-        F5 = ["bash", os.path.join(ROOT, "tools", "afrtest", "run_f5.sh")]
-        AC = ["bash", os.path.join(ROOT, "tools", "bench", "run-afr-compare.sh"), "--afrtest", os.path.join(e.bin, "afrtest"),
+        F5 = ["bash", os.path.join(RROOT, "tools", "afrtest", "run_f5.sh")]
+        pair_tests(e, tmp, P1, F5)
+        if PAIR_ONLY:
+            print(f"runners (pair gate only): {CHECKS} checks, {FAIL} failed")
+            return 1 if FAIL else 0
+        AC =["bash", os.path.join(ROOT, "tools", "bench", "run-afr-compare.sh"), "--afrtest", os.path.join(e.bin, "afrtest"),
               "--guard", e.guard, "--force",
               "--gap-seconds", "0", "--frames", "20", "--warmup", "2"]
 

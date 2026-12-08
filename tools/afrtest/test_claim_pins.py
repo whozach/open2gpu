@@ -7,6 +7,8 @@ call), a fake guard and a stop file in a temporary folder. The real afrtest bina
 usage: test_claim_pins.py [--afrtest PATH]      (the repo is this checkout; the real afrtest is used only for --print-config when it is built, else the command line alone is read)
 Exit 0 = every claim run of both runners carries every pin, 1 = a mismatch (listed with the script line), 2 = could not run."""
 import json, os, re, shutil, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pair_gate_fakes  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -112,6 +114,7 @@ def run_runner(repo, script, tmp, env_extra, afrtest):
             f.write(t)
         os.chmod(p, 0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("O2G_", "PACER", "TICK_HZ", "RAMP_S", "GPU_SAMPLING"))}
+    env.update(pair_gate_fakes.install(stopdir))  # the runners' two-GPU gate: stand-ins that allow (this test is about the pins)
     env.update(O2G_BENCH=bench, O2G_GUARD=guard, O2G_STOP_FILE=os.path.join(stopdir, "GPU_STOP"), O2G_AFRTEST=afrtest, PINS_LOG=log, PINS_AFRTEST_OK="1" if afrtest_ok(afrtest) else "0",
                IDLE_GAP="0", BENCH_IDLE_S="0", REPEATS="2", FIRST="1", PARTS="repeat", **env_extra)
     r = subprocess.run(["bash", os.path.join(repo, "tools", "afrtest", script), out], capture_output=True, text=True, env=env, timeout=240, cwd=repo)

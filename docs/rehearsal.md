@@ -104,7 +104,9 @@ What stands in for the GPU side: o2g_simrun; a fake sysfs tree with two
 made-up GPUs (`O2G_SYS_PCI`), so nothing under the real `/sys` is read for
 GPU data; the bench with no NVML (`GPU_SAMPLING=none`); a guard that checks
 nothing and says so in each run folder; a stop file path in a temporary
-folder that is never created; an `nvidia-smi` on `PATH` that only counts
+folder that is never created; stand-ins for the runners' two-GPU gate in that
+folder (a pair idle flag, `idle-flag.sh` and `pair-refuse.sh` that allow and say
+SIMULATED: `tools/afrtest/pair_gate_fakes.py`); an `nvidia-smi` on `PATH` that only counts
 calls (any call fails the rehearsal); the Vulkan loader pointed at no driver.
 The gaps between runs are cut short (`IDLE_GAP=0`, `BENCH_IDLE_S=0.1`,
 `PAUSE=0`); the load ramp stays at the runners' 1.5 s (simulated time, no
