@@ -96,7 +96,7 @@ def steps(s=None, sys_pci=None, sys_module=None):
         out.append(_step("driver", t("doctor.title_driver"), OK, text))
 
     # 2. two GPUs
-    names = ", ".join(f"{g['pci']} {g['vendor']}" for g in gpus)
+    names = ", ".join(f"{g['pci']} {g['model'] or g['vendor']}" for g in gpus)
     if one and gpus:
         out.append(_step("gpus", t("guide.title_gpus_one"), OK, t("guide.gpus_one_mode", names=names), "", "settings"))
     elif vm["set"]:
@@ -135,7 +135,10 @@ def steps(s=None, sys_pci=None, sys_module=None):
 
     # 4-5. render build and Wine
     c = sc["dxvk_dlls"]
-    out.append(_step("fork", t("doctor.title_dlls"), c["state"], c["text"], t("guide.fix_dlls"), "settings"))
+    if one and c["state"] != OK:            # one-GPU mode: the render build is not used, nothing to fix
+        out.append(_step("fork", t("doctor.title_dlls"), INFO, t("guide.fork_one_mode")))
+    else:
+        out.append(_step("fork", t("doctor.title_dlls"), c["state"], c["text"], t("guide.fix_dlls"), "settings"))
     c = sc["wine"]
     out.append(_step("wine", t("guide.title_wine"), c["state"], c["text"], t("guide.fix_wine"), "settings"))
 
@@ -146,8 +149,9 @@ def steps(s=None, sys_pci=None, sys_module=None):
         g = sc["gpu_guard"]
         out.append(_step("stop", t("doctor.title_guard"), g["state"], g["text"], t("guide.fix_guard"), "settings"))
 
-    # 7. what this page cannot know
-    out.append(_step("unknown", t("guide.title_unknown"), INFO, t("guide.unknown")))
+    # 7. what this page cannot know (two-GPU questions; not shown in one-GPU mode)
+    if not one:
+        out.append(_step("unknown", t("guide.title_unknown"), INFO, t("guide.unknown")))
 
     # 8. first game
     n = len(profiles.load_profiles())

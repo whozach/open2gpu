@@ -7,6 +7,7 @@ says what to do in plain words.
 """
 import importlib.util
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -40,9 +41,53 @@ def _rd(path):
         return ""
 
 
+PCI_IDS = ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids")
+_MODELS = {}
+
+
+def card_model(vendor, device):
+    """'NVIDIA GeForce …' from the PCI ID list (a plain text file; no device access), '' when unknown.
+    $O2G_PCI_IDS names another list ('' = none: the tests' fake cards stay nameless)."""
+    env = os.environ.get("O2G_PCI_IDS")
+    paths = (env,) if env else () if env == "" else PCI_IDS
+    v, d = vendor.lower().removeprefix("0x"), device.lower().removeprefix("0x")
+    if not v or not d:
+        return ""
+    for path in paths:
+        key = (path, v)
+        if key not in _MODELS:
+            _MODELS[key] = _vendor_block(path, v)
+        name = _MODELS[key].get(d)
+        if name:
+            # "GB203 [GeForce RTX …]" -> the part in brackets, which is the name on the box
+            m = re.search(r"\[([^\]]+)\]", name)
+            vname = VENDORS.get("0x" + v, "")
+            return f"{vname} {m.group(1) if m else name}".strip()
+    return ""
+
+
+def _vendor_block(path, v):
+    out, inside = {}, False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.strip() or line.startswith("#"):
+                    continue
+                if not line[0].isspace():
+                    if inside:
+                        break
+                    inside = line[:4].lower() == v
+                elif inside and line.startswith("\t") and not line.startswith("\t\t"):
+                    dev, _, name = line.strip().partition("  ")
+                    out[dev.lower()] = name.strip()
+    except OSError:
+        pass
+    return out
+
+
 def display_gpus(sys_pci=None, gpu0_only=False):
-    """[{pci, vendor, driver}] for every display-class PCI device, in PCI address order.
-    Reads only the class, vendor and driver link of each device: cached by the kernel, no device access.
+    """[{pci, vendor, model, driver}] for every display-class PCI device, in PCI address order.
+    Reads only the class, vendor, device and driver link of each device: cached by the kernel, no device access.
     gpu0_only (GPU1_IN_VM is set): the scan stops at the first NVIDIA one (GPU0), so no file of GPU1 is read."""
     sys_pci = sys_pci or globals()["sys_pci"]()
     out = []
@@ -59,7 +104,8 @@ def display_gpus(sys_pci=None, gpu0_only=False):
             driver = os.path.basename(os.readlink(d / "driver"))
         except OSError:
             driver = ""
-        out.append({"pci": n, "vendor": VENDORS.get(vendor, vendor or "unknown"), "driver": driver})
+        out.append({"pci": n, "vendor": VENDORS.get(vendor, vendor or "unknown"),
+                    "model": card_model(vendor, _rd(d / "device")), "driver": driver})
         if gpu0_only and vendor == "0x10de":
             break
     return out
@@ -102,7 +148,7 @@ def run(s=None, sys_pci=None, free_bytes=None):
     vm = checks.gpu1_vm_state(s)
     one = profiles.one_gpu(s)
     gpus = display_gpus(sys_pci, gpu0_only=vm["set"] or one)
-    names = ", ".join(f"{g['pci']} {g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
+    names = ", ".join(f"{g['pci']} {g['model'] or g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
     if one and gpus:
         rows.append(_row("gpus", t("doctor.title_gpus_one"), OK, t("doctor.gpus_one_mode", names=names)))
     elif vm["set"]:
@@ -111,7 +157,7 @@ def run(s=None, sys_pci=None, free_bytes=None):
     elif len(gpus) >= EXPECTED_GPUS:
         rows.append(_row("gpus", t("doctor.title_gpus"), OK, t("doctor.gpus_ok", count=len(gpus), names=names)))
     elif gpus and not one:
-        rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_one", names=names),
+        rows.append(_row("gpus", t("doctor.title_gpus"), WARN, t("doctor.gpus_one", names=names),
                          t("doctor.fix_gpus_one")))
     else:
         rows.append(_row("gpus", t("doctor.title_gpus"), ERROR, t("doctor.gpus_none"), t("doctor.fix_gpus_none")))

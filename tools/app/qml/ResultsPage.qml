@@ -61,6 +61,12 @@ Item {
                             text: qsTr("A test series and the analyser's report on it. Read-only: files only, nothing starts.")
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
+                        Txt {
+                            objectName: "resultsWho"
+                            width: parent.width; wrapMode: Text.Wrap
+                            text: qsTr("For the people who run the single-card test of the layer; its plan is not in this repository. The labels (G3, G5, C0', noise gate, margin, d(2) to d(9)) are explained in docs/glossary.md, \"Words on the Results page\".")
+                            color: Theme.muted; font.pixelSize: Theme.fs12
+                        }
                     }
                     Row {
                         id: btns
@@ -259,7 +265,7 @@ Item {
                     objectName: "resultsAgree"
                     width: parent.width; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
                     color: rp.res.simulated === true ? Theme.sub : rp.res.agree ? Theme.green : Theme.red
-                    text: rp.res.agree ? qsTr("The two reports' numbers agree (the first 19 columns are equal).")
+                    text: rp.res.agree ? qsTr("The two reports' numbers agree (every pair difference, the cost band, the noise spreads, the noise gate and the margin).")
                                        : qsTr("The two reports' numbers differ. Neither is a verdict until they agree.")
                 }
             }
@@ -323,7 +329,7 @@ Item {
                                         Txt { width: 52; text: (modelData.vm || "-"); font.family: Theme.mono; font.pixelSize: Theme.fs12 }
                                         Txt {
                                             width: stCol.width - 428 - 7 * Theme.s8; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
-                                            text: modelData.problems.length ? modelData.problems.join(" ") : qsTr("Nothing wrong in its files")
+                                            text: modelData.problems.length ? modelData.problems.join(" ") : qsTr("No problem seen in its files (not a result)")
                                             color: modelData.problems.length ? Theme.amber : Theme.sub
                                         }
                                     }

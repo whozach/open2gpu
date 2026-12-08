@@ -80,3 +80,113 @@ Two cards cannot help then.
 
 **Anti-cheat.** Software in some online games that checks the game's files and
 loaded libraries. See the warning in the [README](../README.md#warning).
+
+## Words on the Results page (single-card checks)
+
+These words come from the fixed plan of the single-card test of the Vulkan
+layer with AFR off. The app's Results page uses them; the plan and the people
+who run it are outside this repository. Nothing below is a result.
+
+**The question these results answer ("AFR off").** Open2GPU's Vulkan layer sits
+between a program and the graphics driver. With alternate-frame rendering (AFR)
+switched off it is supposed to do nothing: the program should run exactly as if
+the layer were not there. The Results page checks that, on one graphics card,
+before anything is claimed about two cards. A pass says the layer costs nothing
+we could measure in the programs we tested. It says nothing about AFR switched
+on.
+
+**With the layer and without it (A and B).** Every test is run in two ways:
+without the layer ("A") and with the layer loaded but AFR off ("B"). Everything
+else is the same: program, settings, picture size, card. The only thing that
+changes is whether the layer is loaded, and each run records proof of which
+one it was (see "Layer-loaded check").
+
+**Baseline (G3).** Ten runs of the test without the layer, one after another,
+before any comparison. They show how much the machine's own timing jumps from
+run to run on that day, with nothing of ours involved. If the baseline already
+jumps by more than the effect we are looking for, the comparison cannot say
+anything (see "Noise gate").
+
+**Picture check (C0').** The same short scene is drawn with and without the
+layer, and a fingerprint (a hash) of every finished frame is compared. If any
+fingerprint differs, the layer changed a picture, and the result is a FAIL
+whatever the speed was. It uses its own runs, kept apart from the speed runs,
+because computing the fingerprints slows the scene down.
+
+**Overhead check (G5).** The speed comparison: the same scene with and without
+the layer, in pairs, at three frame sizes (light, medium and heavy frames of
+about 6, 12 and 24 ms of work each). It measures whether the layer makes frames
+take longer. The medium and heavy scenes decide the result; the lightest one is
+shown for the record and only counts if its own noise gate passes.
+
+**Pair, and the A B B A order.** A pair is one run without the layer and one
+with it, back to back. The runs go in the order A B B A, then A B B A again, and
+so on, so that a slow drift (the room warming up, the desktop getting busier)
+hits both sides equally. Each pair gives one number: how much slower or faster
+the run with the layer was than the run without it, in percent. Positive means
+the layer made it slower.
+
+**Noise.** Run-to-run differences that have nothing to do with what is being
+tested: other programs, the desktop, power and clock changes. Two identical runs
+never take exactly the same time.
+
+**Noise gate (N0).** A check that the machine was quiet enough for the test to
+mean anything. Take the slowest and the fastest of the ten baseline runs, and
+again of the ten runs without the layer inside the comparison. The gap between
+them, as a percentage of the middle value, must stay under the limit written in
+the plan (currently 1% for the typical frame time and 3% for the slowest
+frames). If it does not, that part of the result can be at best INCONCLUSIVE,
+never PASS. A test that is noisier than the effect it looks for cannot show
+that the effect is absent.
+
+**Margin.** The largest extra cost we agree, in advance, to call "nothing":
+currently 1% on the typical frame time and 3% on the slowest frames. It is
+written down before the first run and is never raised to make a result pass.
+
+**Cost band (shown as d(2) to d(9)).** The range in which the layer's cost very
+probably lies. With ten pairs, put the ten numbers in order, throw away the
+best one and the worst one, and keep the range of the other eight: that range
+is the band. This simple rule is exact, needs no random numbers, and contains
+the true typical cost in about 98 repeats out of 100. Made-up example: a band
+of "0.1% faster to 0.2% slower" lies well inside a 1% margin; a band of "0.8%
+slower to 2.4% slower" does not.
+
+**PASS.** The picture check found no difference, the noise gate passed, and the
+whole cost band lies below the margin. Meaning: with AFR off, in this test, on
+this machine, the layer costs nothing we could measure. It is not a promise for
+other programs, other machines or AFR switched on.
+
+**INCONCLUSIVE.** The test could not tell. Usually the noise gate failed (the
+machine was too noisy that day) or the cost band is too wide to rule a cost out.
+It is not a failure of the layer and not a pass. We do not repeat the test until
+it passes: a new try is allowed only after a written change aimed at the cause
+(for example a quieter setup), made before it starts, and the earlier try stays
+listed next to the new one.
+
+**FAIL.** Either the layer changed a picture, or its cost is shown to be above
+the margin (the whole band is above it), or a cost above the margin cannot be
+ruled out (the top of the band is above it). A FAIL stands; nobody runs a
+"better" series afterwards to replace it.
+
+**NO VERDICT.** The test is incomplete or a run was invalid: for example another
+program started during a run, a safety check refused it, or a result file is
+missing. The reason is listed next to the run. If the reason is not about the
+numbers, the test may start again as a new series. If runs are dropped, they are
+dropped for such a reason only, never because of what they measured.
+
+**Series.** One complete attempt at a test, with its own folder and its own list
+of runs. Every series ever started is listed, including failed and abandoned
+ones, and a claim has to name all of them. A result is a PASS only if every
+complete series of it passed.
+
+**Fixed in advance.** The test plan (what is run, how many times, the margins,
+what counts as PASS) is written down and saved together with a checksum, a
+short fingerprint of the file, before the first measured run. Later changes
+must be listed with the date and reason, and a change made after results exist
+can never turn a failure into a pass.
+
+**Layer-loaded check.** A test with the layer is only valid if the system's own
+log shows the layer was really loaded in those runs, and shows it was not loaded
+in the runs without it. Otherwise "with" and "without" would be the same thing
+and every test would pass by default. If the proof is missing, the run is
+invalid.

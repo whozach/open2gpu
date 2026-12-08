@@ -17,7 +17,7 @@ nothing else runs on the GPUs. Read the first lines of the file for the reason, 
 delete the file. Open2GPU never creates or deletes it. While it is there, the Live page shows "GPU work stopped" and the app makes no
 NVML call (NVML is the NVIDIA driver library the app reads GPU load from).
 
-### "GPU work is stopped: GPU_STOP is set."
+### "A stop file exists: GPU readings are paused and no run starts until it is deleted."
 This is the same stop file as above, as shown on the Live page. GPU readings are paused until the
 file is removed.
 

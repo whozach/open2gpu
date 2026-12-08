@@ -299,7 +299,7 @@ class TestGpu1InVm(Base):
         rows = {r["id"]: r for r in doctor.run(s)}
         self.assertEqual(rows["gpu1_vm"]["state"], "warn")
         self.assertIn(str(self.vm), rows["gpu1_vm"]["text"])
-        self.assertEqual(doctor.display_gpus(gpu0_only=True), [{"pci": "0000:01:00.0", "vendor": "NVIDIA",
+        self.assertEqual(doctor.display_gpus(gpu0_only=True), [{"pci": "0000:01:00.0", "vendor": "NVIDIA", "model": "",
                                                                  "driver": "nvidia"}])
         self.vm.unlink()
         rows = {r["id"]: r for r in doctor.run(s)}

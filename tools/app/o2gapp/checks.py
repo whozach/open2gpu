@@ -24,7 +24,7 @@ def check_settings(s, sys_pci=None):
     out = {}
     d = (s.dxvk_dlls or "").strip()
     if not d:
-        out["dxvk_dlls"] = (WARN, t("check.dlls_unset"))
+        out["dxvk_dlls"] = (INFO, t("check.dlls_unset"))
     else:
         miss = [n for n in ("d3d11.dll", "dxgi.dll") if not (Path(d).expanduser() / n).is_file()]
         out["dxvk_dlls"] = (ERROR, t("check.dlls_missing", files=", ".join(miss))) if miss else (OK, t("check.dlls_ok"))

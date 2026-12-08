@@ -168,8 +168,48 @@ class TestOneGpu(Base):
         st = {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
         self.assertEqual(st["gpus"]["state"], "warn")
         self.assertIn("Settings → GPUs: One GPU", st["gpus"]["fix"])
+        self.assertEqual(st["fork"]["state"], "info")              # the render build is not published: not a warning
+        self.assertIn("not published", st["fork"]["text"])
+        self.assertIn("unknown", st)
         st = {x["id"]: x for x in guide.steps(profiles.Settings(gpu_mode="one"), sys_pci=pci, sys_module=mod)["steps"]}
         self.assertEqual(st["gpus"]["state"], "ok")
+        # one-GPU mode: no two-GPU rows (render build is info, "how fast on two GPUs" is not shown)
+        self.assertEqual(st["fork"]["state"], "info")
+        self.assertIn("only in two-GPU mode", st["fork"]["text"])
+        self.assertNotIn("unknown", st)
+
+    def test_health_on_a_one_card_machine_is_not_red(self):
+        from fakegpu import make_sysfs
+        from o2gapp import doctor, profiles
+        pci, mod = make_sysfs(self.root / "one", gpus=1)
+        os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = pci, mod
+        rows = {r["id"]: r for r in doctor.run(profiles.Settings())}
+        self.assertEqual(rows["gpus"]["state"], "warn")
+        self.assertIn("Settings → GPUs: One GPU", rows["gpus"]["fix"])
+        self.assertNotIn("bus", rows["gpus"]["fix"])
+        rows = {r["id"]: r for r in doctor.run(profiles.Settings(gpu_mode="one"))}
+        self.assertEqual(rows["gpus"]["state"], "ok")
+
+    def test_card_model_from_the_pci_id_list(self):
+        from unittest import mock
+        from fakegpu import make_sysfs
+        from o2gapp import doctor, guide, profiles
+        pci, mod = make_sysfs(self.root / "one", gpus=1)
+        Path(pci, "0000:01:00.0", "device").write_text("0x1234\n")
+        ids = self.root / "pci.ids"
+        ids.write_text("# example list\n10de  NVIDIA Corporation\n\t1233  XX100 [Other Card]\n"
+                       "\t1234  XX101 [Example Card 1234]\n\t\t1043 abcd  Some board\n1022  Other vendor\n\t1234  Not this one\n")
+        doctor._MODELS.clear()
+        with mock.patch.dict(os.environ, {"O2G_PCI_IDS": str(ids)}):
+            self.assertEqual(doctor.card_model("0x10de", "0x1234"), "NVIDIA Example Card 1234")
+            self.assertEqual(doctor.card_model("0x10de", "0x9999"), "")
+            st = {x["id"]: x for x in guide.steps(profiles.Settings(gpu_mode="one"), sys_pci=pci, sys_module=mod)["steps"]}
+            self.assertIn("0000:01:00.0 NVIDIA Example Card 1234", st["gpus"]["text"])
+        with mock.patch.dict(os.environ, {"O2G_PCI_IDS": str(self.root / "missing.ids")}):
+            doctor._MODELS.clear()
+            self.assertEqual(doctor.card_model("0x10de", "0x1234"), "")
+            st = {x["id"]: x for x in guide.steps(profiles.Settings(gpu_mode="one"), sys_pci=pci, sys_module=mod)["steps"]}
+            self.assertIn("0000:01:00.0 NVIDIA", st["gpus"]["text"])          # no list: the address and vendor
 
 
 if __name__ == "__main__":

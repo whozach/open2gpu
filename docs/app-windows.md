@@ -39,7 +39,7 @@ is a candidate for later. None of the candidates has been checked on Windows.
 
 | Part | Linux source | Windows today | Real source on Windows (candidate) |
 |---|---|---|---|
-| GPU list (Health check, Setup guide "Two GPUs seen") | sysfs: `/sys/bus/pci/devices/*/class`, `vendor` | No cards found. Must be changed to show "not measured". | DXGI adapter list (`IDXGIFactory6::EnumAdapterByGpuPreference`), or SetupAPI with the display class. Neither needs a GPU job. |
+| GPU list (Health check, Setup guide "GPUs seen") | sysfs: `/sys/bus/pci/devices/*/class`, `vendor` | No cards found. Must be changed to show "not measured". | DXGI adapter list (`IDXGIFactory6::EnumAdapterByGpuPreference`), or SetupAPI with the display class. Neither needs a GPU job. |
 | Driver version | `/sys/module/nvidia/version` | "not loaded". Must be changed to "not measured". | Registry `DriverVersion` of the display adapter, or `nvmlSystemGetDriverVersion` from `nvml.dll` (see the NVML row below). |
 | PCIe link speed and width (Setup guide) | The upstream port's `current_link_speed` and `max_link_width` in sysfs | "not measured" (no sysfs tree) | SetupAPI device properties `DEVPKEY_PciDevice_CurrentLinkSpeed`, `CurrentLinkWidth`, `MaxLinkSpeed`, `MaxLinkWidth` |
 | Live GPU load, memory, temperature | NVML through `tools/bench/o2gbench/nvml.py`, which loads `libnvidia-ml.so.1` | "No NVIDIA GPU data" (the library name differs) | The same NVML calls from `nvml.dll`. It ships with the driver. Only the library name changes. GPU_STOP still pauses every NVML call. |

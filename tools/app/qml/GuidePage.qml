@@ -43,7 +43,7 @@ Item {
                         Txt { text: qsTr("Setup guide"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap
-                            text: qsTr("What Open2GPU needs, step by step. Read-only: files and sysfs, no GPU call.")
+                            text: qsTr("What Open2GPU needs, step by step. This page only reads system information; it starts nothing and changes nothing.")
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
                     }
@@ -53,6 +53,35 @@ Item {
                         spacing: Theme.s8
                         Btn { text: qsTr("Health check"); kind: "quiet"; onClicked: app.showPage("health") }
                         Btn { objectName: "guideRefresh"; text: qsTr("Check again"); onClicked: gp.refresh() }
+                    }
+                }
+            }
+
+            // anti-cheat first: the README's warning, before any step (first start opens this page)
+            FadeIn {
+                order: 1; replay: gp.replay
+                width: body.width; height: acCard.height
+                Card {
+                    id: acCard
+                    objectName: "guideAnticheat"
+                    width: parent.width; height: acCol.height + 2 * Theme.s12
+                    border.color: Theme.amber
+                    Column {
+                        id: acCol
+                        x: Theme.s16; y: Theme.s12
+                        width: parent.width - 2 * Theme.s16
+                        spacing: Theme.s4
+                        Txt { text: qsTr("Do not use Open2GPU with games that have anti-cheat"); color: Theme.amber; font.weight: Font.Medium }
+                        Txt {
+                            width: parent.width; wrapMode: Text.Wrap
+                            text: qsTr("Anti-cheat systems may treat modified graphics DLLs or extra Vulkan layers as tampering. The game may refuse to start, remove you from a match, or your account may be banned. Open2GPU does not hide from, spoof or bypass anti-cheat.")
+                            color: Theme.sub; font.pixelSize: Theme.fs12
+                        }
+                        Txt {
+                            width: parent.width; wrapMode: Text.Wrap
+                            text: qsTr("The app refuses a game when it finds known anti-cheat files next to it, but it goes by file and folder names and can miss one: a game that is not refused is not known to be safe.")
+                            color: Theme.sub; font.pixelSize: Theme.fs12
+                        }
                     }
                 }
             }
@@ -76,7 +105,7 @@ Item {
                         Txt {
                             width: parent.width - 150 - Theme.s12; wrapMode: Text.Wrap
                             anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("GPU_STOP is set: no run starts and this page does not read the GPU links. The other steps still show.")
+                            text: qsTr("A stop file exists: no run starts and this page does not read the GPU links. The other steps still show.")
                             color: Theme.sub; font.pixelSize: Theme.fs12
                         }
                     }

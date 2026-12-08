@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 
-// Health check: is this machine ready? Read-only (files and sysfs; no GPU call). Shown on first run.
+// Health check: is this machine ready? Read-only (files and sysfs; no GPU call). First run opens the Setup guide instead.
 Item {
     id: hp
     property int replay: 0
@@ -39,7 +39,7 @@ Item {
                         Txt { text: qsTr("Health check"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap
-                            text: qsTr("What Open2GPU needs on this machine. Read-only: files and sysfs, no GPU call.")
+                            text: qsTr("What Open2GPU needs on this machine. This page only reads system information; it starts nothing and changes nothing.")
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
                     }

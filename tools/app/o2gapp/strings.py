@@ -93,7 +93,7 @@ MESSAGES = {
     "pacer.none": "No pacing.",
 
     # ---------- Settings checks (checks.py, backend.py) ----------
-    "check.dlls_unset": "Not set: Open2GPU cannot be switched on for a game.",
+    "check.dlls_unset": "Not available yet: the render build (the modified DXVK) is not published. Without it Open2GPU cannot be switched on for a game; everything else here works.",
     "check.dlls_missing": "Missing here: {files}",
     "check.dlls_ok": "d3d11.dll and dxgi.dll found.",
     "check.wine_unset": "Not set: Windows games need a Wine binary (or one in their profile).",
@@ -115,7 +115,7 @@ MESSAGES = {
     "check.vm_not_set": "Not set: GPU1 is with the NVIDIA driver here.",
     "check.vm_unknown": "Unknown: set a GPU guard (or $O2G_GPU1_IN_VM_FILE) so the app can see it.",
     "check.gpu_mode_two": "Two GPUs: Open2GPU splits frames across GPU0 and GPU1.",
-    "check.gpu_mode_one": "One GPU: GPU0 only. Games run with Open2GPU off; nothing reads or uses another GPU.",
+    "check.gpu_mode_one": "One GPU: GPU0 only. Games run with Open2GPU off. The app reads and uses GPU0 only; a game you start can still see other cards.",
     "check.gpu_mode_bad": "Unknown GPU mode '{value}': use two or one.",
     "check.gpu1_one": "Not used in one-GPU mode.",
     "check.gpu1_in_vm": "Not checked: the second card is marked as used by a virtual machine.",
@@ -133,8 +133,7 @@ MESSAGES = {
 
     # ---------- GPU states on the Live page (live.py) ----------
     "gpu.gpu1_in_vm": "The second card is marked as given to a virtual machine. Only the first card is read, and no game starts. Delete the marker file (the Health check shows it) when the card is back with the NVIDIA driver.",
-    "gpu.stopped": "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run starts until it is "
-                   "removed.",
+    "gpu.stopped": "A stop file exists: GPU readings are paused and no run starts until it is deleted.",
     "gpu.stalled": "GPU{gpu} stopped answering ({seconds} s without a reply). It may be down; readings are on "
                    "hold and no run should start.",
     "gpu.stalled_any": "A GPU stopped answering ({seconds} s without a reply). It may be down; readings are on "
@@ -146,8 +145,8 @@ MESSAGES = {
 
     # ---------- Health check (doctor.py, backend.py) ----------
     "doctor.title_dlls": "Open2GPU render build",
-    "doctor.fix_dlls": "Build the render build (docs/dxvk-build.md) and set its out/win64/bin folder in "
-                       "Settings → DXVK build.",
+    "doctor.fix_dlls": "The render build is not published yet. If you built one yourself, set its "
+                       "out/win64/bin folder in Settings → DXVK build.",
     "doctor.title_wine": "Wine or Proton",
     "doctor.fix_wine": "Install Wine, or point Settings → Wine binary at a Proton build's files/bin/wine.",
     "doctor.title_gamescope": "gamescope (hidden runs)",
@@ -161,9 +160,10 @@ MESSAGES = {
     "doctor.fix_mode": "Settings → GPUs: choose Two GPUs or One GPU.",
     "doctor.gpus_ok": "{count} display devices: {names}.",
     "doctor.gpus_one": "Only 1 display device: {names}.",
-    "doctor.fix_gpus_one": "Open2GPU needs two GPUs. Check that both cards are seated and powered, and that the "
-                           "second one is enabled in the firmware setup. A GPU that dropped off the bus comes "
-                           "back only after a reboot.",
+    "doctor.fix_gpus_one": "Only one card here? Choose Settings → GPUs: One GPU. Open2GPU needs two cards to "
+                           "speed a game up; with one card the app still shows your hardware and runs its checks. "
+                           "If a second card is installed, check that it is seated and powered and enabled in the "
+                           "firmware setup.",
     "doctor.gpus_none": "No display devices found in sysfs.",
     "doctor.fix_gpus_none": "Check that the GPU driver is installed and the machine sees its graphics cards.",
     "doctor.title_driver": "GPU driver",
@@ -210,7 +210,7 @@ MESSAGES = {
     "guide.fix_unbound": "Install or load the driver for every card (NVIDIA: the nvidia package).",
     "guide.driver_nvidia": "NVIDIA driver {version} loaded; every card uses {drivers}.",
     "guide.driver_other": "Driver loaded; every card uses {drivers}.",
-    "guide.title_gpus": "Two GPUs seen",
+    "guide.title_gpus": "GPUs seen",
     "guide.title_gpus_one": "One GPU (GPU0)",
     "guide.gpus_one_mode": "One-GPU mode: {names}. Games run on GPU0 with Open2GPU off; two-GPU rendering waits until Settings → GPUs says Two GPUs.",
     "guide.fix_gpus_one_mode": "Only one GPU here? Choose Settings → GPUs: One GPU. Games then run on GPU0 with Open2GPU off, and the app looks at GPU0 alone. With a second card in place, check it is seated and powered.",
@@ -220,13 +220,14 @@ MESSAGES = {
     "guide.fix_gpus": "Open2GPU needs two GPUs. Check both cards are seated and powered and the second one is "
                       "enabled in the firmware setup.",
     "guide.title_link": "GPU links (PCIe)",
-    "guide.link_paused": "Not read while GPU_STOP is set: GPU work is paused until it is removed.",
+    "guide.link_paused": "Not read while a stop file exists: GPU work is paused until it is deleted.",
     "guide.link_unknown": "GPU{gpu}: not measured",
     "guide.link_gpu": "GPU{gpu}: slot up to {max}, now {now}",
     "guide.link_text": "{links}. Cards slow the link down when idle, so 'now' is often lower than 'up to'.",
     "guide.link_narrow_card": "GPU{gpu} (x{width})",
     "guide.link_narrow": "{cards} sits on a narrow link: frames copied between the cards cross it.",
-    "guide.fix_dlls": "Build it (docs/dxvk-build.md) and set its out/win64/bin folder in Settings.",
+    "guide.fix_dlls": "The render build is not published yet. If you built one yourself, set its out/win64/bin folder in Settings.",
+    "guide.fork_one_mode": "Used only in two-GPU mode. In one-GPU mode games run without it.",
     "guide.title_wine": "Wine or Proton (Windows games)",
     "guide.fix_wine": "Install Wine, or set a Proton build's files/bin/wine in Settings.",
     "guide.title_work": "GPU work",
@@ -235,13 +236,12 @@ MESSAGES = {
                     "then delete it.",
     "guide.fix_guard": "Optional: set Settings → GPU guard to a read-only health-check script if you have one.",
     "guide.title_unknown": "Not measured here",
-    "guide.unknown": "Whether the cards copy frames to each other quickly, how fast a game runs on two GPUs, and "
-                     "whether a given game works: not measured. They need a run on the GPUs (the smoke test or "
-                     "the bench runner).",
+    "guide.unknown": "How fast a game runs on two GPUs, whether frames copy quickly between the cards, and "
+                     "whether a given game works: not measured on this page. That needs a run on two GPUs.",
     "guide.title_games": "Add a game",
     "guide.games_one": "1 game profile.",
     "guide.games_n": "{count} game profiles.",
-    "guide.games_none": "No game profiles yet: add a Windows game, a Linux command or the smoke test.",
+    "guide.games_none": "No game profiles yet. No real game has been run on two GPUs so far; the smoke test needs the render build. A Linux command or a Windows game with Open2GPU off works without it.",
 
     # ---------- unreadable files (fileio.py, profiles.py) ----------
     "file.folder": "it is a folder, not a file",

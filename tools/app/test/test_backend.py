@@ -145,7 +145,7 @@ class TestBackend(Base):
         r = self.b.saveProfile({"name": "N", "kind": "native", "command": "true", "enabled": False})
         res = self.b.launch(r["id"])
         self.assertFalse(res["ok"])
-        self.assertIn("GPU_STOP", " ".join(res["errors"]))
+        self.assertIn("stop file", " ".join(res["errors"]))
         self.assertEqual(self.b.gpuState["state"], "stop")
         self.assertEqual(self.b.runs, [])
         self.assertFalse(self.b.launch("no-such-id")["ok"])

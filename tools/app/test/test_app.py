@@ -54,8 +54,9 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self._env = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
                                                      "O2G_GPU_GUARD", "O2G_GPU_STOP_FILE", "O2G_GPU1_IN_VM_FILE",
-                                                     "O2G_SYS_PCI", "O2G_SYS_MODULE")}
-        # a made-up sysfs: no test reads the machine's PCI devices
+                                                     "O2G_SYS_PCI", "O2G_SYS_MODULE", "O2G_PCI_IDS")}
+        # a made-up sysfs: no test reads the machine's PCI devices (nor its PCI ID list)
+        os.environ["O2G_PCI_IDS"] = ""
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from fakegpu import make_sysfs
         os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = make_sysfs(Path(self.tmp.name) / "sysfs")
@@ -257,7 +258,7 @@ class TestSettingsChecks(Base):
         sysd = self.root / "sys"
         (sysd / "0000:07:00.0").mkdir(parents=True)
         c = checks.check_settings(profiles.Settings(gamescope="/nope/gamescope"), sys_pci=str(sysd))
-        self.assertEqual(c["dxvk_dlls"]["state"], "warn")
+        self.assertEqual(c["dxvk_dlls"]["state"], "info")           # not published yet: nothing the user can fix
         self.assertEqual(c["wine"]["state"], "warn")
         self.assertEqual(c["smoke_exe"]["state"], "info")
         self.assertEqual(c["gamescope"]["state"], "warn")
@@ -1051,14 +1052,16 @@ class TestDoctor(Base):
                               gamescope=str(self.root / "nogs"))
         rows = doctor.run(s, sys_pci=sp, free_bytes=100 << 20)
         r = self.by_id(rows)
-        for k in ("gpus", "gpu_stop", "dxvk_dlls", "wine", "gpu_guard", "disk"):
+        for k in ("gpu_stop", "dxvk_dlls", "wine", "gpu_guard", "disk"):
             self.assertEqual(r[k]["state"], "error", k)
             self.assertTrue(r[k]["fix"], k)
+        self.assertEqual(r["gpus"]["state"], "warn")                 # one card: a hint, not a fault
+        self.assertTrue(r["gpus"]["fix"])
         self.assertEqual(r["gpu_driver"]["state"], "warn")
         self.assertEqual(r["gamescope"]["state"], "warn")
         state, text = doctor.summary(rows)
         self.assertEqual(state, "error")
-        self.assertIn("6 problems", text)
+        self.assertIn("5 problems", text)
         self.assertIn("what to do:", doctor.text(rows))
 
     def test_no_sysfs_and_low_disk_warning(self):
@@ -1757,7 +1760,7 @@ class TestGuide(Base):
         self.assertTrue(r["paused"])
         self.assertEqual(r["state"], "paused")
         self.assertEqual(st["link"]["state"], "paused")
-        self.assertIn("Not read while GPU_STOP is set", st["link"]["text"])
+        self.assertIn("Not read while a stop file exists", st["link"]["text"])
         self.assertEqual(st["stop"]["state"], "paused")
         self.assertEqual(st["driver"]["state"], "ok")              # file-only steps still show
 
