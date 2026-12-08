@@ -16,6 +16,8 @@ except ImportError:                             # app copied without the bench f
     Nvml, NvmlError, check_gpu1_interval, MIN_NVML_INTERVAL_MS = None, RuntimeError, None, 5000
 
 
+UNREAD = {k: -1 for k in ("util_pct", "mem_used_mib", "pcie_gen", "pcie_width", "pcie_tx_kbs", "pcie_rx_kbs",
+                          "power_w", "clk_gr_mhz", "temp_c")}    # a GPU that is listed but not read
 STALL_S = 5.0          # an NVML call busy longer than this: the GPU is treated as down
 EXPECTED_GPUS = 2
 
@@ -51,21 +53,28 @@ class GpuSampler:
 
     NVML policy (docs/nvml-policy.md): GPU0 through NVML; GPU1 gets no NVML call unless gpu1_nvml_ms is
     given (at least the bench's MIN_NVML_INTERVAL_MS, 5 s), and then at most once per that interval. Without
-    it GPU1's card shows the link state from sysfs (the port above GPU1) and "not measured" (-1) for the
+    it GPU1's card shows "not measured" (-1); by default nothing of it is read at all (see "No polling" below), and
     rest; its rows say nvml=False.
 
     While the GPU1_IN_VM file exists (vm_file() returns its path), GPU1 belongs to a virtual machine: the
     sampler drops what it had open and opens again for GPU0 alone (factory(gpu0_only=True)): GPU1 is not
     listed, no file of it in sysfs is read, no NVML call names it. When the file goes, it opens both again.
-    One-GPU mode (one_gpu() true) opens for GPU0 alone the same way, and one GPU is then all that is expected."""
+    One-GPU mode (one_gpu() true) opens for GPU0 alone the same way, and one GPU is then all that is expected.
+
+    No polling of GPU1 (gpu1_poll False, the default): a GPU other than GPU0 without NVML is listed when the
+    sampler opens (its class and vendor files) and then not read again: no link, AER or other device file of
+    it, every round or ever, until the sampler opens again. Its rows say polled=False. The GPU guard is
+    the only thing that checks it. gpu1_poll=True ($O2G_GPU1_SYSFS=1) brings back the old link-only reading
+    from sysfs, once per round."""
 
     def __init__(self, on_sample, interval=1.0, stop_file=lambda: "", nvml_factory=None, gpu1_nvml_ms=0,
-                 vm_file=lambda: "", one_gpu=lambda: False):
+                 vm_file=lambda: "", one_gpu=lambda: False, gpu1_poll=False):
         self.on_sample = on_sample
         self.interval = interval
         self.stop_file = stop_file
         self.vm_file = vm_file
         self.one_gpu = one_gpu     # one-GPU mode (Settings): GPU0 alone, as with GPU1_IN_VM but no "vm" state
+        self.gpu1_poll = bool(gpu1_poll)
         self._vm = False
         why = check_gpu1_interval(gpu1_nvml_ms) if check_gpu1_interval else None
         if why:
@@ -155,13 +164,19 @@ class GpuSampler:
             static = []
             n = self._call(self.nv.count)
             for i in range(min(n, 1) if vm else n):         # GPU1 in a VM: never asked, even by a factory that lists it
+                has = getattr(self.nv, "has_nvml", None)
+                nvml = bool(has(i)) if has else True
+                if i != 0 and not nvml and not self.gpu1_poll:
+                    # not polled: the listing only (address, from the GPU list), no file or call about it
+                    static.append({"index": i, "name": "", "pci": self._call(self.nv.pci, i), "vram_total_mib": 0,
+                                   "max_gen": 0, "max_width": 0, "nvml": False, "polled": False})
+                    continue
                 m = self._call(self.nv.mem, i) or {}
                 gen, width = self._call(self.nv.link_max, i)
-                has = getattr(self.nv, "has_nvml", None)
                 static.append({"index": i, "name": self._call(self.nv.name, i), "pci": self._call(self.nv.pci, i),
                                "vram_total_mib": round(m.get("total_mib", 0)),
                                "max_gen": gen or 0, "max_width": width or 0,
-                               "nvml": bool(has(i)) if has else True})
+                               "nvml": nvml, "polled": True})
             self.static, self.error = static, ""
             self._emit([dict(st, util_pct=-1, mem_used_mib=-1) for st in static])   # cards show at once
         except Exception as e:
@@ -195,6 +210,9 @@ class GpuSampler:
             now = time.monotonic()
             for st in self.static:
                 i = st["index"]
+                if st.get("polled") is False:          # GPU1 not polled: shown from its listing only
+                    rows.append(dict(st, **UNREAD))
+                    continue
                 if i != 0 and st["nvml"] and i in self._last and now < self._next.get(i, 0):
                     rows.append(self._last[i])     # GPU1's NVML interval has not passed: its last reading
                     continue

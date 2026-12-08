@@ -125,10 +125,10 @@ MESSAGES = {
     "settings.no_dll": "No d3d11.dll in the DXVK folder.",
     "settings.no_wine": "Wine binary not found.",
     "settings.no_smoke": "d3d11smoke.exe not found.",
-    "settings.sampling_default": "GPU0 is read through NVML (load, VRAM, temperature, power). GPU1: only its PCIe link, from sysfs; the app makes no NVML call to GPU1.",
+    "settings.sampling_default": "GPU0 is read through NVML (load, VRAM, temperature, power). GPU1 is not read at all: no NVML call and no device file, only its place in the GPU list. The GPU guard, if set, checks it before and after a game.",
     "settings.sampling_gpu1_on": "GPU0 is read through NVML. GPU1 through NVML too, once every {ms} ms.",
     "settings.sampling_vm": "The second card is marked as used by a virtual machine: GPU0 is read as usual; GPU1 gets no NVML call and none of its sysfs files is read.",
-    "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 shows only its PCIe link, from sysfs.",
+    "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 is listed but not read.",
     "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after the after-reboot check has cleared it (docs/nvml-policy.md).",
 
     # ---------- GPU states on the Live page (live.py) ----------
@@ -351,6 +351,7 @@ MESSAGES = {
     "toast.saved": "Saved {file}.",
     "toast.copied": "Copied to the clipboard.",
     "toast.gpu1_in_vm": "Games paused: GPU1 is in a virtual machine.",
+    "toast.gpu1_back": "Both cards are listed again.",
     "toast.guard_rc": "The GPU guard reported a serious problem (code {rc}). Read the guard files in the run folder before you start another game.",
     # ---------- Results page (results.py): what a run's own files show, not a verdict ----------
     "res.no_folder": "Not a folder: {path}",
@@ -368,6 +369,8 @@ MESSAGES = {
     "res.vm_perf": "A virtual machine was running during a performance run (start: {pre}, end: {post}).",
     "res.no_summary": "No app/summary.json.",
     "res.frames": "{n} frames counted; the fixed command counts {want}.",
+    "res.test_name": "single-card test of the layer",
+    "res.runner_name": "single-GPU runner",
     "res.stage_g3": "G3 baseline",
     "res.stage_g5": "G5 overhead pairs",
     "res.stage_c0": "C0' correctness",
@@ -500,7 +503,7 @@ Files:
     "diag.stop_unknown": "GPU_STOP: unknown (no GPU guard set)",
     "diag.errors": "The end of the app's error log (newest last):\n{tail}",
     "diag.no_errors": "no errors logged",
-    "diag.gpu1_nvml_off": "GPU1 NVML sampling: off (the default; GPU1 shows its PCIe link only, docs/nvml-policy.md)",
+    "diag.gpu1_nvml_off": "GPU1 NVML sampling: off (the default; GPU1 is listed but not read, docs/nvml-policy.md)",
     "diag.gpu1_nvml_on": "GPU1 NVML sampling: on, once every {ms} ms",
     "diag.nvml_calls": "NVML calls since the app started: {per_gpu}; not tied to a GPU: {system}",
     "diag.nvml_gpu": "GPU{index} {calls}",

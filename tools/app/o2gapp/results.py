@@ -33,6 +33,12 @@ COST_RX = re.compile(r"^\d+(?:\.\d+)?ms$")
 RUN_RX = re.compile(r"^r(\d+)(?:-([ab]))?$")
 STAGES = ("g3", "g5", "c0")
 STAGE_TITLES = {"g3": "res.stage_g3", "g5": "res.stage_g5", "c0": "res.stage_c0"}
+
+
+def words():
+    """The page's labels in one place (strings.py res.*): the test's name and the stage titles."""
+    return {"test": t("res.test_name"), "runner": t("res.runner_name"),
+            **{k: t(v) for k, v in STAGE_TITLES.items()}}
 PERF_STAGES = ("g3", "g5")
 PERF_FRAMES = 2000             # the fixed command's counted frames (single-GPU runbook)
 # (who, report file name ends with, numbers file: "-numbers.tsv" after the report's prefix, or a fixed name)

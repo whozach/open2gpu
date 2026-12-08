@@ -828,10 +828,77 @@ class TestGpuNvmlPolicy(Base):
         self.assertTrue(g0["nvml"])
         self.assertEqual(g0["util_pct"], 40)
         self.assertFalse(g1["nvml"])
+        self.assertIs(g1["polled"], False)                           # listed, never read
         self.assertEqual((g1["util_pct"], g1["mem_used_mib"], g1["vram_total_mib"]), (-1, -1, 0))
+        self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (-1, -1))
+        self.assertEqual((g1["max_gen"], g1["max_width"]), (0, 0))
+        self.assertEqual(g1["pci"], self.GPU1)
+
+    def test_no_file_of_gpu1_is_read_while_sampling(self):
+        from o2gapp import live
+        from test_gpu1_vm import touches_gpu1, watch_files
+        s = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: "")
+        s.start()
+        try:
+            end = time.monotonic() + 5
+            while time.monotonic() < end and not [b for b in self.samples if len(b) == 2 and "util_pct" in b[0]]:
+                time.sleep(0.02)
+            n = len(self.samples)
+            with watch_files() as seen:
+                time.sleep(0.5)                                    # about ten rounds
+            self.assertGreater(len(self.samples), n + 3)
+            self.assertEqual([p for p in seen if touches_gpu1(p)], [])
+            self.assertTrue(seen)                                  # the control: GPU0's files are read
+        finally:
+            s.stop()
+            s._t.join(5)
+
+    def test_gpu1_link_only_when_asked(self):
+        self.run_sampler(gpu1_poll=True)                           # $O2G_GPU1_SYSFS=1
+        g1 = self.samples[-1][1]
+        self.assertIs(g1["polled"], True)
         self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (1, 4))   # the port above GPU1 (made-up sysfs)
         self.assertEqual((g1["max_gen"], g1["max_width"]), (4, 4))
-        self.assertEqual(g1["pci"], self.GPU1)
+        self.assertEqual(self.fake.calls(self.GPU1), 0)
+
+    def test_marker_removed_two_gpu_mode_returns(self):
+        """GPU1_IN_VM (or GPU1_VM_ONLY) deleted: launches are allowed again, the sampler lists both cards,
+        the state is ok (no banner), GPU1 is still not read and gets no NVML call."""
+        from o2gapp import checks, launcher, live, profiles
+        from test_gpu1_vm import touches_gpu1, watch_files
+        vm = self.root / "testing" / "GPU1_VM_ONLY"
+        vm.parent.mkdir(parents=True, exist_ok=True)
+        vm.write_text("x")
+        os.environ["O2G_GPU1_IN_VM_FILE"] = str(vm.parent / "GPU1_IN_VM")
+        s_ = self.fake_build()
+        p = profiles.Profile(id="n", name="N", kind="native", command="true", enabled=False)
+        self.assertTrue([e for e in launcher.plan(p, s_).errors if "virtual machine" in e])
+        sm = live.GpuSampler(self.samples.append, interval=0.05, stop_file=lambda: "",
+                             vm_file=lambda: launcher.vm_file_set(""))
+
+        def wait(cond):
+            end = time.monotonic() + 5
+            while time.monotonic() < end and not cond():
+                time.sleep(0.02)
+            return cond()
+        sm.start()
+        try:
+            self.assertTrue(wait(lambda: self.samples and len(self.samples[-1]) == 1 and "pcie_gen" in self.samples[-1][0]))
+            self.assertEqual(sm.health()[0], "vm")
+            vm.unlink()
+            self.assertTrue(wait(lambda: len(self.samples[-1]) == 2))
+            self.assertTrue(wait(lambda: sm.health()[0] == "ok"))
+            self.assertFalse(checks.gpu1_vm_state(profiles.Settings())["set"])
+            self.assertFalse([e for e in launcher.plan(p, s_).errors if "virtual machine" in e])
+            with watch_files() as seen:
+                time.sleep(0.3)
+            self.assertEqual([x for x in seen if touches_gpu1(x)], [])
+            g1 = self.samples[-1][1]
+            self.assertEqual((g1["pci"], g1["polled"]), (self.GPU1, False))
+            self.assertEqual(self.fake.calls(self.GPU1), 0)
+        finally:
+            sm.stop()
+            sm._t.join(5)
 
     def test_gpu1_when_asked_once_per_interval(self):
         self.run_sampler(gpu1_nvml_ms=5000)
@@ -1622,7 +1689,7 @@ class TestDiagnostics(Base):
         files = self.all_text(self.make(sampling={"nvml_calls": {"0": 57, "1": 0, "system": 2}, "gpu1_nvml_ms": 0}))
         text = next(v for k, v in files.items() if k.endswith("/gpu-sampling.txt"))
         self.assertEqual(text.splitlines(), [
-            "GPU1 NVML sampling: off (the default; GPU1 shows its PCIe link only, docs/nvml-policy.md)",
+            "GPU1 NVML sampling: off (the default; GPU1 is listed but not read, docs/nvml-policy.md)",
             "NVML calls since the app started: GPU0 57, GPU1 0; not tied to a GPU: 2"])
         readme = next(v for k, v in files.items() if k.endswith("/README.txt"))
         self.assertIn("gpu-sampling.txt", readme)

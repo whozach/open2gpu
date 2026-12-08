@@ -11,6 +11,7 @@ Item {
     property string series: ""
     property string reportDir: ""
     property var res: ({})
+    readonly property var words: app.resultsWords()     // test and stage names: strings.py res.*, one place
     readonly property bool open: series !== ""
     readonly property var reports: res.reports || []
     readonly property var costs: res.costs || []
@@ -64,7 +65,8 @@ Item {
                         Txt {
                             objectName: "resultsWho"
                             width: parent.width; wrapMode: Text.Wrap
-                            text: qsTr("For the people who run the single-card test of the layer; its plan is not in this repository. The labels (G3, G5, C0', noise gate, margin, d(2) to d(9)) are explained in docs/glossary.md, \"Words on the Results page\".")
+                            text: qsTr("For the people who run the %1; its plan is not in this repository. The labels (%2, %3, %4, noise gate, margin, d(2) to d(9)) are explained in docs/glossary.md, \"Words on the Results page\".")
+                                  .arg(rp.words.test).arg(rp.words.g3).arg(rp.words.g5).arg(rp.words.c0)
                             color: Theme.muted; font.pixelSize: Theme.fs12
                         }
                     }
@@ -95,7 +97,8 @@ Item {
                         SectionTitle { text: qsTr("No series open") }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fs12
-                            text: qsTr("Open the folder the single-GPU runner wrote: it holds one folder per scene cost (12ms), with G3 baseline runs (g3/r01 …), G5 overhead pairs (g5/r01-a, r01-b …) and C0' correctness runs (c0). One stage folder or one run folder opens too.")
+                            text: qsTr("Open the folder the %1 wrote: it holds one folder per scene cost (12ms), with %2 runs (g3/r01 …), %3 (g5/r01-a, r01-b …) and %4 runs (c0). One stage folder or one run folder opens too.")
+                                  .arg(rp.words.runner).arg(rp.words.g3).arg(rp.words.g5).arg(rp.words.c0)
                         }
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fs12

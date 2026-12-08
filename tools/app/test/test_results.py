@@ -190,6 +190,12 @@ class TestResults(unittest.TestCase):
         r = results.read_series(str(s), str(out))
         self.assertEqual(r["reports"][1]["verdict"], "Verdict: PASS (single GPU)")
 
+    def test_words_in_one_place(self):
+        from o2gapp import results
+        w = results.words()
+        self.assertEqual((w["g3"], w["g5"], w["c0"]), ("G3 baseline", "G5 overhead pairs", "C0' correctness"))
+        self.assertTrue(w["test"] and w["runner"])
+
     def test_report_file_names(self):
         """The analysers name their files with a prefix of their own: <name>-single-report.md pairs with
         <name>-numbers.tsv, <name>-report.txt with numbers.tsv; a numbers file alone still counts."""

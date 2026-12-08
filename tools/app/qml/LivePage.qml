@@ -244,7 +244,7 @@ Item {
                     id: note
                     width: parent.width; wrapMode: Text.Wrap
                     color: Theme.muted; font.pixelSize: Theme.fs12
-                    text: qsTr("GPU data: GPU0 from NVML, every 0.5 s during a run. GPU1: only its PCIe link, from sysfs; by default the app makes no NVML call to it (docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md.")
+                    text: qsTr("GPU data: GPU0 from NVML, every 0.5 s during a run. GPU1: listed, not read (no NVML call, no device file; the GPU guard checks it before and after a run; docs/nvml-policy.md). Frames: the run's frame log, written by the DXVK build. Overlay design: docs/overlay-design.md.")
                 }
             }
         }

@@ -8,6 +8,7 @@ Card {
     property var gpu: ({})
     property real share: -1
     readonly property bool linkOnly: c.gpu.nvml === false
+    readonly property bool unread: c.gpu.polled === false     // GPU1 by default: listed, never read (guard only)
     implicitHeight: col.height + 2 * Theme.s16
 
     function v(k) { return c.gpu && c.gpu[k] !== undefined ? c.gpu[k] : -1 }
@@ -33,7 +34,7 @@ Card {
                 id: tail
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.s8
-                Chip { objectName: "linkOnlyChip"; visible: c.linkOnly && !c.gpu.down && !c.gpu.paused; text: qsTr("Link only")
+                Chip { objectName: "linkOnlyChip"; visible: c.linkOnly && !c.gpu.down && !c.gpu.paused; text: c.unread ? qsTr("Not read") : qsTr("Link only")
                        tint: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
                 Chip { visible: !!c.gpu.down || !!c.gpu.paused; text: c.gpu.down ? qsTr("No answer") : qsTr("Paused")
                        tint: c.gpu.down ? Theme.red : Theme.amber; anchors.verticalCenter: parent.verticalCenter }
@@ -43,7 +44,7 @@ Card {
         Row {
             spacing: Theme.s8
             Txt { objectName: "loadValue"; text: c.v("util_pct") >= 0 ? c.v("util_pct") : "—"; font.pixelSize: Theme.fs32; font.weight: Font.DemiBold; font.family: Theme.font }
-            Txt { objectName: "loadLabel"; text: c.linkOnly ? qsTr("load: not sampled by default") : qsTr("% load"); color: Theme.sub; anchors.baseline: parent.children[0].baseline }
+            Txt { objectName: "loadLabel"; text: c.unread ? qsTr("load: not read") : c.linkOnly ? qsTr("load: not sampled by default") : qsTr("% load"); color: Theme.sub; anchors.baseline: parent.children[0].baseline }
         }
         Meter { width: parent.width; value: Math.max(0, c.v("util_pct")); tint: Theme.gpuColor(c.v("index")) }
         Grid {
@@ -75,7 +76,8 @@ Card {
             visible: c.linkOnly
             width: parent.width; wrapMode: Text.Wrap
             color: Theme.muted; font.pixelSize: Theme.fs12
-            text: qsTr("By default the app reads only this GPU's PCIe link, from the system's device files, and asks the driver nothing about it: load, VRAM, temperature and power are not sampled.")
+            text: c.unread ? qsTr("By default the app does not read this GPU at all while it runs: no driver call and no device file, only its place in the GPU list. The GPU guard, if you set one, checks it before and after a game.")
+                           : qsTr("The app reads only this GPU's PCIe link, from the system's device files, and asks the driver nothing about it: load, VRAM, temperature and power are not sampled.")
         }
     }
 }

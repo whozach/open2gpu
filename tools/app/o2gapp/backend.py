@@ -69,7 +69,8 @@ class Backend(QObject):
         self._gpuSample.connect(self._on_gpu_sample)
         self.sampler = live.GpuSampler(self._gpuSample.emit, interval=1.0, stop_file=self.stop_file,
                                        one_gpu=lambda: profiles.one_gpu(self._settings),
-                                       vm_file=self.vm_file)
+                                       vm_file=self.vm_file,
+                                       gpu1_poll=os.environ.get("O2G_GPU1_SYSFS") == "1")
         self._gpu_state = {"state": "ok", "text": ""}
         self._titles = {"titles": [], "error": "", "file": "", "summary": {}}
         self._load_runs(adopt=True)
@@ -386,6 +387,12 @@ class Backend(QObject):
         return results.read_series(self._local(series) if series else "", self._local(report_dir) if report_dir else "")
 
     @Slot(result="QVariantMap")
+    def resultsWords(self):
+        """The Results page's own words (which test, its stage names), from strings.py: renaming the test or a
+        stage is one place (res.*), whatever the plan decides after the second card is back."""
+        return results.words()
+
+    @Slot(result="QVariantMap")
     def setupGuide(self):
         """Steps of the Setup guide page (read-only: files and sysfs; no GPU call; link speeds are read
         from the PCI ports, not at all while GPU_STOP is set, and never GPU1's while GPU1_IN_VM is set)."""
@@ -615,6 +622,8 @@ class Backend(QObject):
                 self.toast.emit(text, "error")
             elif st == "vm" and self._gpu_state.get("state") != st:
                 self.toast.emit(t("toast.gpu1_in_vm"), "info")       # one line; the banners carry the rest
+            elif st == "ok" and self._gpu_state.get("state") == "vm":
+                self.toast.emit(t("toast.gpu1_back"), "info")        # the marker file is gone: banners go too
             self._gpu_state = new
             self.gpuStateChanged.emit()
 

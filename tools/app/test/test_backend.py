@@ -159,7 +159,7 @@ class TestBackend(Base):
         self.assertEqual(len(self.b.gpus), 2)
         self.assertEqual(self.b.gpuState["state"], "ok")
 
-    def test_gpu1_without_nvml_reaches_the_window_as_link_only(self):
+    def test_gpu1_without_nvml_reaches_the_window_unread(self):
         from fakegpu import FakeNvml
         self.drop_backend()
         FakeNvml.mode = "sysfs1"
@@ -169,7 +169,7 @@ class TestBackend(Base):
             end = time.monotonic() + 15
             while time.monotonic() < end:
                 self.qapp.processEvents()
-                if len(self.b.gpus) == 2 and self.b.gpus[1].get("pcie_gen", -1) > 0:
+                if len(self.b.gpus) == 2 and "pcie_gen" in self.b.gpus[1]:
                     break
                 time.sleep(0.05)
             self.assertEqual(len(self.b.gpus), 2, self.b.gpus)
@@ -177,7 +177,8 @@ class TestBackend(Base):
             self.assertTrue(g0["nvml"])
             self.assertFalse(g1["nvml"])
             self.assertEqual((g1["util_pct"], g1["mem_used_mib"], g1["vram_total_mib"]), (-1, -1, 0))
-            self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (1, 4))
+            self.assertEqual((g1["pcie_gen"], g1["pcie_width"]), (-1, -1))   # listed, not read (no polling)
+            self.assertIs(g1["polled"], False)
             self.assertEqual(self.b.gpuState["state"], "ok")
         finally:
             FakeNvml.mode = "ok"
@@ -193,7 +194,7 @@ class TestBackend(Base):
         info = self.b.samplingInfo({}, {})
         self.assertEqual(info["state"], "ok")
         self.assertEqual(info["gpu1_nvml_ms"], 0)
-        self.assertIn("the app makes no NVML call to GPU1", info["text"])
+        self.assertIn("GPU1 is not read at all: no NVML call and no device file", info["text"])
         self.assertIn("cannot be turned on in the app: it needs at least 5 s", info["text"])
         self.assertIn("after-reboot check", info["text"])
         stop = self.root / "GPU_STOP"
@@ -1141,7 +1142,7 @@ class TestGpuCardRender(Base):
           "mem_used_mib": -1, "vram_total_mib": 0, "pcie_gen": 1, "pcie_width": 4, "max_gen": 4, "max_width": 4,
           "pcie_rx_kbs": -1, "pcie_tx_kbs": -1, "temp_c": -1, "power_w": -1}
 
-    def render(self):
+    def render(self, g1=None):
         qapp = qt_app()
         import shiboken6
         from PySide6.QtCore import QUrl
@@ -1159,7 +1160,7 @@ class TestGpuCardRender(Base):
         warns = []
         eng.warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
         eng.rootContext().setContextProperty("g0", self.G0)
-        eng.rootContext().setContextProperty("g1", self.G1)
+        eng.rootContext().setContextProperty("g1", g1 or self.G1)
         eng.rootContext().setContextProperty("monoFamily", "monospace")
         eng.load(QUrl.fromLocalFile(str(host)))
         self.assertTrue(eng.rootObjects(), warns)
@@ -1197,12 +1198,20 @@ class TestGpuCardRender(Base):
         self.assertFalse(f[0, "linkOnlyChip"][1])
         self.assertIn("900 MB / 15.9 GB", f[0, "texts"])
         self.assertEqual(f[1, "loadValue"][0], "—")
-        self.assertEqual(f[1, "loadLabel"][0], "load: not sampled by default")
+        self.assertEqual(f[1, "loadLabel"][0], "load: not sampled by default")   # nvml false, polled (opt-in)
         self.assertTrue(f[1, "linkOnlyNote"][1])
         self.assertTrue(f[1, "linkOnlyChip"][1])
         self.assertIn("Gen1 x4 (max Gen4)", f[1, "texts"])
         self.assertNotIn("— / 0 MB", f[1, "texts"])     # no made-up VRAM size
         self.assertIn("—, —", f[1, "texts"])             # temperature and power not measured
+
+    def test_gpu1_not_read_by_default(self):
+        g1 = dict(self.G1, polled=False, name="", pcie_gen=-1, pcie_width=-1, max_gen=0, max_width=0)
+        f = self.render(g1)
+        self.assertEqual(f[1, "loadLabel"][0], "load: not read")
+        self.assertEqual(f[1, "linkOnlyChip"][0], "Not read")
+        self.assertIn("does not read this GPU at all", f[1, "linkOnlyNote"][0])
+        self.assertNotIn("Gen1 x4", " ".join(f[1, "texts"]))
 
 
 @needs_qt
