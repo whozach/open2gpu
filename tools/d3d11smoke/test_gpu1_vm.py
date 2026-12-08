@@ -410,9 +410,9 @@ MUTANTS = [
     ("dxvk-info.sh", "k=open2gpu-fork; else", "k=no-open2gpu-marker; else"),
     ("dxvk-info.sh", '-m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1',
      '-E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | tail -1'),
-    ("dxvk-info.sh", '"$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr', '"$dir"/*d3d11.log 2>/dev/null | head -1 | tr'),
+    ("dxvk-info.sh", '[0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null', '[0-9]+" "$dir"/*d3d11.log 2>/dev/null'),
     ("dxvk-info.sh", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log \"$dir\"/*d3d9.log", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log"),
-    ("dxvk-info.sh", '"$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr', '"$dir"/*d3d9.log "$dir"/*d3d11.log 2>/dev/null | head -1 | tr'),
+    ("dxvk-info.sh", '[0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null', '[0-9]+" "$dir"/*d3d9.log "$dir"/*d3d11.log 2>/dev/null'),
 ]
 
 
