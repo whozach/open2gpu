@@ -6,7 +6,10 @@ Reads the PCIe link state and the AER counters of each NVIDIA display device and
 (no GPU firmware call). The current link speed/width come from the PORT above the GPU (the same link seen
 from the upstream side, so the kernel's config read never crosses the link), at most once a second per
 GPU; the maximum is the GPU's max_link_* capped by the port's, read once. The GPU's own current_link_*
-are never read. Same interface as nvml.Nvml for what the runner uses; util, VRAM, power, clocks,
+are never read. GPU1 and later: port files only. Their own max_link_* and aer_dev_correctable (reads of the
+GPU itself) are not read unless $O2G_GPU1_DEV_FILES=1; the maximum is then the port's alone and the GPU's
+own AER count is None. Finding the GPUs reads vendor and class of each PCI device (values the kernel keeps;
+no read of the device). Same interface as nvml.Nvml for what the runner uses; util, VRAM, power, clocks,
 temperature and PCIe traffic are not measured (None).
 GPU order: PCI address order, which is NVML's default order (same rule as the baseline harness).
 """
@@ -62,16 +65,23 @@ def port_above(dev):
     return port if _rd(port + "/current_link_speed") else None
 
 
+def gpu1_dev_files():
+    """$O2G_GPU1_DEV_FILES=1: also read GPU1's own max_link_* and aer_dev_correctable (default: port only)."""
+    return os.environ.get("O2G_GPU1_DEV_FILES") == "1"
+
+
 def is_nvidia_display(d):
     return _rd(d + "/vendor") == "0x10de" and _rd(d + "/class").startswith("0x03")
 
 
 class SysfsGpus:
     """first_only: only GPU0, the first NVIDIA display device in PCI address order. The scan stops there, so
-    no file of a later device is read (GPU1_IN_VM: GPU1 belongs to a virtual machine and nothing touches it)."""
+    no file of a later device is read (GPU1_IN_VM: GPU1 belongs to a virtual machine and nothing touches it).
+    gpu1_dev: also read the own files of GPU1 and later (default: $O2G_GPU1_DEV_FILES=1, else port only)."""
 
-    def __init__(self, root=None, clock=time.monotonic, first_only=False):
+    def __init__(self, root=None, clock=time.monotonic, first_only=False, gpu1_dev=None):
         root = root or default_root()
+        self.gpu1_dev = gpu1_dev_files() if gpu1_dev is None else bool(gpu1_dev)
         if first_only:
             first = next((d for d in sorted(glob.glob(os.path.join(root, "*"))) if is_nvidia_display(d)), None)
             self.devs = [first] if first else []
@@ -117,11 +127,19 @@ class SysfsGpus:
     def mem(self, i):
         return None
 
+    def own_files(self, i):
+        """May GPU i's own files (max_link_*, aer_dev_correctable) be read? GPU0 always; later GPUs only with
+        gpu1_dev."""
+        return i == 0 or self.gpu1_dev
+
     def link_max(self, i):
-        """The link's maximum: the GPU's max_link_* capped by the port's (read once per GPU)."""
+        """The link's maximum: the GPU's max_link_* capped by the port's (read once per GPU); for GPU1 and
+        later the port's alone unless gpu1_dev."""
         if i not in self._max:
             d, p = self.devs[i], self.port(i)
-            gen, width = _gen(_rd(d + "/max_link_speed")), _int(_rd(d + "/max_link_width"))
+            gen = width = None
+            if self.own_files(i):
+                gen, width = _gen(_rd(d + "/max_link_speed")), _int(_rd(d + "/max_link_width"))
             if p:
                 pg, pw = _gen(_rd(p + "/max_link_speed")), _int(_rd(p + "/max_link_width"))
                 gen = min(x for x in (gen, pg) if x) if (gen or pg) else None
@@ -135,7 +153,7 @@ class SysfsGpus:
     def aer(self, i):
         d = self.devs[i]
         port = os.path.dirname(os.path.realpath(d))
-        return {"aer_cor_dev": _aer(d + "/aer_dev_correctable", "TOTAL_ERR_COR"),
+        return {"aer_cor_dev": _aer(d + "/aer_dev_correctable", "TOTAL_ERR_COR") if self.own_files(i) else None,
                 "aer_cor_port": _aer(port + "/aer_dev_correctable", "TOTAL_ERR_COR"),
                 "aer_nonfatal_port": _aer(port + "/aer_dev_nonfatal", "TOTAL_ERR_NONFATAL"),
                 "aer_fatal_port": _aer(port + "/aer_dev_fatal", "TOTAL_ERR_FATAL")}

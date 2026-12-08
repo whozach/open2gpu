@@ -456,7 +456,8 @@ class GpuSampling(GuardHook):
         with open(os.path.join(rundir, "gpu.csv")) as f:
             rows = list(csv.DictReader(f))
         self.assertTrue(rows)
-        self.assertEqual({r["aer_cor_dev"] for r in rows}, {"2"})
+        self.assertEqual({r["aer_cor_dev"] for r in rows if r["gpu"] == "0"}, {"2"})
+        self.assertEqual({r["aer_cor_dev"] for r in rows if r["gpu"] == "1"}, {""})   # GPU1's own file: not read
         self.assertEqual({r["aer_cor_port"] for r in rows}, {"5"})
 
     def test_no_nvml_refuses_mangohud(self):
@@ -577,7 +578,7 @@ class SysfsLink(unittest.TestCase):
             self.assertEqual([g.pci(i) for i in range(g.count())], [GPU0_PCI, GPU1_PCI])
             self.assertEqual(g.link_now(1), (4, 4))                  # the port's Gen4 x4, not the GPU's Gen1 x1
             self.assertEqual(g.link_max(0), (5, 16))
-            self.assertEqual(g.link_max(1), (4, 4))                  # the GPU's Gen5 x16 capped by the port
+            self.assertEqual(g.link_max(1), (4, 4))                  # GPU1: the port's alone (its own files unread)
             self.assertEqual(g.link_reads, 1)
             port1 = os.path.dirname(os.path.realpath(os.path.join(root, GPU1_PCI)))
             with open(os.path.join(port1, "current_link_speed"), "w") as f:
@@ -623,6 +624,56 @@ class SysfsLink(unittest.TestCase):
                         self.assertTrue(gpu1)                        # the control: the same code reads them
             finally:
                 builtins.open = real_open
+
+    def test_gpu1_port_only_unless_asked(self):
+        """GPU1's own files (max_link_*, aer_dev_correctable: reads of the GPU itself) are not read by default,
+        only the port's; finding it reads vendor and class alone. $O2G_GPU1_DEV_FILES=1 (or gpu1_dev=True)
+        brings back its own files. GPU0's own files are read either way."""
+        import builtins
+        import tempfile
+        from o2gbench import sysfs
+        with tempfile.TemporaryDirectory() as d:
+            root = fake_sysfs(d)
+            dev1 = os.path.realpath(os.path.join(root, GPU1_PCI))
+            dev0 = os.path.realpath(os.path.join(root, GPU0_PCI))
+            seen = []
+            real_open = builtins.open
+
+            def spy(path, *a, **k):
+                seen.append(os.path.realpath(os.fsdecode(path)))
+                return real_open(path, *a, **k)
+            env = os.environ.pop("O2G_GPU1_DEV_FILES", None)
+            builtins.open = spy
+            try:
+                for how, make in (("default", lambda: sysfs.SysfsGpus(root)),
+                                  ("env", lambda: (os.environ.__setitem__("O2G_GPU1_DEV_FILES", "1"),
+                                                   sysfs.SysfsGpus(root))[1]),
+                                  ("arg", lambda: sysfs.SysfsGpus(root, gpu1_dev=True))):
+                    with self.subTest(how):
+                        os.environ.pop("O2G_GPU1_DEV_FILES", None)
+                        del seen[:]
+                        g = make()
+                        rows = [(g.link_max(i), g.sample(i)) for i in range(g.count())]
+                        own1 = sorted({os.path.basename(f) for f in seen if f.startswith(dev1 + os.sep)})
+                        own0 = {os.path.basename(f) for f in seen if f.startswith(dev0 + os.sep)}
+                        self.assertIn("max_link_speed", own0)
+                        self.assertIn("aer_dev_correctable", own0)
+                        self.assertEqual(rows[0][1]["aer_cor_dev"], 2)
+                        self.assertEqual(rows[1][1]["aer_cor_port"], 5)       # the port's: read either way
+                        self.assertEqual(rows[1][0], (4, 4))
+                        if how == "default":
+                            self.assertFalse(g.own_files(1))
+                            self.assertEqual(own1, ["class", "vendor"])
+                            self.assertIsNone(rows[1][1]["aer_cor_dev"])
+                        else:
+                            self.assertTrue(g.own_files(1))
+                            self.assertIn("max_link_speed", own1)
+                            self.assertEqual(rows[1][1]["aer_cor_dev"], 2)
+            finally:
+                builtins.open = real_open
+                os.environ.pop("O2G_GPU1_DEV_FILES", None)
+                if env is not None:
+                    os.environ["O2G_GPU1_DEV_FILES"] = env
 
 
 class SeriesRunnerGpu1InVm(unittest.TestCase):

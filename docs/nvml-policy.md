@@ -24,7 +24,10 @@ Where a tool needs a different default, the rule changes here first.
      `current_link_speed` / `current_link_width`. That is the same link seen
      from the chipset side, so the kernel's config read never crosses it.
    - The maximum is the GPU's `max_link_*` capped by the port's, read once
-     per GPU.
+     per GPU. For GPU1 it is the port's alone.
+   - GPU1: port files only. Its own `max_link_*` and `aer_dev_correctable`
+     (reads of the GPU itself) are not read unless `$O2G_GPU1_DEV_FILES=1`.
+     Finding it reads only `vendor` and `class`, values the kernel keeps.
    - At most one current-state read per GPU per second.
    - Never the GPU's own `current_link_*`.
    - NVML's link functions are used only where sysfs has no answer (Windows),
