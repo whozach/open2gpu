@@ -948,7 +948,11 @@ Detection parseDetectionLog(std::string_view text) {
         if (e == std::string_view::npos) e = text.size();
         std::string_view line = text.substr(b, e - b);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        if (line.find("O2G: step F detection on") != std::string_view::npos) d.on = true;
+        if (line.find("O2G: step F detection on") != std::string_view::npos) {
+            d.on = true;
+            if (line.find("logical owners") != std::string_view::npos) d.logical = true;
+        }
+        if (line.find("O2G: step F owners: logical") != std::string_view::npos) d.logical = true;
         if (line.find("O2G: step F clear check: ") != std::string_view::npos) {
             if (!parseClearLine(line, d)) ++d.brokenCounterLines;
         } else if (line.find("O2G: mirrored writes per frame: ") != std::string_view::npos) {
@@ -983,6 +987,9 @@ BuildResult buildTitle(const BuildInput& in, const Detection& d) {
         return r;
     };
     if (in.simulated) return fail("SIMULATED run: a rehearsal is never evidence; no profile entry written");
+    if (d.logical)
+        return fail("logical owners on one GPU (O2G_AFR=logical): step F counts for diagnosis only; a profile entry "
+                    "needs a two-GPU AFR run");
     if (!d.on && d.summaries == 0) return fail("no step F output (run without O2G_DETECT=1, or not in AFR mode)");
     if (d.brokenSummaries) return fail("a step F summary line could not be read");
     if (d.brokenCounterLines) return fail("a clear-check or mirrored-writes line could not be read");

@@ -146,6 +146,12 @@ def main():
         check(rc == 2 and "no summary" in o, f"cut log: {rc} {o}")
         rc, o = build(root, "p2/absent", os.path.join(tmp, "y.json"))
         check(rc == 2, f"absent run: {rc} {o}")
+        # logical owners on one GPU (O2G_AFR=logical): diagnosis only, no entry
+        write(os.path.join(root, "p2", "logical", "dxvk", "game_d3d11.log"),
+              HISTORY + "info:  O2G: step F owners: logical\n")
+        rc, o = build(root, "p2/logical", os.path.join(tmp, "y.json"))
+        check(rc == 2 and "logical owners on one GPU" in o and not os.path.exists(os.path.join(tmp, "y.json")),
+              f"logical owners: {rc} {o}")
         check(not os.path.exists(os.path.join(tmp, "y.json")), "nothing written for unusable runs")
         # an invalid --into file is left as it is
         bad = os.path.join(tmp, "bad.json")

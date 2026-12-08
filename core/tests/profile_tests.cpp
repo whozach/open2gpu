@@ -279,6 +279,21 @@ static void testBuild() {
     sim.simulated = true;
     BuildResult rs = buildTitle(sim, hist);
     CHECK(!rs.ok && rs.error.find("SIMULATED") != std::string::npos);
+    // logical owners on one GPU (O2G_AFR=logical): diagnosis only, never an entry, whatever the numbers
+    CHECK(!hist.logical && !parseDetectionLog(kPlainLog).logical);
+    const std::string onLine = "info:  O2G: step F detection on (O2G_DETECT=1)";
+    std::string logicalOn = kHistoryLog;
+    CHECK(logicalOn.find(onLine) != std::string::npos);
+    logicalOn.replace(logicalOn.find(onLine), onLine.size(),
+                      "info:  O2G: step F detection on (O2G_DETECT=1, logical owners: one GPU, no second device)");
+    Detection lo = parseDetectionLog(logicalOn);
+    CHECK(lo.logical && lo.on && lo.summaries == 1);
+    BuildResult rl = buildTitle(input(4.0), lo);
+    CHECK(!rl.ok && rl.error.find("logical owners on one GPU") == 0);
+    Detection lm = parseDetectionLog(std::string(kPlainLog) + "info:  O2G: step F owners: logical\n");
+    CHECK(lm.logical && !buildTitle(input(std::nullopt), lm).ok);  // nothing crossed: still no entry
+    Detection mixed = parseDetectionLog(std::string(kHistoryLog) + "O2G: step F owners: logical\n");
+    CHECK(mixed.logical && !buildTitle(input(4.0), mixed).ok);
     CHECK(!buildTitle(input(4.0), parseDetectionLog("info: DXVK: v2\n")).ok);
     CHECK(buildTitle(input(4.0), parseDetectionLog("info: DXVK: v2\n")).error.find("no step F output") == 0);
     std::string cut = std::string(kHistoryLog).substr(0, std::string(kHistoryLog).find("info:  O2G: step F detection summary"));
