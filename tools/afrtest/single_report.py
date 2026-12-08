@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Open2GPU: the single-GPU overhead report (correctness C0', noise gate N0 and O1-O3 of the single-GPU
 runbook's pre-registered criteria, and the overall claim "AFR off costs nothing"). Exact order-statistic
 interval, no random numbers: an independent re-implementation must give the same numbers (numbers.tsv).
 
-usage: single_report.py SERIES [--allow-simulated]
+usage: single_report.py SERIES [SERIES ...] [--allow-simulated]
+Several SERIES (runbook v7 series rule, no series shopping): every series counts; a cost FAILs if any series
+fails it, and PASSes only if no series fails or is inconclusive on it and at least one passes; an incomplete
+series (NO VERDICT) neither helps nor hurts.
 Layout (one folder per cost, each cost its own series; run_single_gpu.sh writes it):
   SERIES/<cost>/g3/rNN/            10 runs of the A-arm command (noise gate N0)
   SERIES/<cost>/g5/rNN-a/, rNN-b/  10 pairs in ABBA order, A = no layer, B = the layer loaded with AFR off
@@ -35,7 +39,6 @@ Overall claim (first line): FAIL if C0' or any metric of a verdict scene FAILs; 
 every verdict scene PASS; otherwise INCONCLUSIVE (exit 2 when something was missing or invalid).
 Exit: 0 PASS; 1 FAIL or INCONCLUSIVE; 2 no verdict (something missing or invalid, bad layout or input, none
 FAIL); 7 simulated input (refused); 8 simulated with --allow-simulated (rules computed, no verdict).
-SPDX-License-Identifier: MIT
 """
 import csv
 import json
@@ -48,7 +51,7 @@ VERDICT_COSTS = ("12ms", "24ms")      # 6ms: a verdict scene only if its own N0 
 N_PAIRS = 10
 N_N0 = 10
 FIXED = {"mode": "single", "gpu_list": "gpu0", "frames": 2000, "warmup": 60, "inflight": 2, "ramp_s": 1.5,
-         "pacer": "off"}
+         "pacer": "off", "hash_every": 0}   # timing runs never hash (C0_FIXED: 1)
 MARGINS = {"median": 1.0, "p99": 3.0, "low1": 3.0}   # % worse for B: O1, O2, O3
 N0_GATES = {"median": 1.0, "p99": 3.0, "low1": 3.0}  # % max-min spread of 10 runs
 LAYER = "VK_LAYER_OPEN2GPU_afr"
@@ -95,6 +98,8 @@ def counted_intervals(run):
         pres = {}
         with open(dp, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
+                if int(r["frame"]) in pres:
+                    raise BadInput(f"{run}: frame {r['frame']} appears twice in frames-detail.csv")
                 pres[int(r["frame"])] = int(r["present_ns"])
     except (OSError, KeyError, TypeError, ValueError, csv.Error) as e:
         raise BadInput(f"{run}: broken frame log ({type(e).__name__})") from None
@@ -160,6 +165,28 @@ def run_invalid(run, cost, arm, kind="perf"):
         return "exit code not recorded"
     if rc != 0:
         return f"exit code {rc}"
+    for name, d in (("app/summary.json", load_json(os.path.join(run, "app", "summary.json"))),
+                    ("bench/summary.json", load_json(os.path.join(run, "bench", "summary.json"))
+                     if os.path.lexists(os.path.join(run, "bench", "summary.json")) else {})):
+        brc = (d.get("run") or {}).get("exit_code") if isinstance(d.get("run"), dict) else None
+        if brc is not None and (not isinstance(brc, int) or isinstance(brc, bool) or brc != 0):
+            return f"exit code {brc} in {name}"   # every recorded exit code must be 0, not only run-meta's
+    for mark in ("timeout", "STOP"):
+        if os.path.lexists(os.path.join(run, mark)):
+            return f"the runner stopped it ({mark} file)"
+    if meta.get("timeout") not in (False, None):
+        return f"the runner stopped it (run-meta timeout {meta.get('timeout')!r})"
+    w = meta.get("watch_rc")
+    if not isinstance(w, int) or isinstance(w, bool) or w != 0:
+        return f"guard watch rc {w!r} (0 needed)"
+    for name in ("guard.txt", "guard.pre.txt", "guard.post.txt", "guard.watch.txt"):
+        try:
+            with open(os.path.join(run, name), errors="replace") as f:
+                bad = [ln.strip() for ln in f if ln.lstrip().startswith("INVALID")]
+        except OSError:
+            continue
+        if bad:
+            return f"{name}: {bad[0][:120]}"
     if meta.get("kind") != kind:
         return f"run kind {meta.get('kind')!r} (this stage needs {kind!r})"
     if meta.get("desktop_shared") not in ("yes", "no"):
@@ -208,7 +235,8 @@ def run_invalid(run, cost, arm, kind="perf"):
 
 
 def counted_hashes(run):
-    """{frame: hash} for the counted frames (app/frames.csv); a frame without a hash maps to ''."""
+    """{frame: hash} for the counted frames (app/frames.csv); a frame without a hash, or with an all-zero one
+    (a read-back that read nothing, which would look identical in both arms), maps to ''."""
     fp, dp = os.path.join(run, "app", "frames.csv"), os.path.join(run, "app", "frames-detail.csv")
     try:
         with open(fp, newline="", encoding="utf-8") as f:
@@ -216,7 +244,10 @@ def counted_hashes(run):
         hashes = {}
         with open(dp, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                hashes[int(r["frame"])] = (r["hash"] or "").strip()
+                if int(r["frame"]) in hashes:
+                    raise BadInput(f"{run}: frame {r['frame']} appears twice in frames-detail.csv")
+                h = (r["hash"] or "").strip()
+                hashes[int(r["frame"])] = "" if set(h) <= {"0"} else h   # all zeros = nothing was read back
     except (OSError, KeyError, TypeError, ValueError, AttributeError, csv.Error) as e:
         raise BadInput(f"{run}: broken frame log ({type(e).__name__})") from None
     if counted != sorted(set(counted)):
@@ -278,6 +309,20 @@ def report_c0(series, cost, lines):
         seen = sorted({str(md.get(k)) for md in metas.values()})
         if len(seen) > 1:
             problems.append(f"C0' runs differ in {k}: {', '.join(seen)} (one build)")
+    timed = {}
+    for sub in ("g3", "g5"):   # C0' must speak for the binary that was timed at this cost
+        d = os.path.join(series, cost, sub)
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            try:
+                timed[f"{sub}/{name}"] = load_json(os.path.join(d, name, "run-meta.json"))
+            except BadInput:
+                pass
+    if metas and timed:
+        for k in SAME_IN_A_COST:
+            a = {str(md.get(k)) for md in metas.values()}
+            b = {str(md.get(k)) for md in timed.values()}
+            if a != b and len(a) == 1:
+                problems.append(f"C0' runs and the timing runs differ in {k}: {', '.join(sorted(a | b))} (one build)")
     for p in problems:
         lines.append(f"- {p}")
     out = "FAIL" if "FAIL" in results else "NO VERDICT" if problems or not results else "PASS"
@@ -352,6 +397,14 @@ def report_cost(series, cost, rows, lines):
         seen = sorted({str(md.get(k)) for md in metas.values()})
         if len(seen) > 1:
             problems.append(f"runs differ in {k}: {', '.join(seen)} (one build for the whole series)")
+    order = [f"g5/r{i:02d}-{a}" for i in range(1, N_PAIRS + 1) for a in ("ab" if i % 2 else "ba")]
+    if all(o in metas for o in order):   # ABBA: the runs started in this order (run-meta t_start)
+        ts = [metas[o].get("t_start") for o in order]
+        if any(not isinstance(t, (int, float)) or isinstance(t, bool) for t in ts):
+            problems.append("G5 order cannot be checked: run-meta t_start missing")
+        elif any(b <= a for a, b in zip(ts, ts[1:])):
+            got = [o for _, o in sorted(zip(ts, order))]
+            problems.append("G5 runs not in the ABBA order (run-meta t_start): " + " ".join(x[3:] for x in got))
     lines.append(f"## {cost} (steps {COSTS[cost]})")
     for p in problems:
         lines.append(f"- {p}")
@@ -376,53 +429,87 @@ def report_cost(series, cost, rows, lines):
     return out, all_n0
 
 
-def main(argv):
-    args = [a for a in argv if not a.startswith("--")]
-    allow_sim = "--allow-simulated" in argv
-    unknown = [a for a in argv if a.startswith("--") and a != "--allow-simulated"]
-    if len(args) != 1 or unknown:
-        print(__doc__)
-        return 64
-    series = args[0]
-    if not os.path.isdir(series):
-        print(f"Verdict: NO VERDICT (single GPU) - {series} is not a folder")
-        return 2
+def judge_series(series):
+    """One series folder: {'c0': {cost: status}, 'results': {cost: status}, 'scene': {cost: True if a verdict
+    scene}, 'stray': [...], 'lines': [...]}; writes SERIES/numbers.tsv. Raises BadInput on a broken input."""
     costs = sorted(c for c in os.listdir(series) if os.path.isdir(os.path.join(series, c)))
-    stray = [c for c in costs if c not in COSTS]
-    sim = []
-    for dp, dn, fn in os.walk(series):
-        if "SIMULATED" in fn or "summary.json" in fn and os.path.basename(dp) == "app" and simulated(os.path.dirname(dp)):
-            sim.append(dp)
-    if sim and not allow_sim:
-        print(f"Verdict: REFUSED - simulated input ({len(sim)} folders); never a verdict")
-        return 7
     rows, lines = [], []
-    results, scenes, record, c0 = {}, [], [], {}
-    try:
-        for c in COSTS:
-            c0[c] = report_c0(series, c, lines)
-        for c in [c for c in COSTS if c in costs]:
-            if c not in VERDICT_COSTS and not any(os.path.isdir(os.path.join(series, c, s)) for s in ("g3", "g5")):
-                continue   # a cost with C0' runs only: no timing scene
-            results[c], n0_all = report_cost(series, c, rows, lines)
-            if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):
-                scenes.append(c)
-            else:
-                record.append(c)
-    except BadInput as e:
-        print(f"Verdict: NO VERDICT (single GPU) - broken input: {e}")
-        return 2
+    results, scene, c0 = {}, {}, {}
+    for c in COSTS:
+        c0[c] = report_c0(series, c, lines)
+    for c in [c for c in COSTS if c in costs]:
+        if c not in VERDICT_COSTS and not any(os.path.isdir(os.path.join(series, c, s)) for s in ("g3", "g5")):
+            continue   # a cost with C0' runs only: no timing scene
+        results[c], n0_all = report_cost(series, c, rows, lines)
+        scene[c] = c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all)
     with open(os.path.join(series, "numbers.tsv"), "w") as f:
         f.write("\t".join(["cost", "metric", *[f"d{i}" for i in range(1, N_PAIRS + 1)], "d2", "d9", "n0_spread_g3",
                            "n0_spread_g5a", "n0", "margin", "decision"]) + "\n")
         for r in rows:
             f.write("\t".join(r) + "\n")
+    return {"c0": c0, "results": results, "scene": scene, "lines": lines,
+            "stray": [c for c in costs if c not in COSTS]}
+
+
+def combine(states):
+    """Series rule (runbook v7): every series counts. Per cost: FAIL if any series FAILs it; else INCONCLUSIVE if
+    any series is INCONCLUSIVE; else PASS if a series PASSes it; else NO VERDICT (an incomplete series neither
+    helps nor hurts). 6 ms is a verdict scene only if it is one in every series that judged it."""
+    def worst(vals):
+        for v in ("FAIL", "INCONCLUSIVE", "PASS"):
+            if v in vals:
+                return v
+        return "NO VERDICT"
+    c0 = {c: worst([st["c0"][c] for st in states]) for c in COSTS}
+    results, scenes, record = {}, [], []
+    for c in COSTS:
+        judged = [st for st in states if c in st["results"]]
+        if not judged:
+            continue
+        results[c] = worst([st["results"][c] for st in judged])
+        decided = [st for st in judged if st["results"][c] != "NO VERDICT"]
+        if c in VERDICT_COSTS or (decided and all(st["scene"][c] for st in decided)):
+            scenes.append(c)
+        else:
+            record.append(c)
+    return c0, results, scenes, record
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--")]
+    allow_sim = "--allow-simulated" in argv
+    unknown = [a for a in argv if a.startswith("--") and a != "--allow-simulated"]
+    if not args or unknown:
+        print(__doc__)
+        return 64
+    for series in args:
+        if not os.path.isdir(series):
+            print(f"Verdict: NO VERDICT (single GPU) - {series} is not a folder")
+            return 2
+    sim = []
+    for series in args:
+        for dp, dn, fn in os.walk(series):
+            if "SIMULATED" in fn or "summary.json" in fn and os.path.basename(dp) == "app" and simulated(os.path.dirname(dp)):
+                sim.append(dp)
+    if sim and not allow_sim:
+        print(f"Verdict: REFUSED - simulated input ({len(sim)} folders); never a verdict")
+        return 7
+    states = []
+    try:
+        for series in args:
+            states.append(judge_series(series))
+    except BadInput as e:
+        print(f"Verdict: NO VERDICT (single GPU) - broken input: {e}")
+        return 2
+    c0, results, scenes, record = combine(states)
+    stray = sorted({x for st in states for x in st["stray"]})
     missing = [c for c in VERDICT_COSTS if c not in results]
     c0_all = "FAIL" if "FAIL" in c0.values() else "PASS" if all(v == "PASS" for v in c0.values()) else "NO VERDICT"
     parts = [f"C0' {c0_all}"] + [f"{c}: {results[c]}" for c in scenes] + [f"{c}: verdict scene missing" for c in missing]
     rec = f"; for the record, no verdict: {', '.join(f'{c} ({results[c]})' for c in record)}" if record else ""
     every = [c0_all] + [results[c] for c in scenes]
-    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec
+    many = f"; {len(args)} series, every one counts" if len(args) > 1 else ""
+    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec + many
     if stray:
         v, rc = f"NO VERDICT (single GPU) - not a pre-registered cost: {', '.join(stray)}", 2
     elif "FAIL" in every:
@@ -438,9 +525,12 @@ def main(argv):
         rc = 8
     else:
         print(f"Verdict: {v}")
-    for ln in lines:
-        print(ln)
-    print(f"numbers: {os.path.join(series, 'numbers.tsv')}")
+    for series, st in zip(args, states):
+        if len(args) > 1:
+            print(f"# series {series}")
+        for ln in st["lines"]:
+            print(ln)
+        print(f"numbers: {os.path.join(series, 'numbers.tsv')}")
     return rc
 
 

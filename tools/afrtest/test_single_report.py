@@ -27,6 +27,8 @@ def check(cond, what):
     checks += 1
     print(f"{'ok  ' if cond else 'FAIL'} {what}")
     fails += not cond
+    if not cond and os.environ.get("O2G_TEST_FAIL_FAST"):  # the mutation check needs only the first failure
+        sys.exit(1)
 
 
 def report(series, *extra):
@@ -82,8 +84,9 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("two builds in one C0' accepted", "if len(seen) > 1:\n            problems.append(f\"C0' runs differ",
      "if False:\n            problems.append(f\"C0' runs differ"),
     ("replacement runs accepted", "            if name not in want:", "            if False:"),
-    ("6ms always a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if True:"),
-    ("6ms never a verdict scene", 'if c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all):', "if c in VERDICT_COSTS:"),
+    ("6ms always a verdict scene", 'scene[c] = c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all)', "scene[c] = True"),
+    ("6ms never a verdict scene", 'scene[c] = c in VERDICT_COSTS or (results[c] != "NO VERDICT" and n0_all)',
+     "scene[c] = c in VERDICT_COSTS"),
     ("C0' ignored in the claim", "every = [c0_all] + [results[c] for c in scenes]", "every = [results[c] for c in scenes]"),
     ("a cost without C0' passes", 'else "PASS" if all(v == "PASS" for v in c0.values())',
      'else "PASS" if all(v != "FAIL" for v in c0.values())'),
@@ -101,6 +104,22 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("INCONCLUSIVE reported as no verdict", 'elif missing or "NO VERDICT" in every:', "elif True:"),
     ("simulated input not refused", "if sim and not allow_sim:", "if False:"),
     ("simulated rules give a verdict", "        rc = 8\n", "        pass\n"),
+    ("timing runs may hash", '"pacer": "off", "hash_every": 0}', '"pacer": "off"}'),
+    ("only run-meta's exit code read", "if brc is not None and", "if False and"),
+    ("a duplicate timing detail row accepted", 'if int(r["frame"]) in pres:', "if False:"),
+    ("a duplicate C0' detail row accepted", 'if int(r["frame"]) in hashes:', "if False:"),
+    ("an all-zero hash counts as a hash", '"" if set(h) <= {"0"} else h', "h"),
+    ("stop files ignored", 'for mark in ("timeout", "STOP"):', "for mark in ():"),
+    ("run-meta timeout ignored", 'if meta.get("timeout") not in (False, None):', "if False:"),
+    ("watch rc ignored", "if not isinstance(w, int) or isinstance(w, bool) or w != 0:", "if False:"),
+    ("guard INVALID lines ignored", '        if bad:\n            return f"{name}:', '        if False:\n            return f"{name}:'),
+    ("C0' build not compared with the timed build", "if a != b and len(a) == 1:", "if False:"),
+    ("ABBA order not checked", "elif any(b <= a for a, b in zip(ts, ts[1:])):", "elif False:"),
+    ("unknown G5 order accepted", 'problems.append("G5 order cannot be checked: run-meta t_start missing")', "pass"),
+    ("series rule: the first series only", "for series in args:\n            states.append(judge_series(series))",
+     "for series in args[:1]:\n            states.append(judge_series(series))"),
+    ("series rule: a pass outvotes a fail", 'for v in ("FAIL", "INCONCLUSIVE", "PASS"):', 'for v in ("PASS", "FAIL", "INCONCLUSIVE"):'),
+    ("series rule: a pass outvotes an inconclusive", 'for v in ("FAIL", "INCONCLUSIVE", "PASS"):', 'for v in ("FAIL", "PASS", "INCONCLUSIVE"):'),
     ("counted frames from frames-detail.csv", "t = [pres[x] for x in counted]", "t = [pres[x] for x in sorted(pres)]"),
 ]
 
@@ -125,7 +144,8 @@ def mutants(sim):
             with open(os.path.join(tmp, "single_report.py"), "w") as f:
                 f.write(text)
             q = subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_report.py"), sim],
-                               capture_output=True, text=True, timeout=900, env=env)
+                               capture_output=True, text=True, timeout=900,
+                               env=env if show else dict(env, O2G_TEST_FAIL_FAST="1"))
             if show:
                 print("\n".join(x for x in (q.stdout + q.stderr).splitlines() if not x.startswith("ok"))[-3000:])
             return q.returncode
@@ -357,8 +377,8 @@ def main():
         broken("exit code not recorded", meta(G, exit_code=None), 2, "exit code not recorded")
         broken("a correctness run in a timing series", meta(B, kind="correctness"), 2, "run kind 'correctness'")
         broken("desktop tag missing", meta(G, desktop_shared=None), 2, "desktop-shared tag not recorded")
-        broken("another commit in one run", meta(A, commit="0" * 40), 2, "runs differ in commit")
-        broken("another layer build in one run", meta(B, layer_sha256="f" * 64), 2, "runs differ in layer_sha256")
+        broken("another commit in one run", meta(A, commit="0" * 40), 2, "(one build for the whole series)")
+        broken("another layer build in one run", meta(B, layer_sha256="f" * 64), 2, "(one build for the whole series)")
         broken("a VM at the end of a run", write(f"{B}/guard.vm_running.post", "yes\n"), 2, "guard.vm_running.post 'yes'")
         broken("a verdict scene missing", lambda t: shutil.rmtree(os.path.join(t, "24ms")), 2, "24ms: verdict scene missing")
         t = os.path.join(tmp, "noisy-g5a")
@@ -435,7 +455,7 @@ def main():
 
         def one_hash_differs(t):
             fr = common_frame(t)
-            detail_edit(CB, set_hash(lambda c: fr, "0000000000000000"))(t)
+            detail_edit(CB, set_hash(lambda c: fr, "deadbeefdeadbeef"))(t)
         c0_case("one frame hashes differently", one_hash_differs, 1,
                 ["Verdict: FAIL (single GPU", "C0' FAIL", "12ms C0' r01: FAIL (1 of ", "hash differently"])
 
@@ -479,7 +499,7 @@ def main():
                     shutil.copytree(os.path.join(t, f"12ms/c0/r01-{a}"), os.path.join(t, f"12ms/c0/r02-{a}"))
                 if fail:
                     fr = common_frame(t)
-                    detail_edit("12ms/c0/r02-b", set_hash(lambda c: fr, "0000000000000000"))(t)
+                    detail_edit("12ms/c0/r02-b", set_hash(lambda c: fr, "deadbeefdeadbeef"))(t)
             return f
         c0_case("a second clean pair", second_pair(False), 0, ["12ms C0' r02: PASS", "Verdict: PASS (single GPU"])
         c0_case("a second pair that fails (every run counts)", second_pair(True), 1,
@@ -492,6 +512,86 @@ def main():
         c0_case("a stray name", lambda t: shutil.copytree(os.path.join(t, CA), os.path.join(t, "12ms/c0/extra")), 2,
                 ["c0/extra: not a C0' run name"])
         c0_case("another build in one C0' run", meta(CB, layer_sha256="f" * 64), 2, ["C0' runs differ in layer_sha256"])
+
+        # --- the test analyst's stricter readings (frozen runbook text, adopted fail-closed)
+        broken("a hashed timing run", cfg(G, hash_every=5), 2, "config hash_every=5 (the series fixes 0)")
+        broken("app exit code 137 under run-meta 0", lambda t: (lambda p: json.dump(dict(json.load(open(p)), run={"exit_code": 137}),
+                                                                                    open(p + ".n", "w")) or os.replace(p + ".n", p))(
+            os.path.join(t, B, "app", "summary.json")), 2, "exit code 137 in app/summary.json")
+
+        def bench_exit(rel, code):
+            def f(t):
+                os.makedirs(os.path.join(t, rel, "bench"), exist_ok=True)
+                json.dump({"run": {"exit_code": code}}, open(os.path.join(t, rel, "bench", "summary.json"), "w"))
+            return f
+        broken("bench exit code 1 under run-meta 0", bench_exit(A, 1), 2, "exit code 1 in bench/summary.json")
+
+        def dup_detail(rel, shift=0):
+            def f(t):
+                p = os.path.join(t, rel, "app", "frames-detail.csv")
+                lines = open(p).readlines()
+                fr = open(os.path.join(t, rel, "app", "frames.csv")).readlines()[10].split(",")[0]
+                row = next(ln for ln in lines if ln.split(",")[0] == fr).split(",")
+                row[1] = str(int(row[1]) + shift)
+                open(p, "w").writelines(lines + [",".join(row)])
+            return f
+        broken("a counted frame twice in frames-detail.csv", dup_detail(G, 1000), 2, "appears twice in frames-detail.csv")
+        broken("a C0' frame twice in frames-detail.csv", dup_detail(CB), 2, "appears twice in frames-detail.csv")
+        broken("a timeout file", write(f"{G}/timeout", "timeout after 300 s\n"), 2, "the runner stopped it (timeout file)")
+        broken("a STOP file", write(f"{A}/STOP", "stuck after TERM\n"), 2, "the runner stopped it (STOP file)")
+        broken("run-meta timeout true", meta(B, timeout=True), 2, "the runner stopped it (run-meta timeout True)")
+        broken("run-meta watch_rc 3", meta(G, watch_rc=3), 2, "guard watch rc 3 (0 needed)")
+        broken("run-meta watch_rc missing", meta(A, watch_rc=None), 2, "guard watch rc None (0 needed)")
+        broken("an INVALID line in guard.post.txt", write(f"{B}/guard.post.txt", "INVALID: GPU1_IN_VM changed during a performance run\n"),
+               2, "guard.post.txt: INVALID: GPU1_IN_VM changed")
+        broken("an INVALID line in guard.txt", write(f"{G}/guard.txt", "ok\nINVALID: a game ran\n"), 2, "guard.txt: INVALID: a game ran")
+
+        def all_zero(t):
+            for rel in (CA, CB):
+                detail_edit(rel, lambda rows, counted: [r.update(hash="0000000000000000") for r in rows])(t)
+        c0_case("all-zero hashes in both arms (nothing read back)", all_zero, 1, ["C0' FAIL", "common frames without a hash"])
+        c0_case("C0' built differently from the timing runs", lambda t: [meta(r, afrtest_sha256="e" * 64)(t) for r in (CA, CB)], 2,
+                ["C0' runs and the timing runs differ in afrtest_sha256"])
+        c0_case("C0' from another commit than the timing runs", lambda t: [meta(r, commit="1" * 40)(t) for r in (CA, CB)], 2,
+                ["C0' runs and the timing runs differ in commit"])
+
+        def swap_start(a, b):
+            def f(t):
+                ma = json.load(open(os.path.join(t, a, "run-meta.json")))["t_start"]
+                mb = json.load(open(os.path.join(t, b, "run-meta.json")))["t_start"]
+                meta(a, t_start=mb)(t)
+                meta(b, t_start=ma)(t)
+            return f
+        broken("G5 not in ABBA order", swap_start("12ms/g5/r02-a", "12ms/g5/r02-b"), 2, "G5 runs not in the ABBA order")
+        broken("G5 order unknown", meta("24ms/g5/r07-a", t_start=None), 2, "G5 order cannot be checked")
+
+        # --- the series rule: every series counts
+        def report_many(*names):
+            p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_report.py"), *names],
+                               capture_output=True, text=True, timeout=300)
+            return p.returncode, p.stdout + p.stderr
+        s2 = os.path.join(tmp, "series-two")
+        shutil.copytree(only, s2)
+        rc, out = report_many(only, s2)
+        check(rc == 0 and "Verdict: PASS (single GPU" in out and "2 series, every one counts" in out,
+              f"two series, both pass: PASS (exit {rc})")
+        s3 = os.path.join(tmp, "series-fail")
+        shutil.copytree(only, s3)
+        for i in range(1, 11):
+            slower(f"12ms/g5/r{i:02d}-b", 1.05)(s3)
+        rc, out = report_many(only, s3)
+        check(rc == 1 and "Verdict: FAIL (single GPU" in out and "12ms: FAIL" in out,
+              f"two series, the second fails at 12 ms: FAIL (no series shopping) (exit {rc})")
+        rc, out = report_many(s3, only)
+        check(rc == 1 and "12ms: FAIL" in out, f"the order of the series does not matter (exit {rc})")
+        s4 = os.path.join(tmp, "series-incomplete")
+        shutil.copytree(only, s4)
+        shutil.rmtree(os.path.join(s4, "24ms", "g5", "r10-b"))
+        rc, out = report_many(only, s4)
+        check(rc == 0 and "Verdict: PASS (single GPU" in out, f"an incomplete second series neither helps nor hurts (exit {rc})")
+        rc, out = report_many(os.path.join(tmp, "noisy-g3"), only)
+        check(rc == 1 and "Verdict: INCONCLUSIVE (single GPU" in out and "24ms: INCONCLUSIVE" in out,
+              f"an inconclusive series is not outvoted by a passing one (exit {rc})")
 
         def sim_summary(t):
             p = os.path.join(t, G, "app", "summary.json")
