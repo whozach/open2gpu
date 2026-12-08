@@ -177,9 +177,12 @@ class TestEndToEnd(Base):
         return self.record(run_id)
 
     def wait_frames(self, run_id, n=20, timeout=15):
+        """Wait until the game has written at least n whole frame rows; returns how many it had then. The file
+        only grows, so a later count is at least this one (assert >= it, never > n: exactly n is normal)."""
         csv = Path(self.record(run_id)["frames_csv"])
-        self.assertTrue(self.pump_until(lambda: csv.exists() and csv.read_text(encoding="utf-8").count("\n") > n, timeout),
-                        "the game wrote no frames")
+        rows = lambda: csv.read_text(encoding="utf-8").count("\n") - 1 if csv.exists() else 0   # noqa: E731 (header)
+        self.assertTrue(self.pump_until(lambda: rows() >= n, timeout), "the game wrote no frames")
+        return rows()
 
     def files(self, run_id):
         from o2gapp import paths
@@ -299,7 +302,7 @@ class TestEndToEnd(Base):
     def test_stop(self):
         self.profile(id="long", name="Long game", kind="native", command=self.native_cmd(60))
         run_id = self.launch("long")
-        self.wait_frames(run_id)
+        seen = self.wait_frames(run_id)
         pid = self.record(run_id)["pid"]
         self.assertTrue(self.b.stopRun())
         rec = self.wait_end(run_id, 20)
@@ -308,7 +311,7 @@ class TestEndToEnd(Base):
         d = Path(rec["dir"])
         self.assertEqual((d / "guard.calls").read_text(encoding="utf-8").split(), ["pre", "post"])   # post check after a stop
         self.assertIn("open2gpu: stop requested", (d / "log.txt").read_text(encoding="utf-8"))
-        self.assertGreater(rec["frame_summary"]["frames"], 20)
+        self.assertGreaterEqual(rec["frame_summary"]["frames"], max(seen, 20))   # every frame before Stop is kept
         self.assertIn(("info", t_("toast.stopped", name="Long game")), self.toasts)
         rep = self.report(run_id)
         self.assertIn(t_("rpt.state_by_user", state="stopped"), rep)

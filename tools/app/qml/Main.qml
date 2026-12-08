@@ -189,16 +189,23 @@ Window {
             Txt { id: keysHint; anchors.right: parent.right; anchors.rightMargin: Theme.s12; anchors.verticalCenter: parent.verticalCenter; text: qsTr("F1"); font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.muted }
             MouseArea { id: keysMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: help.open = true }
         }
-        Column {
+        // One row per GPU. Each row sits at its own index (not placed by a Column): the list is replaced at every
+        // sample, and a Column only places new rows at its next layout pass, so for a moment they overlapped.
+        Item {
             id: gpuMini
             x: Theme.s16
             anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s16
             width: rail.width - 2 * Theme.s16
-            spacing: Theme.s4
+            readonly property int rowH: Math.ceil(miniFm.height)
+            height: Math.max(0, app.gpus.length * (rowH + Theme.s4) - Theme.s4)
+            FontMetrics { id: miniFm; font.family: Theme.mono; font.pixelSize: Theme.fs12 }
             Repeater {
                 model: app.gpus
                 delegate: Row {
                     required property var modelData
+                    required property int index
+                    y: index * (gpuMini.rowH + Theme.s4)
+                    height: gpuMini.rowH
                     spacing: Theme.s8
                     Rectangle { width: 6; height: 6; radius: 3; color: Theme.gpuColor(modelData.index); anchors.verticalCenter: parent.verticalCenter }
                     Txt {

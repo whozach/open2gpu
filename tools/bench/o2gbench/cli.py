@@ -5,7 +5,7 @@
   o2g-bench run [options] -- <command...>           run + sample + summarize
   o2g-bench summarize RUNDIR [options]              rebuild summary.json from gpu.csv + frames
   o2g-bench compare BASE.json OTHER.json [...]      print speedup of OTHER vs BASE (e.g. 1 GPU vs AFR)
-  o2g-bench selftest [--afrtest PATH]               unit tests + end-to-end runs with a synthetic load
+  o2g-bench selftest [--afrtest PATH --gpu N]       unit tests + end-to-end runs with a synthetic load
 Placeholders in the command: {RUNDIR} {APPDIR} {FRAMES} {GPUIDX} {PCI}. See tools/bench/README.md.
 """
 import argparse
@@ -518,8 +518,8 @@ def main(argv=None):
     tb.add_argument("--noise-pct", type=float, default=3.0)
     tb.add_argument("--out", help="also write the table to this file")
     t = sub.add_parser("selftest", help="unit tests + end-to-end runs with a synthetic load")
-    t.add_argument("--afrtest", help="path to a built afrtest binary for a real GPU run (default: look in build/)")
-    t.add_argument("--gpu", default="1", help="GPU for the afrtest run (default 1)")
+    t.add_argument("--afrtest", help="path to a built afrtest binary: adds one short real GPU run (only when given)")
+    t.add_argument("--gpu", help="GPU for that run: 0 or 1, required with --afrtest (no default)")
     t.add_argument("--keep", help="keep self-test runs in this folder")
     t.add_argument("--guard", help="GPU guard for the runs (default $O2G_GPU_GUARD)")
     t.add_argument("--no-guard", action="store_true", help="run without a GPU guard (must be explicit)")

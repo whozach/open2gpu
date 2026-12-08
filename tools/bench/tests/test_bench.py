@@ -676,6 +676,40 @@ class SysfsLink(unittest.TestCase):
                     os.environ["O2G_GPU1_DEV_FILES"] = env
 
 
+class SelftestGpuRun(unittest.TestCase):
+    """selftest's real GPU run is made only when asked, with the GPU named, and never on a GPU that is not
+    there (a one-card PC has no GPU1). No GPU: only the argument check runs."""
+
+    def check(self, afrtest=None, gpu=None, count=2):
+        import argparse
+        from o2gbench import selftest
+        return selftest.check_gpu_run(argparse.Namespace(afrtest=afrtest, gpu=gpu), count=count)
+
+    def test_only_when_asked(self):
+        from o2gbench import selftest
+        self.assertIsNone(self.check())                          # nothing asked: no GPU run, a built afrtest
+        self.assertFalse(hasattr(selftest, "find_afrtest"))      # in build/ is never picked up by itself
+        self.assertEqual(self.check("/x/afrtest", "1"), "/x/afrtest")
+        self.assertEqual(self.check("/x/afrtest", "0", count=1), "/x/afrtest")
+
+    def test_refused(self):
+        for kw, why in ((dict(afrtest="/x/afrtest"), "name the GPU"),
+                        (dict(gpu="1"), "needs --afrtest"),
+                        (dict(afrtest="/x/afrtest", gpu="2"), "must be 0 or 1"),
+                        (dict(afrtest="/x/afrtest", gpu="1", count=1), "no GPU1 on this PC"),
+                        (dict(afrtest="/x/afrtest", gpu="0", count=0), "no GPU0 on this PC")):
+            with self.subTest(**{k: str(v) for k, v in kw.items()}):
+                with self.assertRaises(SystemExit) as e:
+                    self.check(**kw)
+                self.assertIn(why, str(e.exception))
+
+    def test_cli_has_no_default_gpu(self):
+        from o2gbench import cli
+        import inspect
+        src = inspect.getsource(cli)
+        self.assertNotIn('t.add_argument("--gpu", default=', src)
+
+
 class SeriesRunnerGpu1InVm(unittest.TestCase):
     """run-afr-compare.sh starts nothing while GPU1_IN_VM exists (exit 6), with a fake afrtest that records
     each start; a control run without the file does start it. No GPU: the fake only writes a file."""

@@ -47,4 +47,6 @@ package() {
   install -Dm644 open2gpu.desktop "$pkgdir/usr/share/applications/open2gpu.desktop"
   install -Dm644 "$_tools/app/packaging/open2gpu.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/open2gpu.svg"
   install -Dm644 "$_tools/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$_tools/../NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+  install -Dm644 "$_tools/../THIRD-PARTY.md" "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.md"
 }

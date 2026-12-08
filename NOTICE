@@ -8,7 +8,8 @@ This repository holds no third-party code. Open2GPU's changes to DXVK (zlib lice
 licences. Software used at build or run time and its licences: THIRD-PARTY.md.
 
 Contributions: by sending a change to Open2GPU's own code you agree that it is under the MIT licence; every
-code file carries "SPDX-License-Identifier: MIT" (scripts/spdx-headers.py checks it). A change to DXVK is
+code file carries "SPDX-License-Identifier: MIT" (scripts/spdx-headers.py checks it). Data and resource
+files (JSON, CSV, TSV, SVG, desktop entries) are under the same MIT licence, with or without a tag. A change to DXVK is
 under DXVK's zlib licence, and a change to vkd3d-proton under the LGPL 2.1 or later, like the files it
 changes; a change to a project bundled inside a fork keeps that project's licence (dxil-spirv is MIT). The
 same holds for their patches in patches/ (patches/README.md). Vendored code, if ever needed,

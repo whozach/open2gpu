@@ -18,7 +18,7 @@ which processes hold VRAM), `mangohud` (game frame times), `gamescope` (headless
 ```bash
 ./o2g-bench gpus                                   # index, PCI address, free VRAM, current/max PCIe link
 ./o2g-bench selftest                               # unit tests + 2 synthetic end-to-end runs (no GPU work)
-./o2g-bench selftest --afrtest ../../build/afrtest/afrtest   # plus one short real headless GPU run on GPU1
+./o2g-bench selftest --afrtest ../../build/afrtest/afrtest --gpu 1   # plus one short real headless GPU run on the GPU named
 python3 -m unittest discover -s tests -t .         # unit tests only (pytest -q tests works too)
 
 # our own test program writes METRICS frames to {FRAMES} (or to $O2G_FRAMES_CSV)

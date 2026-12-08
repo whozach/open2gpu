@@ -48,6 +48,8 @@ install -m644 "$here/open2gpu.svg" "$dir/open2gpu.svg"
 install -m644 "$here/open2gpu.svg" "$dir/usr/share/icons/hicolor/scalable/apps/open2gpu.svg"
 ln -s open2gpu.svg "$dir/.DirIcon"
 install -m644 "$repo/LICENSE" "$dir/usr/share/licenses/open2gpu/LICENSE"
+install -m644 "$repo/NOTICE" "$dir/usr/share/licenses/open2gpu/NOTICE"
+install -m644 "$repo/THIRD-PARTY.md" "$dir/usr/share/licenses/open2gpu/THIRD-PARTY.md"
 
 commit=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 if [[ "$commit" != unknown && -n "$(git -C "$repo" status --porcelain -- tools/app tools/bench 2>/dev/null)" ]]; then
