@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """CPU-only test: the two-GPU claim runners (run_pacer_compare.sh repeat, run_split_claim.sh) put every value that PREREG-1 amendment 2 pins into the afrtest command line, and refuse
 (exit 2, before any run) when RAMP_S, TICK_HZ or O2G_PACER_DIV would move a pin; PACER / O2G_PACER_HZ in the environment cannot move the split runner's pins.
 Nothing runs on a GPU: the runner scripts are started with a FAKE bench (records its command line, runs `afrtest ... --print-config`, which parses arguments and exits before any Vulkan
