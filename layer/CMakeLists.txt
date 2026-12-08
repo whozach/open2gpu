@@ -164,6 +164,14 @@ if(BUILD_TESTING)
   add_test(NAME layer_loader_load
     COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_loader_test.sh $<TARGET_FILE:loader_load_test>)
   set_tests_properties(layer_loader_load PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+  # Pass-through with the gate off, on the CPU Vulkan driver (lavapipe) in a sandbox with no GPU device nodes:
+  # every device entry point the loader hands out with the layer loaded (OPEN2GPU_AFR=1, no test switch) must be
+  # the same pointer as with no layer; the test-hooks arm must differ (control). Skips (77) without bwrap/lavapipe.
+  add_test(NAME layer_lvp_passthrough
+    COMMAND ${CMAKE_COMMAND} -E env LAYER_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            WORK=${CMAKE_CURRENT_BINARY_DIR}/lvp-passthrough-work VULKAN_CORE_H=${VULKAN_HEADERS_DIR}/vulkan/vulkan_core.h
+            bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/lvp_passthrough/run.sh check)
+  set_tests_properties(layer_lvp_passthrough PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
 # The bring-up probe (tools/layerprobe): a small Vulkan program that turns the
