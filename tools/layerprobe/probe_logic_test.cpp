@@ -50,7 +50,7 @@ void testArgs() {
           a.scene == "copy" && a.checkAll);
     CHECK(parse({"--scene=copy"}, a) && a.scene == "copy" && !a.content);  // a copy scene without the layer
     CHECK(parse({"--lookup=vkCmdDraw"}, a) && a.lookup == "vkCmdDraw");
-    for (const char* sc : {"upload", "staged", "split"})
+    for (const char* sc : {"upload", "staged", "split", "buffer", "buffer-readback"})
         CHECK(parse({std::string("--scene=") + sc, "--upload-every=5"}, a) && a.scene == sc && a.uploadEvery == 5);
     std::string why;
     // each of these is refused
@@ -66,7 +66,7 @@ void testArgs() {
              {"--afr=pass", "--layer-dir=/x", "--content"},  // content needs the test hooks
              {"--content=1", "--afr=hooks", "--layer-dir=/x"}, {"--scene=draw"}, {"--scene="}, {"--check-all=1"},
              {"--lookup="}, {"--lookup=CmdDraw"}, {"--lookup"}, {"--upload-every=0"}, {"--upload-every=x"},
-             {"--upload-every"}, {"--scene=Upload"}}) {
+             {"--upload-every"}, {"--scene=Upload"}, {"--scene=buffers"}, {"--scene=buffer-"}}) {
         bool ok = parse(bad, a, &why);
         CHECK(!ok && !why.empty());
         if (ok) std::fprintf(stderr, "  accepted: %s\n", bad[0].c_str());
@@ -235,7 +235,10 @@ void testFrames() {
     CHECK(shownFrame("clear", 7, 6) == 7 && shownFrame("copy", 7, 6) == 7 && shownFrame("split", 13, 6) == 13);
     CHECK(shownFrame("upload", 0, 6) == 0 && shownFrame("upload", 5, 6) == 0 && shownFrame("upload", 6, 6) == 6 &&
           shownFrame("staged", 13, 6) == 12 && shownFrame("staged", 14, 5) == 10 && shownFrame("upload", 9, 1) == 9);
-    CHECK(hasAsset("upload") && hasAsset("staged") && !hasAsset("copy") && !hasAsset("split"));
+    CHECK(hasAsset("upload") && hasAsset("staged") && !hasAsset("copy") && !hasAsset("split") && !hasAsset("buffer"));
+    CHECK(shownFrame("buffer", 13, 6) == 12 && shownFrame("buffer-readback", 9, 5) == 5 && shownFrame("buffer", 0, 6) == 0);
+    CHECK(isBufferScene("buffer") && isBufferScene("buffer-readback") && !isBufferScene("staged") &&
+          !isBufferScene("upload") && !isBufferScene("clear"));
 }
 
 void testOutputs() {

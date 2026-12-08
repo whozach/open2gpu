@@ -32,6 +32,7 @@
 #include "route_history.h"
 #include "source_commit.h"
 #include "link/frame_link.h"
+#include "platform/host_memory.h"
 #include "vk/check.h"
 #include "routing.h"
 #include "submit_plan.h"
@@ -270,7 +271,9 @@ struct DeviceState {
     std::string contentNote;                        // why it is off; or the first command that blocked a twin
     std::string contentStop;                        // set: every twin command buffer is blocked from now on
     VkPhysicalDeviceMemoryProperties gameMemory{};  // the game GPU's memory types
-    ContentBook mirror;                              // twin images and memory
+    ContentBook mirror;                              // twin images, buffers and memory
+    bool hostShare = false;                          // host-visible memory is shared by both devices (pages imported)
+    VkDeviceSize hostAlign = 0;                      // the larger host import alignment of the two GPUs (whole pages)
     ContentTracker track;                            // which GPU holds each twin image's contents (frame_track.h)
     uint64_t cmdsReplayed = 0, cmdsBlocked = 0;
     std::array<std::atomic<PFN_vkVoidFunction>, 512> cmdNext{};  // the next layer's vkCmd*, by CmdId
@@ -442,6 +445,17 @@ void noteUseLocked(DeviceState& d, VkCommandBuffer cb, VkImage image, Use use) {
     auto it = d.route.twinCmds.find(h64(cb));
     if (it != d.route.twinCmds.end()) it->second.uses.uses.push_back({h64(image), use});
 }
+// The same for a buffer with a twin in device memory (shared host memory holds the same bytes
+// on both GPUs, and a buffer without a twin is GPU0's alone). Under m.
+void noteBufUseLocked(DeviceState& d, VkCommandBuffer cb, VkBuffer buffer, Use use) {
+    if (!d.content || !d.mirror.tracked(h64(buffer))) return;
+    auto it = d.route.twinCmds.find(h64(cb));
+    if (it != d.route.twinCmds.end()) it->second.uses.uses.push_back({bufferKey(h64(buffer)), use});
+}
+// A write of [off, off+size) into a buffer: all of it, or part.
+Use bufWriteUseLocked(const DeviceState& d, VkBuffer buffer, VkDeviceSize off, VkDeviceSize size) {
+    return bufferWrite(d.mirror.bufferSize(h64(buffer)), off, size) == BufWrite::Whole ? Use::Write : Use::Modify;
+}
 void noteUnknownLocked(DeviceState& d, VkCommandBuffer cb) {
     auto it = d.route.twinCmds.find(h64(cb));
     if (it != d.route.twinCmds.end()) it->second.uses.unknownWrites = true;
@@ -461,12 +475,22 @@ Use clearUseLocked(const DeviceState& d, VkImage image, uint32_t n, const VkImag
 }
 
 // The twin's images and memory the game did not free (vkDestroyDevice; the twin is idle). Under m.
-void destroyContent(DeviceState& d) {
-    if (!d.twinDev.device) return;
-    for (auto& [g, i] : d.mirror.images) d.route.twin.DestroyImage(d.twinDev.device, reinterpret_cast<VkImage>(i.twin), nullptr);
+void freeHostPages(void* base, VkDeviceSize bytes);
+// Shared host pages the game did not free are returned in `pages`, to be unmapped after the
+// game's device is gone (its allocations still import them until then).
+void destroyContent(DeviceState& d, std::vector<std::pair<void*, VkDeviceSize>>& pages) {
     for (auto& [g, m] : d.mirror.memory)
-        d.route.twin.FreeMemory(d.twinDev.device, reinterpret_cast<VkDeviceMemory>(m.twin), nullptr);
+        if (m.shared) pages.emplace_back(m.host, m.hostSize);
+    if (d.twinDev.device) {
+        for (auto& [g, i] : d.mirror.images)
+            d.route.twin.DestroyImage(d.twinDev.device, reinterpret_cast<VkImage>(i.twin), nullptr);
+        for (auto& [g, b] : d.mirror.buffers)
+            d.route.twin.DestroyBuffer(d.twinDev.device, reinterpret_cast<VkBuffer>(b.twin), nullptr);
+        for (auto& [g, m] : d.mirror.memory)
+            d.route.twin.FreeMemory(d.twinDev.device, reinterpret_cast<VkDeviceMemory>(m.twin), nullptr);
+    }
     d.mirror.images.clear();
+    d.mirror.buffers.clear();
     d.mirror.memory.clear();
     d.mirror.swap.clear();
 }
@@ -1755,6 +1779,24 @@ void logDevice(const InstanceState& inst, VkPhysicalDevice pd, const VkDeviceCre
     emit(l);
 }
 
+// The host import alignment both GPUs accept (VK_EXT_external_memory_host), at
+// least a page; 0 when either GPU does not say (no sharing then).
+VkDeviceSize hostImportAlign(const InstanceState& inst, VkPhysicalDevice gamePd, const DeviceState& d) {
+    if (!inst.next.GetPhysicalDeviceProperties2 || d.twin.twinIndex >= d.physicalDevices.size()) return 0;
+    auto alignOf = [&](VkPhysicalDevice pd) -> VkDeviceSize {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT h{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &h};
+        inst.next.GetPhysicalDeviceProperties2(pd, &p);
+        return h.minImportedHostPointerAlignment;
+    };
+    const VkDeviceSize a = std::max(alignOf(gamePd), alignOf(d.physicalDevices[d.twin.twinIndex]));
+    // core/platform/host_memory.h hands out blocks at this alignment; a larger one would need padding
+    const VkDeviceSize block = o2g::core::platform::allocationAlignment();
+    const VkDeviceSize page = o2g::core::platform::pageSize();
+    if (!a || (a & (a - 1)) || a > block || !page || (page & (page - 1))) return 0;
+    return std::max(a, page);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
                                             const VkAllocationCallbacks* pAllocator, VkDevice* pDevice) {
     auto* chain = findLinkInfo<VkLayerDeviceCreateInfo>(pCreateInfo ? pCreateInfo->pNext : nullptr,
@@ -1885,7 +1927,11 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
             else {
                 inst->next.GetPhysicalDeviceMemoryProperties(physicalDevice, &d->gameMemory);
                 d->content = true;
-                d->contentNote = "on: clear, copy and barriers replayed on GPU1";
+                d->hostAlign = hostImportAlign(*inst, physicalDevice, *d);
+                d->hostShare = d->hostAlign && d->linkExtOnGame && d->next.GetMemoryHostPointerPropertiesEXT &&
+                               d->route.twin.GetMemoryHostPointerPropertiesEXT;
+                d->contentNote = d->hostShare ? "on: replayed on GPU1; host memory shared"
+                                              : "on: replayed on GPU1; host memory not shared";
             }
         } else {
             d->contentNote = "off: no OPEN2GPU_AFR_CONTENT=1";
@@ -1912,6 +1958,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCall
         gDevices.erase(it);
     }
     if (d->active) gActiveDevices--;
+    std::vector<std::pair<void*, VkDeviceSize>> pages;  // shared host pages the game did not free
     {
         std::lock_guard sl(d->route.submit);  // lock order: submit, then m
         std::lock_guard lk(d->m);
@@ -1922,10 +1969,11 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCall
             std::lock_guard tl(gTeardownLock);
             gLastTeardown = steps;
         }
-        destroyContent(*d);  // the twin's images and memory the game left
-        destroyTwin(*d);     // after the layer's own objects; then the game's device
+        destroyContent(*d, pages);  // the twin's images, buffers and memory the game left
+        destroyTwin(*d);            // after the layer's own objects; then the game's device
     }
     if (d->next.DestroyDevice) d->next.DestroyDevice(device, pAllocator);
+    for (auto& [p, n] : pages) freeHostPages(p, n);
 }
 
 // ---- hooks (active devices only; each one calls down with the same arguments) --
@@ -3040,6 +3088,7 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
     if (!d) return notForwarded();
     d->next.CmdPipelineBarrier(cb, s0, s1, dep, nm, mb, nb, bb, ni, ib);
     std::vector<VkImageMemoryBarrier> tb(ib, ib + ni);
+    std::vector<VkBufferMemoryBarrier> tbb(bb, bb + nb);
     VkCommandBuffer tw;
     {
         std::lock_guard lk(d->m);
@@ -3048,9 +3097,15 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
         tw = okTwinLocked(*d, cb);
         if (!tw) return;
         std::string why;
-        if (nb) why = "vkCmdPipelineBarrier: a buffer barrier (buffers are not mirrored)";
         for (uint32_t i = 0; i < nm && why.empty(); ++i)
             if (mb[i].pNext) why = "vkCmdPipelineBarrier: a struct chained to a memory barrier";
+        for (uint32_t i = 0; i < nb && why.empty(); ++i) {
+            if (tbb[i].pNext) why = "vkCmdPipelineBarrier: a struct chained to a buffer barrier";
+            else if (!barrierOk(tbb[i].srcQueueFamilyIndex, tbb[i].dstQueueFamilyIndex))
+                why = "vkCmdPipelineBarrier: a queue family ownership transfer";
+            else if (uint64_t t = d->mirror.buffer(h64(tbb[i].buffer), why)) tbb[i].buffer = reinterpret_cast<VkBuffer>(t);
+            else why = "vkCmdPipelineBarrier: " + why;
+        }
         for (uint32_t i = 0; i < ni && why.empty(); ++i) {
             if (tb[i].pNext) why = "vkCmdPipelineBarrier: a struct chained to an image barrier";
             else if (!barrierOk(tb[i].srcQueueFamilyIndex, tb[i].dstQueueFamilyIndex))
@@ -3061,7 +3116,7 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
         if (!why.empty()) return blockTwinLocked(*d, cb, why);
         d->cmdsReplayed++;
     }
-    d->route.twin.CmdPipelineBarrier(tw, s0, s1, dep, nm, mb, 0, nullptr, ni, tb.data());
+    d->route.twin.CmdPipelineBarrier(tw, s0, s1, dep, nm, mb, nb, tbb.data(), ni, tb.data());
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo* di) {
@@ -3070,6 +3125,8 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDepen
     d->next.CmdPipelineBarrier2(cb, di);  // the 1.3 name, or the KHR one (DeviceDispatch::fill)
     if (!di) return;
     std::vector<VkImageMemoryBarrier2> tb(di->pImageMemoryBarriers, di->pImageMemoryBarriers + di->imageMemoryBarrierCount);
+    std::vector<VkBufferMemoryBarrier2> tbb(di->pBufferMemoryBarriers,
+                                           di->pBufferMemoryBarriers + di->bufferMemoryBarrierCount);
     VkCommandBuffer tw;
     {
         std::lock_guard lk(d->m);
@@ -3079,9 +3136,16 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDepen
         if (!tw) return;
         std::string why;
         if (di->pNext) why = "vkCmdPipelineBarrier2: a struct chained to the dependency info";
-        else if (di->bufferMemoryBarrierCount) why = "vkCmdPipelineBarrier2: a buffer barrier (buffers are not mirrored)";
         for (uint32_t i = 0; i < di->memoryBarrierCount && why.empty(); ++i)
             if (di->pMemoryBarriers[i].pNext) why = "vkCmdPipelineBarrier2: a struct chained to a memory barrier";
+        for (auto& b : tbb) {
+            if (!why.empty()) break;
+            if (b.pNext) why = "vkCmdPipelineBarrier2: a struct chained to a buffer barrier";
+            else if (!barrierOk(b.srcQueueFamilyIndex, b.dstQueueFamilyIndex))
+                why = "vkCmdPipelineBarrier2: a queue family ownership transfer";
+            else if (uint64_t t = d->mirror.buffer(h64(b.buffer), why)) b.buffer = reinterpret_cast<VkBuffer>(t);
+            else why = "vkCmdPipelineBarrier2: " + why;
+        }
         for (auto& b : tb) {
             if (!why.empty()) break;
             if (b.pNext) why = "vkCmdPipelineBarrier2: a struct chained to an image barrier";
@@ -3095,6 +3159,7 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDepen
     }
     VkDependencyInfo t = *di;
     t.pImageMemoryBarriers = tb.data();
+    t.pBufferMemoryBarriers = tbb.data();
     d->route.twin.CmdPipelineBarrier2(tw, &t);
 }
 
@@ -3142,31 +3207,125 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImage
                                n, regions);
 }
 
-// Not recorded on GPU1 (buffers have no twins), but what they do to images is known:
-// a read-back reads its image, an upload writes part of its image.
+// Buffer commands (build-order step 2). A GPU write into shared host memory is a read-back:
+// it blocks the twin, as read-backs stay on GPU0 by design (GPU0 has every frame's contents).
+constexpr const char* kHostWrite = ": a write into host memory (a read-back) stays on GPU0";
+
 VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout layout, VkBuffer buf,
                                                 uint32_t n, const VkBufferImageCopy* regions) {
     auto d = findDevice(keyOf(cb));
     if (!d) return notForwarded();
+    d->next.CmdCopyImageToBuffer(cb, src, layout, buf, n, regions);
+    VkCommandBuffer tw;
+    uint64_t ti, tb;
     {
         std::lock_guard lk(d->m);
         noteUseLocked(*d, cb, src, Use::Read);
-        blockTwinLocked(*d, cb, "vkCmdCopyImageToBuffer is not recorded on GPU1");
+        noteBufUseLocked(*d, cb, buf, Use::Modify);
+        tw = okTwinLocked(*d, cb);
+        if (!tw) return;
+        if (d->mirror.inHostMemory(h64(buf)))
+            return blockTwinLocked(*d, cb, std::string("vkCmdCopyImageToBuffer") + kHostWrite);
+        std::string why;
+        ti = d->mirror.image(h64(src), why);
+        tb = ti ? d->mirror.buffer(h64(buf), why) : 0;
+        if (!tb) return blockTwinLocked(*d, cb, "vkCmdCopyImageToBuffer: " + why);
+        d->cmdsReplayed++;
     }
-    reinterpret_cast<PFN_vkCmdCopyImageToBuffer>(d->cmdNext[kCmd_vkCmdCopyImageToBuffer].load())(cb, src, layout, buf, n,
-                                                                                                regions);
+    d->route.twin.CmdCopyImageToBuffer(tw, reinterpret_cast<VkImage>(ti), layout, reinterpret_cast<VkBuffer>(tb), n,
+                                       regions);
 }
+
 VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout layout,
                                                 uint32_t n, const VkBufferImageCopy* regions) {
     auto d = findDevice(keyOf(cb));
     if (!d) return notForwarded();
+    d->next.CmdCopyBufferToImage(cb, buf, dst, layout, n, regions);
+    VkCommandBuffer tw;
+    uint64_t tb, ti;
     {
         std::lock_guard lk(d->m);
+        noteBufUseLocked(*d, cb, buf, Use::Read);
         noteUseLocked(*d, cb, dst, Use::Modify);
-        blockTwinLocked(*d, cb, "vkCmdCopyBufferToImage is not recorded on GPU1");
+        tw = okTwinLocked(*d, cb);
+        if (!tw) return;
+        std::string why;
+        tb = d->mirror.buffer(h64(buf), why);
+        ti = tb ? d->mirror.image(h64(dst), why) : 0;
+        if (!ti) return blockTwinLocked(*d, cb, "vkCmdCopyBufferToImage: " + why);
+        d->cmdsReplayed++;
     }
-    reinterpret_cast<PFN_vkCmdCopyBufferToImage>(d->cmdNext[kCmd_vkCmdCopyBufferToImage].load())(cb, buf, dst, layout, n,
-                                                                                                regions);
+    d->route.twin.CmdCopyBufferToImage(tw, reinterpret_cast<VkBuffer>(tb), reinterpret_cast<VkImage>(ti), layout, n,
+                                       regions);
+}
+
+VKAPI_ATTR void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n,
+                                         const VkBufferCopy* regions) {
+    auto d = findDevice(keyOf(cb));
+    if (!d) return notForwarded();
+    d->next.CmdCopyBuffer(cb, src, dst, n, regions);
+    VkCommandBuffer tw;
+    uint64_t ts, td;
+    {
+        std::lock_guard lk(d->m);
+        noteBufUseLocked(*d, cb, src, Use::Read);
+        Use w = Use::Modify;
+        for (uint32_t i = 0; i < n && regions; ++i)
+            if (bufWriteUseLocked(*d, dst, regions[i].dstOffset, regions[i].size) == Use::Write) w = Use::Write;
+        noteBufUseLocked(*d, cb, dst, w);
+        tw = okTwinLocked(*d, cb);
+        if (!tw) return;
+        if (d->mirror.inHostMemory(h64(dst))) return blockTwinLocked(*d, cb, std::string("vkCmdCopyBuffer") + kHostWrite);
+        std::string why;
+        ts = d->mirror.buffer(h64(src), why);
+        td = ts ? d->mirror.buffer(h64(dst), why) : 0;
+        if (!td) return blockTwinLocked(*d, cb, "vkCmdCopyBuffer: " + why);
+        d->cmdsReplayed++;
+    }
+    d->route.twin.CmdCopyBuffer(tw, reinterpret_cast<VkBuffer>(ts), reinterpret_cast<VkBuffer>(td), n, regions);
+}
+
+VKAPI_ATTR void VKAPI_CALL CmdUpdateBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size,
+                                           const void* data) {
+    auto d = findDevice(keyOf(cb));
+    if (!d) return notForwarded();
+    d->next.CmdUpdateBuffer(cb, dst, off, size, data);  // the bytes are inline: the twin records the same ones
+    VkCommandBuffer tw;
+    uint64_t td;
+    {
+        std::lock_guard lk(d->m);
+        noteBufUseLocked(*d, cb, dst, bufWriteUseLocked(*d, dst, off, size));
+        tw = okTwinLocked(*d, cb);
+        if (!tw) return;
+        if (d->mirror.inHostMemory(h64(dst)))
+            return blockTwinLocked(*d, cb, std::string("vkCmdUpdateBuffer") + kHostWrite);
+        std::string why;
+        td = d->mirror.buffer(h64(dst), why);
+        if (!td) return blockTwinLocked(*d, cb, "vkCmdUpdateBuffer: " + why);
+        d->cmdsReplayed++;
+    }
+    d->route.twin.CmdUpdateBuffer(tw, reinterpret_cast<VkBuffer>(td), off, size, data);
+}
+
+VKAPI_ATTR void VKAPI_CALL CmdFillBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size,
+                                         uint32_t value) {
+    auto d = findDevice(keyOf(cb));
+    if (!d) return notForwarded();
+    d->next.CmdFillBuffer(cb, dst, off, size, value);
+    VkCommandBuffer tw;
+    uint64_t td;
+    {
+        std::lock_guard lk(d->m);
+        noteBufUseLocked(*d, cb, dst, bufWriteUseLocked(*d, dst, off, size));
+        tw = okTwinLocked(*d, cb);
+        if (!tw) return;
+        if (d->mirror.inHostMemory(h64(dst))) return blockTwinLocked(*d, cb, std::string("vkCmdFillBuffer") + kHostWrite);
+        std::string why;
+        td = d->mirror.buffer(h64(dst), why);
+        if (!td) return blockTwinLocked(*d, cb, "vkCmdFillBuffer: " + why);
+        d->cmdsReplayed++;
+    }
+    d->route.twin.CmdFillBuffer(tw, reinterpret_cast<VkBuffer>(td), off, size, value);
 }
 
 // Images and their memory get a twin when the game makes them; the game's
@@ -3214,10 +3373,70 @@ VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, const Vk
     d->next.DestroyImage(device, image, pAllocator);
 }
 
+// Pages of a shared allocation (core/platform/host_memory.h), after every import of them is freed.
+void freeHostPages(void* base, VkDeviceSize bytes) {
+    o2g::core::platform::HostMemory m{base, size_t(bytes), false};
+    o2g::core::platform::freeHostMemory(m);
+}
+
+// Shared host memory: the layer's pages imported into the game's device (the game's
+// allocation) and into the twin. False when either import cannot be made; nothing is left
+// allocated then, and the caller allocates as the game asked.
+bool allocShared(DeviceState& d, VkDevice device, const VkMemoryAllocateInfo* ai, const VkAllocationCallbacks* pAllocator,
+                 VkDeviceMemory* pMem, VkDeviceMemory& twin, void*& pages, VkDeviceSize& pageBytes, uint32_t& twinType) {
+    const uint32_t gi = ai->memoryTypeIndex;
+    if (!d.hostShare || ai->pNext || !shareableType(d.gameMemory, gi)) return false;
+    const int32_t tt = twinMemoryType(d.gameMemory, gi, d.twinMemory);
+    pageBytes = hostShareSize(ai->allocationSize, d.hostAlign);
+    if (tt < 0 || !pageBytes) return false;
+    o2g::core::platform::HostMemory hm = o2g::core::platform::allocHostMemory(size_t(pageBytes));
+    if (!hm || hm.bytes != pageBytes) {
+        o2g::core::platform::freeHostMemory(hm);
+        return false;
+    }
+    pages = hm.base;
+    constexpr auto kHost = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    VkMemoryHostPointerPropertiesEXT pg{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    VkMemoryHostPointerPropertiesEXT pt{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    bool ok = d.next.GetMemoryHostPointerPropertiesEXT(device, kHost, pages, &pg) == VK_SUCCESS &&
+              d.route.twin.GetMemoryHostPointerPropertiesEXT(d.twinDev.device, kHost, pages, &pt) == VK_SUCCESS &&
+              gi < 32 && (pg.memoryTypeBits & (1u << gi)) && (pt.memoryTypeBits & (1u << uint32_t(tt)));
+    VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, kHost, pages};
+    VkMemoryAllocateInfo gai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, pageBytes, gi};
+    ok = ok && d.next.AllocateMemory(device, &gai, pAllocator, pMem) == VK_SUCCESS;
+    if (!ok) {
+        freeHostPages(pages, pageBytes);
+        return false;
+    }
+    VkMemoryAllocateInfo tai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, pageBytes, uint32_t(tt)};
+    if (d.route.twin.AllocateMemory(d.twinDev.device, &tai, nullptr, &twin) != VK_SUCCESS) {
+        d.next.FreeMemory(device, *pMem, pAllocator);
+        *pMem = VK_NULL_HANDLE;
+        freeHostPages(pages, pageBytes);
+        return false;
+    }
+    twinType = uint32_t(tt);
+    return true;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* ai,
                                               const VkAllocationCallbacks* pAllocator, VkDeviceMemory* pMem) {
     auto d = findDevice(keyOf(device));
     if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    if (ai && pMem && d->content) {
+        VkDeviceMemory t = VK_NULL_HANDLE;
+        void* pages = nullptr;
+        VkDeviceSize bytes = 0;
+        uint32_t tt = 0;
+        if (allocShared(*d, device, ai, pAllocator, pMem, t, pages, bytes, tt)) {
+            std::lock_guard lk(d->m);
+            ContentBook::Memory m{h64(t), bytes, tt, false};
+            m.shared = true, m.host = pages, m.hostSize = bytes;
+            d->mirror.memory[h64(*pMem)] = m;
+            d->mirror.memoryShared++;
+            return VK_SUCCESS;
+        }
+    }
     VkResult r = d->next.AllocateMemory(device, ai, pAllocator, pMem);
     if (r != VK_SUCCESS || !ai) return r;
     // Memory the CPU can see gets no twin: its bytes come from the CPU, which the slice does not
@@ -3247,16 +3466,20 @@ VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice device, VkDeviceMemory mem, const
     auto d = findDevice(keyOf(device));
     if (!d) return notForwarded();
     uint64_t t = 0;
+    void* pages = nullptr;
+    VkDeviceSize bytes = 0;
     {
         std::lock_guard lk(d->m);
         auto it = d->mirror.memory.find(h64(mem));
         if (it != d->mirror.memory.end()) {
             t = it->second.twin;
+            if (it->second.shared) pages = it->second.host, bytes = it->second.hostSize;
             d->mirror.memory.erase(it);
         }
     }
     if (t) d->route.twin.FreeMemory(d->twinDev.device, reinterpret_cast<VkDeviceMemory>(t), nullptr);
     d->next.FreeMemory(device, mem, pAllocator);
+    freeHostPages(pages, bytes);  // no device imports them any more
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice device, VkImage image, VkDeviceMemory mem, VkDeviceSize off) {
@@ -3295,7 +3518,85 @@ VKAPI_ATTR VkResult VKAPI_CALL MapMemory(VkDevice device, VkDeviceMemory mem, Vk
     VkResult r = d->next.MapMemory(device, mem, off, size, flags, pp);
     std::lock_guard lk(d->m);
     auto it = d->mirror.memory.find(h64(mem));
-    if (it != d->mirror.memory.end()) it->second.mapped = true;  // from now on its images stay on GPU0
+    // from now on its images and buffers stay on GPU0, unless both GPUs share its pages
+    if (it != d->mirror.memory.end() && !it->second.shared) it->second.mapped = true;
+    return r;
+}
+
+// Buffers get a twin when the game makes them. With shared host memory on, every game buffer
+// (and its twin) may be bound to imported host memory, which needs the handle type at creation.
+VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreateInfo* ci,
+                                            const VkAllocationCallbacks* pAllocator, VkBuffer* pBuffer) {
+    auto d = findDevice(keyOf(device));
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    if (!ci || !d->content) return d->next.CreateBuffer(device, ci, pAllocator, pBuffer);
+    VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, ci->pNext,
+                                         VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+    bool hasExt = false;
+    for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p; p = p->pNext)
+        hasExt = hasExt || p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    VkBufferCreateInfo gci = *ci;
+    if (d->hostShare && !hasExt) gci.pNext = &ext;
+    VkResult r = d->next.CreateBuffer(device, &gci, pAllocator, pBuffer);
+    if (r != VK_SUCCESS) return r;
+    // a plain buffer (no sparse, protected or capture-replay flags, nothing chained by the game)
+    VkBuffer t = VK_NULL_HANDLE;
+    const bool plain = !ci->pNext && ci->flags == 0;
+    if (plain && d->route.twin.CreateBuffer(d->twinDev.device, &gci, nullptr, &t) != VK_SUCCESS) t = VK_NULL_HANDLE;
+    std::lock_guard lk(d->m);
+    if (t) {
+        ContentBook::Buffer& b = d->mirror.buffers[h64(*pBuffer)];
+        b = ContentBook::Buffer{h64(t), 0, false, ci->size};
+        d->mirror.buffersMirrored++;
+    } else {
+        d->mirror.buffersNotMirrored++;
+    }
+    return r;
+}
+
+VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks* pAllocator) {
+    auto d = findDevice(keyOf(device));
+    if (!d) return notForwarded();
+    uint64_t t = 0;
+    {
+        std::lock_guard lk(d->m);
+        auto it = d->mirror.buffers.find(h64(buffer));
+        if (it != d->mirror.buffers.end()) {
+            t = it->second.twin;
+            d->mirror.buffers.erase(it);
+            d->track.forget(bufferKey(h64(buffer)));
+        }
+    }
+    // as for images: a GPU1 frame's use ends before the game's fence or semaphore for that frame
+    if (t) d->route.twin.DestroyBuffer(d->twinDev.device, reinterpret_cast<VkBuffer>(t), nullptr);
+    d->next.DestroyBuffer(device, buffer, pAllocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL BindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory mem, VkDeviceSize off) {
+    auto d = findDevice(keyOf(device));
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    VkResult r = d->next.BindBufferMemory(device, buffer, mem, off);
+    if (r != VK_SUCCESS) return r;
+    uint64_t tb = 0, tm = 0;
+    VkDeviceSize size = 0;
+    uint32_t type = 0;
+    {
+        std::lock_guard lk(d->m);
+        auto b = d->mirror.buffers.find(h64(buffer));
+        auto m = d->mirror.memory.find(h64(mem));
+        if (b == d->mirror.buffers.end() || m == d->mirror.memory.end()) return r;
+        b->second.memory = h64(mem);
+        tb = b->second.twin, tm = m->second.twin, size = m->second.size, type = m->second.type;
+    }
+    VkMemoryRequirements req{};
+    d->route.twin.GetBufferMemoryRequirements(d->twinDev.device, reinterpret_cast<VkBuffer>(tb), &req);
+    const bool fits = off <= size && req.size <= size - off && req.alignment && off % req.alignment == 0 &&
+                      type < 32 && (req.memoryTypeBits & (1u << type));
+    const bool bound = fits && d->route.twin.BindBufferMemory(d->twinDev.device, reinterpret_cast<VkBuffer>(tb),
+                                                              reinterpret_cast<VkDeviceMemory>(tm), off) == VK_SUCCESS;
+    std::lock_guard lk(d->m);
+    auto b = d->mirror.buffers.find(h64(buffer));
+    if (b != d->mirror.buffers.end()) b->second.bound = bound;
     return r;
 }
 
@@ -3318,6 +3619,12 @@ PFN_vkVoidFunction contentHook(const char* n) {
         {"vkFreeMemory", FN(FreeMemory)},
         {"vkBindImageMemory", FN(BindImageMemory)},
         {"vkMapMemory", FN(MapMemory)},
+        {"vkCmdCopyBuffer", FN(CmdCopyBuffer)},
+        {"vkCmdUpdateBuffer", FN(CmdUpdateBuffer)},
+        {"vkCmdFillBuffer", FN(CmdFillBuffer)},
+        {"vkCreateBuffer", FN(CreateBuffer)},
+        {"vkDestroyBuffer", FN(DestroyBuffer)},
+        {"vkBindBufferMemory", FN(BindBufferMemory)},
     };
     for (const E& e : hooks)
         if (!std::strcmp(n, e.name)) return e.fn;
@@ -3570,6 +3877,10 @@ O2G_LAYER_EXPORT int o2gAfrLayerContentInfo(void* device, O2gAfrContentInfo* out
     out->liveTwinImages = d->mirror.images.size();
     out->liveTwinMemory = d->mirror.memory.size();
     std::strncpy(out->note, d->contentNote.c_str(), sizeof out->note - 1);
+    out->buffersMirrored = d->mirror.buffersMirrored;
+    out->buffersNotMirrored = d->mirror.buffersNotMirrored;
+    out->memoryShared = d->mirror.memoryShared;
+    out->liveTwinBuffers = d->mirror.buffers.size();
     return 0;
 }
 
@@ -3590,8 +3901,11 @@ O2G_LAYER_EXPORT int o2gAfrLayerFrameInfo(void* device, O2gAfrFrameInfo* out) {
     out->warmupBroadcasts = rt.warmupBroadcasts;
     out->staleGpu1 = rt.staleGpu1;
     out->staleGpu0 = rt.staleGpu0;
-    out->imagesTracked = d->track.tracked();
-    out->imagesKept = d->track.keptCount();
+    auto img = [](uint64_t k) { return !isBufferKey(k); };
+    out->imagesTracked = d->track.tracked(img);
+    out->imagesKept = d->track.keptCount(img);
+    out->buffersTracked = d->track.tracked(isBufferKey);
+    out->buffersKept = d->track.keptCount(isBufferKey);
     return 0;
 }
 

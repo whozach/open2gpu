@@ -6,7 +6,7 @@
 //                   [--frames=600] [--ramp-s=2] [--ramp-fps=10] [--surface=xcb|headless]
 //                   [--width=1280] [--height=720] [--pci=0000:01:00.0] [--check-every=30]
 //                   [--out=<folder>] [--preflight] [--content] [--check-all] [--lookup=<vkCommand>]
-//                   [--scene=clear|copy|upload|staged|split] [--upload-every=6]
+//                   [--scene=clear|copy|upload|staged|split|buffer|buffer-readback] [--upload-every=6]
 //
 // Per frame: acquire, clear the swapchain image to a colour that encodes the
 // frame number, submit (signalling a timeline semaphore unless --no-timeline),
@@ -32,7 +32,13 @@
 // updates the asset from a host buffer (vkCmdCopyBufferToImage, which the
 // layer does not record on GPU1). --scene=split is --scene=copy in two
 // submits per frame: the clear of the offscreen image, then the copy (and
-// the read-back, if any) with the frame's semaphores and fence.
+// the read-back, if any) with the frame's semaphores and fence. --scene=buffer
+// keeps the asset in a device-local buffer B: each update fills buffer A with
+// the colour (or, every second update, writes its first 64 KiB with
+// vkCmdUpdateBuffer and fills the rest), copies A into B, and every frame
+// copies B into the swapchain image (vkCmdCopyBufferToImage).
+// --scene=buffer-readback also copies B into a host buffer in each update (a
+// read-back, which the layer keeps on GPU0).
 //
 // Safety (decided before the Vulkan loader is loaded, see probe_logic.h):
 // - the layer's variables are set by the probe for itself only, from --afr and
@@ -466,6 +472,9 @@ void run(const Args& a, Report& r) {
     DFN(vkBindBufferMemory);
     DFN(vkMapMemory);
     DFN(vkUnmapMemory);
+    DFN(vkCmdCopyBuffer);
+    DFN(vkCmdFillBuffer);
+    DFN(vkCmdUpdateBuffer);
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(vk.dev, uint32_t(family), 0, &queue);
 
@@ -489,6 +498,8 @@ void run(const Args& a, Report& r) {
     VkBuffer stage[kSlots] = {};        // staged: the host buffer an update copies from
     VkDeviceMemory stageMem[kSlots] = {};
     void* stagePtr[kSlots] = {};
+    VkBuffer bufA = VK_NULL_HANDLE, bufB = VK_NULL_HANDLE, bufHost = VK_NULL_HANDLE;  // buffer scenes
+    VkDeviceMemory bufAMem = VK_NULL_HANDLE, bufBMem = VK_NULL_HANDLE, bufHostMem = VK_NULL_HANDLE;
     std::vector<VkSemaphore> done;
     auto teardown = [&]() {
         if (!lost) {
@@ -508,6 +519,10 @@ void run(const Args& a, Report& r) {
             if (stage[s]) vkDestroyBuffer(vk.dev, stage[s], nullptr);
             if (stageMem[s]) vkFreeMemory(vk.dev, stageMem[s], nullptr);
         }
+        for (VkBuffer b : {bufA, bufB, bufHost})
+            if (b) vkDestroyBuffer(vk.dev, b, nullptr);
+        for (VkDeviceMemory m : {bufAMem, bufBMem, bufHostMem})
+            if (m) vkFreeMemory(vk.dev, m, nullptr);
         if (assetImg) vkDestroyImage(vk.dev, assetImg, nullptr);
         if (assetMem) vkFreeMemory(vk.dev, assetMem, nullptr);
         for (VkSemaphore s : done) vkDestroySemaphore(vk.dev, s, nullptr);
@@ -571,8 +586,9 @@ void run(const Args& a, Report& r) {
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = kSlots;
     if (!okOr(r, vkAllocateCommandBuffers(vk.dev, &cai, cbs), "vkAllocateCommandBuffers", lost)) return teardown();
-    const bool asset = hasAsset(a.scene), split = a.scene == "split";
-    if ((asset || split) && !okOr(r, vkAllocateCommandBuffers(vk.dev, &cai, cbs2), "vkAllocateCommandBuffers", lost))
+    const bool asset = hasAsset(a.scene), split = a.scene == "split", bufScene = isBufferScene(a.scene);
+    if ((asset || split || bufScene) &&
+        !okOr(r, vkAllocateCommandBuffers(vk.dev, &cai, cbs2), "vkAllocateCommandBuffers", lost))
         return teardown();
     VkSemaphoreCreateInfo bsci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
@@ -675,6 +691,32 @@ void run(const Args& a, Report& r) {
                 !okOr(r, vkMapMemory(vk.dev, stageMem[s], 0, VK_WHOLE_SIZE, 0, &stagePtr[s]), "vkMapMemory", lost))
                 return teardown();
         }
+    // buffer scenes: A and B device-local (the image's size), a small host buffer for the read-back
+    auto makeBuffer = [&](VkBuffer& b, VkDeviceMemory& m, VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = size;
+        bci.usage = usage;
+        if (!okOr(r, vkCreateBuffer(vk.dev, &bci, nullptr, &b), "vkCreateBuffer", lost)) return false;
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(vk.dev, b, &req);
+        const VkMemoryPropertyFlags want = host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                                                : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        int type = -1;
+        for (uint32_t t = 0; t < mp.memoryTypeCount && type < 0; ++t)
+            if ((req.memoryTypeBits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & want) == want) type = int(t);
+        if (type < 0) return r.fail(kVulkanError, "no memory type for a scene buffer"), false;
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = uint32_t(type);
+        return okOr(r, vkAllocateMemory(vk.dev, &mai, nullptr, &m), "vkAllocateMemory", lost) &&
+               okOr(r, vkBindBufferMemory(vk.dev, b, m, 0), "vkBindBufferMemory", lost);
+    };
+    constexpr VkBufferUsageFlags kXfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (bufScene && (!makeBuffer(bufA, bufAMem, imageBytes, kXfer, false) ||
+                     !makeBuffer(bufB, bufBMem, imageBytes, kXfer, false)))
+        return teardown();
+    if (a.scene == "buffer-readback" && !makeBuffer(bufHost, bufHostMem, 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true))
+        return teardown();
     const bool bgra = fmt.format == VK_FORMAT_B8G8R8A8_UNORM;
     auto verify = [&](int slot) {
         int f = pendingCheck[slot];
@@ -764,6 +806,48 @@ void run(const Args& a, Report& r) {
         };
         // a submit of its own before the frame's: the asset's update, or a split frame's first half
         VkCommandBuffer first = VK_NULL_HANDLE;
+        auto bufBarrier = [&](VkCommandBuffer b, VkBuffer buf, VkAccessFlags src, VkAccessFlags dst) {
+            VkBufferMemoryBarrier bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            bb.srcAccessMask = src;
+            bb.dstAccessMask = dst;
+            bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bb.buffer = buf;
+            bb.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(b, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &bb, 0,
+                                 nullptr);
+        };
+        if (bufScene && f % a.uploadEvery == 0) {  // the buffer asset's update, in a submit of its own
+            first = cbs2[slot];
+            if (!okOr(r, vkResetCommandBuffer(first, 0), "vkResetCommandBuffer", lost) ||
+                !okOr(r, vkBeginCommandBuffer(first, &bi), "vkBeginCommandBuffer", lost))
+                break;
+            uint8_t px[4];
+            pixelBytes(colourOf(uint64_t(f)), bgra, px);
+            uint32_t word;
+            std::memcpy(&word, px, 4);
+            constexpr VkDeviceSize kUpd = 65536;  // vkCmdUpdateBuffer's limit
+            if ((f / a.uploadEvery) % 2 == 0 || imageBytes <= kUpd) {
+                vkCmdFillBuffer(first, bufA, 0, VK_WHOLE_SIZE, word);
+            } else {
+                std::vector<uint32_t> words(kUpd / 4, word);
+                vkCmdUpdateBuffer(first, bufA, 0, kUpd, words.data());
+                vkCmdFillBuffer(first, bufA, kUpd, VK_WHOLE_SIZE, word);
+            }
+            bufBarrier(first, bufA, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy bc{0, 0, imageBytes};
+            vkCmdCopyBuffer(first, bufA, bufB, 1, &bc);
+            bufBarrier(first, bufB, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            if (bufHost) {  // a read-back of B's first texel
+                VkBufferCopy rc{0, 0, 4};
+                vkCmdCopyBuffer(first, bufB, bufHost, 1, &rc);
+            }
+            if (!okOr(r, vkEndCommandBuffer(first), "vkEndCommandBuffer", lost)) break;
+            VkSubmitInfo fsi{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            fsi.commandBufferCount = 1;
+            fsi.pCommandBuffers = &first;
+            if (!okOr(r, vkQueueSubmit(queue, 1, &fsi, VK_NULL_HANDLE), "vkQueueSubmit", lost)) break;
+            r.extraSubmits++;
+        }
         if ((asset && f % a.uploadEvery == 0) || split) {
             first = cbs2[slot];
             if (!okOr(r, vkResetCommandBuffer(first, 0), "vkResetCommandBuffer", lost) ||
@@ -796,6 +880,13 @@ void run(const Args& a, Report& r) {
         VkImage img = images[idx];
         if (a.scene == "clear") {
             clearTo(cb, img, uint64_t(f));
+        } else if (bufScene) {  // buffer B -> the swapchain image
+            barrier(cb, img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkBufferImageCopy reg{};
+            reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            reg.imageExtent = {ext.width, ext.height, 1};
+            vkCmdCopyBufferToImage(cb, bufB, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
         } else {  // an offscreen image or the asset -> the swapchain image
             const VkImage src = asset ? assetImg : off[slot];
             if (a.scene == "copy") {

@@ -121,6 +121,10 @@ typedef struct O2gAfrContentInfo {
     uint64_t liveTwinImages;     // twin images and allocations that exist now
     uint64_t liveTwinMemory;
     char note[160];              // why it is off; or "on: ..." and the first command that blocked a twin
+    uint64_t buffersMirrored;    // game buffers that got a twin (build-order step 2)
+    uint64_t buffersNotMirrored;
+    uint64_t memoryShared;       // game allocations in host pages shared by both devices (of them, also in liveTwinMemory)
+    uint64_t liveTwinBuffers;
 } O2gAfrContentInfo;
 
 typedef int (*PFN_o2gAfrLayerContentInfo)(void* device, O2gAfrContentInfo* out);
@@ -141,6 +145,8 @@ typedef struct O2gAfrFrameInfo {
     uint64_t staleGpu0;           // submits that read on GPU0 an image only GPU1 had (no copy-across yet)
     uint64_t imagesTracked;       // twin images the layer follows
     uint64_t imagesKept;          // of them, seen holding contents across frames
+    uint64_t buffersTracked;      // twin buffers in device memory the layer follows
+    uint64_t buffersKept;         // of them, seen holding contents across frames
 } O2gAfrFrameInfo;
 
 typedef int (*PFN_o2gAfrLayerFrameInfo)(void* device, O2gAfrFrameInfo* out);

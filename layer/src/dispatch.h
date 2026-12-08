@@ -18,6 +18,7 @@ struct InstanceDispatch {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties = nullptr;
     PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2 = nullptr;  // content: host import alignment
     // present path: synchronization2 support, swapchain usage the surface allows
     PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2 = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR GetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
@@ -33,12 +34,16 @@ struct InstanceDispatch {
         O2G_I(GetPhysicalDeviceQueueFamilyProperties);
         O2G_I(EnumerateDeviceExtensionProperties);
         O2G_I(GetPhysicalDeviceMemoryProperties);
+        O2G_I(GetPhysicalDeviceProperties2);
         O2G_I(GetPhysicalDeviceFeatures2);
         O2G_I(GetPhysicalDeviceSurfaceCapabilitiesKHR);
 #undef O2G_I
         if (!GetPhysicalDeviceFeatures2)
             GetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
                 gipa(instance, "vkGetPhysicalDeviceFeatures2KHR"));
+        if (!GetPhysicalDeviceProperties2)
+            GetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                gipa(instance, "vkGetPhysicalDeviceProperties2KHR"));
     }
 };
 
@@ -86,6 +91,17 @@ struct DeviceDispatch {
     PFN_vkCmdClearColorImage CmdClearColorImage = nullptr;
     PFN_vkCmdCopyImage CmdCopyImage = nullptr;
     PFN_vkMapMemory MapMemory = nullptr;
+    // buffers (build-order step 2): twins, their copies, update and fill; shared host memory
+    PFN_vkCreateBuffer CreateBuffer = nullptr;
+    PFN_vkDestroyBuffer DestroyBuffer = nullptr;
+    PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements = nullptr;
+    PFN_vkBindBufferMemory BindBufferMemory = nullptr;
+    PFN_vkCmdCopyBuffer CmdCopyBuffer = nullptr;
+    PFN_vkCmdCopyBufferToImage CmdCopyBufferToImage = nullptr;
+    PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer = nullptr;
+    PFN_vkCmdUpdateBuffer CmdUpdateBuffer = nullptr;
+    PFN_vkCmdFillBuffer CmdFillBuffer = nullptr;
+    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT = nullptr;  // optional: sharing
 
     // Every command the routing path needs is there.
     bool canRoute() const {
@@ -103,7 +119,9 @@ struct DeviceDispatch {
 
     // Every command the content slice needs on this device is there.
     bool canContent() const {
-        return canCross() && CmdPipelineBarrier && CmdClearColorImage && CmdCopyImage && MapMemory;
+        return canCross() && CmdPipelineBarrier && CmdClearColorImage && CmdCopyImage && MapMemory && CreateBuffer &&
+               DestroyBuffer && GetBufferMemoryRequirements && BindBufferMemory && CmdCopyBuffer &&
+               CmdCopyBufferToImage && CmdCopyImageToBuffer && CmdUpdateBuffer && CmdFillBuffer;
     }
 
     void fill(VkDevice device, PFN_vkGetDeviceProcAddr gdpa) {
@@ -148,6 +166,16 @@ struct DeviceDispatch {
         O2G_D(CmdClearColorImage);
         O2G_D(CmdCopyImage);
         O2G_D(MapMemory);
+        O2G_D(CreateBuffer);
+        O2G_D(DestroyBuffer);
+        O2G_D(GetBufferMemoryRequirements);
+        O2G_D(BindBufferMemory);
+        O2G_D(CmdCopyBuffer);
+        O2G_D(CmdCopyBufferToImage);
+        O2G_D(CmdCopyImageToBuffer);
+        O2G_D(CmdUpdateBuffer);
+        O2G_D(CmdFillBuffer);
+        O2G_D(GetMemoryHostPointerPropertiesEXT);
 #undef O2G_D
         if (!CmdPipelineBarrier2)
             CmdPipelineBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(gdpa(device, "vkCmdPipelineBarrier2KHR"));

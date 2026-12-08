@@ -355,13 +355,14 @@ Result runContent(const std::string& name, std::vector<std::string> extra, Prese
     if (std::getenv("O2G_PROBE_TEST_VERBOSE") || seen.lines != kTotal)
         std::fprintf(stderr,
                      "  [%s] frames: gpu1 %s moved %s split %s held %s caughtUp %s broadcasts %s (warm-up %s) stale "
-                     "gpu1 %s gpu0 %s tracked %s kept %s; routed %s/%s; checks %s failed %s\n",
+                     "gpu1 %s gpu0 %s tracked %s kept %s, buffers %s kept %s; routed %s/%s; checks %s failed %s\n",
                      name.c_str(), r.json[fr + "framesGpu1"].c_str(), r.json[fr + "framesMoved"].c_str(),
                      r.json[fr + "framesSplit"].c_str(), r.json[fr + "submitsHeld"].c_str(),
                      r.json[fr + "cmdBuffersCaughtUp"].c_str(), r.json[fr + "broadcasts"].c_str(),
                      r.json[fr + "warmupBroadcasts"].c_str(), r.json[fr + "staleGpu1"].c_str(),
                      r.json[fr + "staleGpu0"].c_str(), r.json[fr + "imagesTracked"].c_str(),
-                     r.json[fr + "imagesKept"].c_str(), r.json["layer.device.routedGpu0"].c_str(),
+                     r.json[fr + "imagesKept"].c_str(), r.json[fr + "buffersTracked"].c_str(),
+                     r.json[fr + "buffersKept"].c_str(), r.json["layer.device.routedGpu0"].c_str(),
                      r.json["layer.device.routedGpu1"].c_str(), r.json["pixelChecks.done"].c_str(),
                      r.json["pixelChecks.failed"].c_str());
     return r;
@@ -378,18 +379,22 @@ void testContent() {
     checkFullRun(r);
     CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
     CHECK(r.json.n(c + "enabled") == 1 &&
-          r.json[c + "note"] == "on: clear, copy and barriers replayed on GPU1; first block: vkCmdCopyImageToBuffer "
-                                "is not recorded on GPU1");
+          r.json[c + "note"] == "on: replayed on GPU1; host memory shared; first block: vkCmdCopyImageToBuffer: a "
+                                "write into host memory (a read-back) stays on GPU0");
     CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.fallbacks") == 0 &&
           r.json.n("layer.device.routedGpu1") == kTotal / 2);
     // per frame 6 replayed: 4 barriers, the clear and the copy (odd frames); the even frames'
     // read-back replays its barrier, then its copy to a host buffer blocks that twin command
     // buffer (the frame is GPU0's anyway) and the last barrier is not recorded on GPU1
     CHECK(r.json.n(c + "cmdsReplayed") == 6 * kTotal && r.json.n(c + "cmdsBlocked") == kTotal / 2);
-    // the 3 offscreen images and their device-local memory; the read-back memory (host-visible) has no twin
+    // the 3 offscreen images and their device-local memory; the 3 read-back buffers get twins, and
+    // their host memory is shared by both devices (pages imported into each)
     CHECK(r.json.n(c + "imagesMirrored") == 3 && r.json.n(c + "imagesNotMirrored") == 0 &&
-          r.json.n(c + "memoryMirrored") == 3 && r.json.n(c + "memoryNotMirrored") == 3);
-    CHECK(r.json.n(c + "liveTwinImages") == 3 && r.json.n(c + "liveTwinMemory") == 3);
+          r.json.n(c + "memoryMirrored") == 3 && r.json.n(c + "memoryNotMirrored") == 0 &&
+          r.json.n(c + "memoryShared") == 3 && r.json.n(c + "buffersMirrored") == 3 &&
+          r.json.n(c + "buffersNotMirrored") == 0);
+    CHECK(r.json.n(c + "liveTwinImages") == 3 && r.json.n(c + "liveTwinMemory") == 6 &&
+          r.json.n(c + "liveTwinBuffers") == 3);
     CHECK(r.json["layerAfter.device"] == "null" && r.json.n("layerAfter.counters.liveDevices") == 0);
     // per frame (src/frame_track.h): frame 0's read-back keeps the warm-up on GPU0; frame 1 is the
     // first GPU1 frame to write its slot's offscreen image, not yet seen to be per-frame, so GPU0
@@ -467,16 +472,60 @@ void testContent() {
     CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n(fr + "broadcasts") == 5 &&
           r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "staleGpu0") == 0);
 
-    // The update as a copy from a host buffer (not recorded on GPU1): GPU1's asset is never
-    // current, so every GPU1 frame reads it out of date and stays on GPU0. The picture is right.
+    // A staged texture upload (build-order step 2's test): the CPU writes the colour into a host
+    // buffer whose pages both devices import, and a copy takes it into the asset. GPU1 records
+    // the copy from its own twin of the host buffer (the same bytes), the update runs on both
+    // GPUs like the clear above, and GPU1's frames show the upload: all 11 cross.
     begin("content_staged");
     r = runContent("content_staged", {"--content", "--scene=staged"}, seen);
     CHECK(r.rc == 0);
     checkFullRun(r);
     CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.fallbacks") == 0 &&
+          r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "broadcasts") == 4 && r.json.n(fr + "warmupBroadcasts") == 1 &&
+          r.json.n(fr + "staleGpu0") == 0 && r.json.n(fr + "imagesKept") == 1);
+    // 3 staging buffers and 3 read-back buffers, all in shared host memory: nothing to track per GPU
+    CHECK(r.json.n(c + "memoryShared") == 6 && r.json.n(c + "buffersMirrored") == 6 &&
+          r.json.n(fr + "buffersTracked") == 0);
+
+    // A device-local buffer asset: each update fills buffer A (every second one writes its first
+    // 64 KiB with vkCmdUpdateBuffer and fills the rest), copies A into B, and every frame copies B
+    // into its image. B is read in frames before they write it: it lives across frames, so each
+    // update runs on both GPUs, and GPU1's frames show it.
+    begin("content_buffer");
+    r = runContent("content_buffer", {"--content", "--scene=buffer"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(r.json.n("frames.extraSubmits") == 4);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n("layer.device.fallbacks") == 0);
+    CHECK(r.json.n(fr + "broadcasts") == 4 && r.json.n(fr + "warmupBroadcasts") == 1 && r.json.n(fr + "staleGpu1") == 0 &&
+          r.json.n(fr + "staleGpu0") == 0 && r.json.n(fr + "buffersTracked") == 2 && r.json.n(fr + "imagesTracked") == 0);
+    // B is kept (read before written); so is A, conservatively: the update at frame 6 starts with
+    // a partial write (vkCmdUpdateBuffer of 64 KiB), and the layer does not add up ranges
+    CHECK(r.json.n(fr + "buffersKept") == 2);
+    CHECK(r.json.n(c + "buffersMirrored") == 5 && r.json.n(c + "memoryMirrored") == 2 && r.json.n(c + "memoryShared") == 3);
+
+    // The same with updates every 5th frame: two of them in GPU1 frames, also run on GPU0.
+    begin("content_buffer_odd");
+    r = runContent("content_buffer_odd", {"--content", "--scene=buffer", "--upload-every=5"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
+    CHECK(r.json.n("layer.device.crossings") == kTotal / 2 && r.json.n(fr + "broadcasts") == 5 &&
+          r.json.n(fr + "staleGpu1") == 0 && r.json.n(fr + "staleGpu0") == 0);
+
+    // Each update also reads B back into a host buffer: the read-back blocks the twin, so the
+    // update runs on GPU0 only and GPU1's B is out of date; every GPU1 frame reads it and stays
+    // on GPU0. The picture is right.
+    begin("content_buffer_readback");
+    r = runContent("content_buffer_readback", {"--content", "--scene=buffer-readback"}, seen);
+    CHECK(r.rc == 0);
+    checkFullRun(r);
+    CHECK(seen.lines == kTotal && seen.wrong.empty() && seen.lastMisuse == 0);
     CHECK(r.json.n("layer.device.crossings") == 0 && r.json.n("layer.device.fallbacks") == kTotal / 2 &&
           r.json.n(fr + "staleGpu1") == kTotal / 2 && r.json.n(fr + "broadcasts") == 0 &&
-          r.json.n(fr + "staleGpu0") == 0 && r.json.n(fr + "imagesKept") == 1);
+          r.json.n(fr + "buffersKept") == 2);
 
     // Two submits per frame (clear, then copy): both halves on the frame's GPU.
     begin("content_split");
