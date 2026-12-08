@@ -341,6 +341,24 @@ def checks(src):
         check("dll_kind=no-open2gpu-marker" in p.stdout and "dll_version=v3.1.1-240-g9e57fa0b" in p.stdout,
               "dxvk-info: a stock DLL has no fork marker")
         check("dxvk_config=<unset>" in p.stdout.splitlines(), "dxvk-info: DXVK_CONFIG not set is written as <unset>")
+        # a D3D9 run: DXVK logs the device to <exe>_d3d9.log (no d3d11 log); the d3d11 log wins when both exist
+        l9 = os.path.join(tmp, "logs9")
+        os.makedirs(l9)
+        with open(os.path.join(l9, "x_d3d9.log"), "w", newline="") as f:
+            f.write("info:  DXVK: v3.2-18-g4239fe63\r\ninfo:    descriptorHeap                 : 0\r\n"
+                    "info:    descriptorBuffer               : 1\r\ninfo:  Binding model: Descriptor buffer\r\n")
+        p = subprocess.run(["bash", os.path.join(e.smoke, "dxvk-info.sh"), l9, os.path.join(l9, "d3d9.dll")],
+                           capture_output=True, text=True, env=env)
+        got = p.stdout.splitlines()
+        check(all(x in got for x in ("log_version=v3.2-18-g4239fe63", "descriptor_heap=0", "descriptor_buffer=1",
+                                     "binding_model=Descriptor buffer")),
+              f"dxvk-info: a D3D9 run's heap/buffer and binding model come from its d3d9 log ({got})")
+        with open(os.path.join(l9, "x_d3d11.log"), "w", newline="") as f:
+            f.write("info:    descriptorHeap                 : 1\r\ninfo:  Binding model: Descriptor heap\r\n")
+        got = subprocess.run(["bash", os.path.join(e.smoke, "dxvk-info.sh"), l9], capture_output=True, text=True,
+                             env=env).stdout.splitlines()
+        check("descriptor_heap=1" in got and "binding_model=Descriptor heap" in got,
+              f"dxvk-info: the d3d11 log comes first when both exist ({got})")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -386,12 +404,15 @@ MUTANTS = [
     ("run-wine.sh", 'export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"', 'export DXVK_CONFIG="${DXVK_CONFIG-}"'),
     ("run-wine.sh", 'export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"', 'export DXVK_CONFIG="dxvk.enableDescriptorHeap = False"'),
     ("dxvk-info.sh", 'echo "dxvk_config=${DXVK_CONFIG-<unset>}"', 'echo "dxvk_config=<unset>"'),
-    ("dxvk-info.sh", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log 2>/dev/null | head -1",
-     "-E '^info: +Binding model: ' \"$dir\"/*d3d11.log 2>/dev/null | tail -1"),
+    ("dxvk-info.sh", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log \"$dir\"/*d3d9.log 2>/dev/null | head -1",
+     "-E '^info: +Binding model: ' \"$dir\"/*d3d11.log \"$dir\"/*d3d9.log 2>/dev/null | tail -1"),
     ("dxvk-info.sh", 'bm=${bm#*Binding model: }', 'bm=${bm#*Binding }'),
     ("dxvk-info.sh", "k=open2gpu-fork; else", "k=no-open2gpu-marker; else"),
-    ("dxvk-info.sh", '-m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log 2>/dev/null | head -1',
-     '-E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log 2>/dev/null | tail -1'),
+    ("dxvk-info.sh", '-m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1',
+     '-E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | tail -1'),
+    ("dxvk-info.sh", '"$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr', '"$dir"/*d3d11.log 2>/dev/null | head -1 | tr'),
+    ("dxvk-info.sh", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log \"$dir\"/*d3d9.log", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log"),
+    ("dxvk-info.sh", '"$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr', '"$dir"/*d3d9.log "$dir"/*d3d11.log 2>/dev/null | head -1 | tr'),
 ]
 
 

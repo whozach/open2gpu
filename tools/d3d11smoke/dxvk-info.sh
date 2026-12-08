@@ -12,7 +12,7 @@
 #   log_version        "DXVK: v..." line of the run's DXVK log
 #   descriptor_heap    VK_EXT_descriptor_heap descriptorHeap of the first device in the log (1 = on)
 #   descriptor_buffer  VK_EXT_descriptor_buffer descriptorBuffer of the first device (1 = on)
-#   binding_model      "Binding model: ..." line of the d3d11 log: what the device really uses (Descriptor heap,
+#   binding_model      "Binding model: ..." line of the d3d11 log (a D3D9 run: of the d3d9 log; D3D10 logs to d3d11): what the device really uses (Descriptor heap,
 #                      Descriptor buffer or Legacy); the feature lines above say what the device offers after
 #                      DXVK's own filter (dxvk.enableDescriptorHeap)
 #   dxvk_config        DXVK_CONFIG of the run's environment ("<unset>" when not set; real-game R0/R1 runs set
@@ -21,8 +21,8 @@
 set -u
 dir=${1:?usage: dxvk-info.sh <log dir> [d3d11.dll]}; dll=${2:-$dir/d3d11.dll}
 first() { grep -h -m1 -oE "$1" "${@:2}" 2>/dev/null | head -1; }
-feat() {  # feature name -> value of its first "info:    <name>   : N" line in the d3d11 logs
-  local v; v=$(grep -h -m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log 2>/dev/null | head -1 | tr -d '\r' | grep -oE '[0-9]+$')
+feat() {  # feature name -> value of its first "info:    <name>   : N" line in the d3d11 logs, else the d3d9 logs
+  local v; v=$(grep -h -m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr -d '\r' | grep -oE '[0-9]+$')
   echo "${v:-unknown}"
 }
 if [[ -f $dll ]]; then
@@ -36,6 +36,6 @@ echo "dll_kind=$k"
 echo "log_version=${lv:-unknown}"
 echo "descriptor_heap=$(feat descriptorHeap)"
 echo "descriptor_buffer=$(feat descriptorBuffer)"
-bm=$(grep -h -m1 -E '^info: +Binding model: ' "$dir"/*d3d11.log 2>/dev/null | head -1 | tr -d '\r'); bm=${bm#*Binding model: }
+bm=$(grep -h -m1 -E '^info: +Binding model: ' "$dir"/*d3d11.log "$dir"/*d3d9.log 2>/dev/null | head -1 | tr -d '\r'); bm=${bm#*Binding model: }
 echo "binding_model=${bm:-unknown}"
 echo "dxvk_config=${DXVK_CONFIG-<unset>}"
