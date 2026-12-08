@@ -9,8 +9,8 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 35 tests (7 mutation checks skipped): core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report (and its mutation check), docs, rehearsal, title profiles (loader, tool, mutation check), logical owners (and their mutation check), frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health, single-GPU report and runner, D3D12 run environment (and its mutation check), D3D11 smoke one-GPU and VM rules, Windows title dry run
-O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 6 mutation checks (the first 4: ~23 min with -j2)
+ctest --test-dir build/afrtest          # 37 tests (7 mutation checks skipped): core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report (and its mutation check), docs, rehearsal, title profiles (loader, tool, mutation check), logical owners (and their mutation check), frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health, single-GPU report and runner, D3D12 run environment (and its mutation check), D3D11 smoke one-GPU and VM rules, Windows title dry run
+O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 7 mutation checks (the first 4: ~23 min with -j2)
 ```
 
 Run `O2G_MUTANTS=1 ctest -L mutants` before any change to a report, profile or runner. The mutation checks
