@@ -30,7 +30,9 @@
 #   two-GPU idle flag <testing-dir>/IDLE_PAIR_READY of this boot: not the
 #   single-GPU flag's copy (kind=single-gpu-idle), its boot_id this boot's
 #   (/proc/sys/kernel/random/boot_id), no older than its max_age_s (default
-#   3600) by its created_epoch; linktest also gets
+#   3600) by its created_epoch; nor when <testing-dir>/tools/pair-refuse.sh,
+#   if it is there, says no (PAIR_STAGE=full, linktest's arguments plus
+#   --gpus=gpu0,gpu1: the gates for two-GPU work); linktest also gets
 #   --stop-file=<testing-dir>/GPU_STOP,<testing-dir>/GPU1_IN_VM (it refuses
 #   before opening Vulkan, and ends the copies if either file appears).
 # - GPU1 only: the run copies into the second GPU, so nothing starts (exit 2,
@@ -150,6 +152,13 @@ lt_args=(copyin "--seconds=$seconds" "--bytes=$bytes" "--slots=$slots" "--rate=$
 [ -n "$gpu0" ] && lt_args+=("--gpu0=$gpu0")
 [ -n "$gpu1" ] && lt_args+=("--gpu1=$gpu1")
 cmd=(timeout --signal=TERM "$tmo" env "${unset_args[@]}" "$lt" "${lt_args[@]}")
+# <testing-dir>/tools/pair-refuse.sh, when it is there, decides whether a two-GPU step may start now
+# (PAIR_STAGE=full; its exit 2 refuses). It gets linktest's arguments plus --gpus=gpu0,gpu1: the copy
+# always uses both GPUs, and without that word its arguments need not name the second GPU at all.
+pair_refusal() {
+    [ -x "$T/tools/pair-refuse.sh" ] || return 0
+    PAIR_STAGE=full "$T/tools/pair-refuse.sh" "${lt_args[@]}" --gpus=gpu0,gpu1 2>&1
+}
 cmd_text=$(printf ' %q' "${cmd[@]}")
 cmd_text=${cmd_text# }
 lt_sha=
@@ -165,6 +174,12 @@ if [ "$dry" = 1 ]; then
     if [ -n "$why" ]; then echo "now: $why: a real run would be refused"; fi
     why=$(pair_flag_why)
     if [ -n "$why" ]; then echo "now: $why: a real run would be refused"; fi
+    if [ -x "$T/tools/pair-refuse.sh" ]; then
+        echo "refusal script: $T/tools/pair-refuse.sh (PAIR_STAGE=full), linktest's arguments plus --gpus=gpu0,gpu1"
+        pr=$(pair_refusal) || echo "now: $T/tools/pair-refuse.sh: $pr: a real run would be refused"
+    else
+        echo "refusal script: (none)"
+    fi
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "linktest: $lt sha256 ${lt_sha:-(no file)}"
     echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
@@ -182,6 +197,7 @@ why=$(pair_flag_why)
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
 why=$(no_gpu1)
 [ -z "$why" ] || die "refused: $why"
+pr=$(pair_refusal) || die "refused by $T/tools/pair-refuse.sh (PAIR_STAGE=full): $pr"
 [ -x "$lt" ] || die "linktest not executable: $lt"
 [ -x "$T/tools/gpu-guard.sh" ] || die "guard not executable: $T/tools/gpu-guard.sh"
 mkdir -p "$out" || die "cannot make $out"

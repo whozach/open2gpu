@@ -60,11 +60,17 @@ between runs, and one-GPU runs work either way.
 - **`nvidia-smi --query-gpu=...` without `-i`** asks both GPUs. Use `-i 0000:01:00.0` until NVML on
   GPU1 is cleared.
 
-- **`run-stage.sh` asks `<testing-dir>/tools/single-gpu-refuse.sh` before every stage** (with
-  `RUN_KIND=correctness`, and the stage's arguments plus `--pci`), and keeps its refusal. That tool
-  refuses GPU1 names today. Until it allows GPU1 in pair mode (both markers gone), S2 and S3 stay
-  refused after the unlock even with a valid two-GPU idle flag. `run_stage_test.sh` checks that its no
-  is kept (`single-GPU script`).
+- **Which refusal script decides.** `single-gpu-refuse.sh` stays the gate of the GPU0-only series and
+  keeps refusing GPU1 words after the unlock. The two-GPU steps ask `<testing-dir>/tools/pair-refuse.sh`
+  instead (gates: no marker and no `GPU_STOP`, the post-reboot reads of this boot OK, a pair idle flag
+  of this boot, and for `full` also `GPU1_TOUCH_OK` of this boot):
+  - `run-stage.sh` S2/S3: `PAIR_STAGE=full`. S0/S1 with `--pci=<GPU1>` (the first light step on GPU1
+    alone): `PAIR_STAGE=touch`. Every other stage: `single-gpu-refuse.sh`. Without `pair-refuse.sh`,
+    `single-gpu-refuse.sh` decides every stage, so GPU1 stays refused.
+  - `run-copyin.sh`: `PAIR_STAGE=full`, asked after its own checks, with linktest's arguments plus
+    `--gpus=gpu0,gpu1`. The copy always uses both GPUs, and its arguments need not name the second GPU
+    (without that word `pair-refuse.sh` lets it through as a command that names no GPU1).
+  - Tests: `run_stage_test.sh` (`refusal ...`, `pr-*`), `run_copyin_test.sh` (section 6).
 
 ## 3. New on this branch: the two-GPU idle flag
 

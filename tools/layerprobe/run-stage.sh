@@ -93,9 +93,14 @@
 #   it) and --pci=<the second GPU> are refused: exit 2, nothing started, no
 #   run folder. S0 and S1 run on one GPU, also while GPU1_IN_VM exists (the
 #   guard records that a virtual machine was running).
-# - <testing-dir>/tools/single-gpu-refuse.sh, when it is there, is asked
+# - A refusal script in <testing-dir>/tools, when it is there, is asked
 #   first (RUN_KIND=correctness, this script's arguments and the probe's
-#   flags); its exit 2 refuses the stage the same way.
+#   flags); its exit 2 refuses the stage the same way. S2 and S3 (two GPUs)
+#   ask pair-refuse.sh (PAIR_STAGE=full); S0 and S1 aimed at the second GPU
+#   (--pci=<it>: the first light step on GPU1 alone) ask pair-refuse.sh with
+#   PAIR_STAGE=touch; every other stage asks single-gpu-refuse.sh, the gate
+#   of the GPU0-only series. Without pair-refuse.sh, single-gpu-refuse.sh
+#   decides for every stage (so GPU1 stays refused).
 # The runner holds the GPU slot; this script does not take it.
 set -u
 
@@ -136,6 +141,28 @@ no_gpu1() {
     local n
     n=$(nvidia_gpus)
     [ "$n" -ge 2 ] || echo "one GPU only: $n bound to the nvidia driver (${DRVDIR:-/sys/bus/pci/drivers/nvidia})"
+}
+# The refusal script for this stage and its PAIR_STAGE (see the header): sets
+# refuse_tool (empty: none there) and refuse_stage (empty: not pair-refuse.sh).
+pick_refusal() {
+    refuse_tool= refuse_stage=
+    if [ -x "$T/tools/pair-refuse.sh" ]; then
+        case $stage in
+            S2|S3) refuse_tool=$T/tools/pair-refuse.sh refuse_stage=full; return ;;
+            *) [ "$pci" != "$G1ADDR" ] || { refuse_tool=$T/tools/pair-refuse.sh refuse_stage=touch; return; } ;;
+        esac
+    fi
+    [ ! -x "$T/tools/single-gpu-refuse.sh" ] || refuse_tool=$T/tools/single-gpu-refuse.sh
+}
+# Ask it: prints its words and returns its exit code (0 when there is none).
+ask_refusal() {
+    pick_refusal
+    [ -n "$refuse_tool" ] || return 0
+    if [ -n "$refuse_stage" ]; then
+        RUN_KIND=correctness PAIR_STAGE=$refuse_stage "$refuse_tool" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1
+    else
+        RUN_KIND=correctness "$refuse_tool" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1
+    fi
 }
 # What a stage would be refused for on one GPU ("" when nothing).
 single_gpu_refusal() {
@@ -339,10 +366,9 @@ if [ "$dry" = 1 ]; then
     echo "second GPU ($G1ADDR): $(why=$(no_gpu1); echo "${why:-usable (two GPUs on the nvidia driver, no GPU1_IN_VM or GPU1_VM_ONLY)}")"
     why=$(single_gpu_refusal)
     [ -z "$why" ] || echo "now: $why: a real run would be refused"
-    if [ -x "$T/tools/single-gpu-refuse.sh" ]; then
-        sg=$(RUN_KIND=correctness "$T/tools/single-gpu-refuse.sh" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1)
-        [ $? = 0 ] || echo "now: $T/tools/single-gpu-refuse.sh: $sg: a real run would be refused"
-    fi
+    pick_refusal
+    echo "refusal script: ${refuse_tool:-(none)}${refuse_stage:+ (PAIR_STAGE=$refuse_stage)}"
+    sg=$(ask_refusal) || echo "now: $refuse_tool: $sg: a real run would be refused"
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "probe: $probe commit $probe_commit sha256 ${probe_sha:-(no file)}"
     if [ "$stage" = S0 ]; then
@@ -378,10 +404,8 @@ fi
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
 why=$(single_gpu_refusal)
 [ -z "$why" ] || die "refused: $why"
-if [ -x "$T/tools/single-gpu-refuse.sh" ]; then
-    sg=$(RUN_KIND=correctness "$T/tools/single-gpu-refuse.sh" "${all_args[@]}" "${flags[@]}" "--pci=$pci" 2>&1)
-    [ $? = 0 ] || die "refused by $T/tools/single-gpu-refuse.sh: $sg"
-fi
+pick_refusal   # (ask_refusal runs in a subshell: the names for the message come from here)
+sg=$(ask_refusal) || die "refused by $refuse_tool${refuse_stage:+ (PAIR_STAGE=$refuse_stage)}: $sg"
 # the single-GPU idle flag (reads files and /proc only)
 if [ -x "$T/tools/idle-flag.sh" ]; then
     idle=$("$T/tools/idle-flag.sh" check 2>&1) || die "refused: $T/tools/idle-flag.sh check: $idle"

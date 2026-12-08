@@ -60,7 +60,8 @@ the copies end if one appears), `--csv` (default `copyin.csv` next to `--out`). 
 real GPU only through `run-copyin.sh` (guard before and after, refuses
 while `GPU_STOP` exists or without a two-GPU idle flag `IDLE_PAIR_READY` of
 this boot (not the single-GPU flag's copy, at most `max_age_s` old;
-`docs/gpu1-unlock-impact.md`); `--dry-run` prints
+`docs/gpu1-unlock-impact.md`) or when `<testing dir>/tools/pair-refuse.sh`, if
+it is there, says no (`PAIR_STAGE=full`); `--dry-run` prints
 what it would do). Fewer than two GPUs visible is a refusal (exit 2).
 `run-copyin.sh` also refuses (exit 2, nothing started, no run folder) while
 `GPU1_IN_VM` or `GPU1_VM_ONLY` exists in the testing folder or fewer than

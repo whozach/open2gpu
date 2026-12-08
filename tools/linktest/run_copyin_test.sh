@@ -331,5 +331,38 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 
+# 6. the pair refusal script, when the testing folder has one: asked last (after GPU_STOP, the markers and
+# the two-GPU idle flag), PAIR_STAGE=full, linktest's arguments plus --gpus=gpu0,gpu1; its no kept
+printf '%s\n' '#!/bin/sh' \
+    '{ echo "PAIR_STAGE=${PAIR_STAGE-unset}"; printf "%s\n" "$@"; } >"$STUB_OUT/pr.args"' \
+    '[ -n "${STUB_PR_REFUSE-}" ] && { echo "REFUSED (pair stand-in): $STUB_PR_REFUSE. Nothing started."; exit 2; }' \
+    'exit 0' >"$T/tools/pair-refuse.sh"
+chmod +x "$T/tools/pair-refuse.sh"
+pair_flag
+rm -f "$W/linktest.args" "$T/guard.log" "$STUB_OUT/pr.args"
+"$script" "${base[@]}" --out="$W/pr-ok" --seconds=1 --gpu1=0000:07:00.0 >"$W/pr.txt" 2>&1
+check "pair script yes: runs (0)" [ $? = 0 ]
+check "pair script: PAIR_STAGE=full" has "$STUB_OUT/pr.args" "^PAIR_STAGE=full$"
+check "pair script: gets copyin" has "$STUB_OUT/pr.args" "^copyin$"
+check "pair script: gets --gpu1" has "$STUB_OUT/pr.args" "^--gpu1=0000:07:00.0$"
+check "pair script: gets the two-GPU word" has "$STUB_OUT/pr.args" "^--gpus=gpu0,gpu1$"
+check "pair script: the word is not given to linktest" lacks "$W/linktest.args" "^--gpus="
+rm -f "$W/linktest.args" "$T/guard.log"
+STUB_PR_REFUSE="G4 missing" "$script" "${base[@]}" --out="$W/pr-no" >"$W/pr.txt" 2>&1
+check "pair script no: refused (2)" [ $? = 2 ]
+check "pair script no: says why" has "$W/pr.txt" "refused by $T/tools/pair-refuse.sh (PAIR_STAGE=full): REFUSED (pair stand-in): G4 missing"
+check "pair script no: nothing started" test ! -e "$W/linktest.args" -a ! -e "$T/guard.log" -a ! -e "$W/pr-no"
+STUB_PR_REFUSE=z "$script" "${base[@]}" --out="$W/pr-dry" --dry-run >"$W/prd.txt" 2>&1
+check "pair script dry: exit 0" [ $? = 0 ]
+check "pair script dry: names it" has "$W/prd.txt" "refusal script: $T/tools/pair-refuse.sh (PAIR_STAGE=full)"
+check "pair script dry: says a run is refused" has "$W/prd.txt" "now: $T/tools/pair-refuse.sh: REFUSED (pair stand-in): z. Nothing started.: a real run would be refused"
+check "pair script dry: writes nothing" test ! -e "$W/pr-dry"
+# its own refusals come first: with a marker the pair script is not asked
+touch "$T/GPU1_VM_ONLY"; rm -f "$STUB_OUT/pr.args"
+"$script" "${base[@]}" --out="$W/pr-m" >"$W/pr.txt" 2>&1
+check "marker before the pair script: refused (2)" [ $? = 2 ]
+check "marker before the pair script: not asked" test ! -e "$STUB_OUT/pr.args"
+rm -f "$T/GPU1_VM_ONLY" "$T/tools/pair-refuse.sh"
+
 echo "$checks checks, $failed failed"
 [ "$failed" = 0 ]

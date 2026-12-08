@@ -24,7 +24,9 @@
 # started, no run folder), S0 and S1 still run; removing GPU1_IN_VM or
 # GPU1_VM_ONLY brings S2/S3 back; S2/S3 need the two-GPU idle flag of this
 # boot (missing, the single-GPU copy, no or another boot_id, too old: refused); the single-GPU refusal
-# script asked first, with RUN_KIND=correctness, and its refusal kept.
+# script asked first, with RUN_KIND=correctness, and its refusal kept; the pair
+# refusal script asked instead for S2/S3 (PAIR_STAGE=full) and for S0/S1 on
+# the second GPU (touch), its no kept, single-gpu-refuse.sh without it.
 set -u
 script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -x "$script" ] || { echo "usage: $0 <run-stage.sh>"; exit 2; }
@@ -659,6 +661,71 @@ STUB_SG_REFUSE="names gpu1" refused sg-no "refused by $T/tools/single-gpu-refuse
 check "single-GPU script dry: exit 0" test $? = 0
 check "single-GPU script dry: says a run is refused" grep -qF "now: $T/tools/single-gpu-refuse.sh: REFUSED (stand-in): x" "$W/sg-dry.txt"
 check "single-GPU script dry: writes nothing" test ! -e "$W/sg-dry"
+
+# ---- the pair refusal script (two-GPU stages, and the first light step on GPU1 alone)
+printf '%s\n' '#!/bin/sh' \
+    '{ echo "RUN_KIND=${RUN_KIND-unset}"; echo "PAIR_STAGE=${PAIR_STAGE-unset}"; printf "%s\n" "$@"; } >"$STUB_OUT/pr.args"' \
+    '[ -n "${STUB_PR_REFUSE-}" ] && { echo "REFUSED (pair stand-in): $STUB_PR_REFUSE. Nothing started."; exit 2; }' \
+    'exit 0' >"$T/tools/pair-refuse.sh"
+chmod +x "$T/tools/pair-refuse.sh"
+touch "$T/LAYER_REAL_OK"
+pair_flag
+asked() {  # asked <case> <pair|single> [PAIR_STAGE]: which script the last run asked
+    if [ "$2" = pair ]; then
+        check "refusal $1: pair-refuse.sh asked" test -s "$STUB_OUT/pr.args"
+        check "refusal $1: PAIR_STAGE=$3" has "$STUB_OUT/pr.args" "^PAIR_STAGE=$3$"
+        check "refusal $1: as a correctness run" has "$STUB_OUT/pr.args" "^RUN_KIND=correctness$"
+        check "refusal $1: single-gpu-refuse.sh not asked" test ! -e "$STUB_OUT/sg.args"
+    else
+        check "refusal $1: single-gpu-refuse.sh asked" test -s "$STUB_OUT/sg.args"
+        check "refusal $1: pair-refuse.sh not asked" test ! -e "$STUB_OUT/pr.args"
+    fi
+}
+for s in S2 S3; do
+    rm -f "$STUB_OUT/pr.args" "$STUB_OUT/sg.args"
+    ran "pr-$s" --stage=$s "${common[@]}" "${xcb[@]}"
+    asked "$s" pair full
+    check "refusal $s: gets the stage and --pci" has "$STUB_OUT/pr.args" "^--stage=$s$"
+    check "refusal $s: gets the probe's --afr" has "$STUB_OUT/pr.args" "^--afr=hooks$"
+done
+for s in S0 S1; do
+    rm -f "$STUB_OUT/pr.args" "$STUB_OUT/sg.args"
+    ran "pr-touch-$s" --stage=$s "${common[@]}" "${xcb[@]}" --pci=0000:07:00.0
+    asked "$s on GPU1" pair touch
+    check "refusal $s on GPU1: gets --pci of GPU1" has "$STUB_OUT/pr.args" "^--pci=0000:07:00.0$"
+    check "refusal $s on GPU1: the probe on GPU1" has "$STUB_OUT/probe.args" "^--pci=0000:07:00.0$"
+    rm -f "$STUB_OUT/pr.args" "$STUB_OUT/sg.args"
+    ran "pr-gpu0-$s" --stage=$s "${common[@]}" "${xcb[@]}"
+    asked "$s on GPU0" single
+done
+rm -f "$STUB_OUT/pr.args" "$STUB_OUT/sg.args"
+STUB_PR_REFUSE="gates not met" refused pr-no-S3 \
+    "refused by $T/tools/pair-refuse.sh (PAIR_STAGE=full): REFUSED (pair stand-in): gates not met" --stage=S3 "${common[@]}" "${xcb[@]}"
+STUB_PR_REFUSE="touch: two GPUs" refused pr-no-touch \
+    "refused by $T/tools/pair-refuse.sh (PAIR_STAGE=touch): REFUSED (pair stand-in): touch: two GPUs" \
+    --stage=S1 "${common[@]}" "${xcb[@]}" --pci=0000:07:00.0
+# the pair script's yes does not undo a refusal of its own run-stage checks (markers, idle flag)
+touch "$T/GPU1_VM_ONLY"
+rm -f "$STUB_OUT/pr.args"
+refused pr-marker-S2 "refused: S2 needs two GPUs (its twin is on the second): $T/GPU1_VM_ONLY exists" --stage=S2 "${common[@]}" "${xcb[@]}"
+check "refusal with a marker: no script asked" test ! -e "$STUB_OUT/pr.args"
+rm -f "$T/GPU1_VM_ONLY"
+pair_flag single-gpu-idle
+refused pr-flag-S2 "refused: S2 needs the two-GPU idle flag" --stage=S2 "${common[@]}" "${xcb[@]}"
+pair_flag
+# dry run: names the script and its stage, and its no
+"${clean_env[@]}" STUB_PR_REFUSE=y "$script" --stage=S3 "${common[@]}" "${xcb[@]}" --out="$W/pr-dry" --dry-run >"$W/pr-dry.txt" 2>&1
+check "pair script dry: exit 0" test $? = 0
+check "pair script dry: names it" grep -qF "refusal script: $T/tools/pair-refuse.sh (PAIR_STAGE=full)" "$W/pr-dry.txt"
+check "pair script dry: says a run is refused" grep -qF "now: $T/tools/pair-refuse.sh: REFUSED (pair stand-in): y" "$W/pr-dry.txt"
+check "pair script dry: writes nothing" test ! -e "$W/pr-dry"
+# without pair-refuse.sh: single-gpu-refuse.sh decides S2/S3 too (so GPU1 stays refused where it refuses)
+rm -f "$T/tools/pair-refuse.sh" "$STUB_OUT/sg.args"
+ran pr-none-S2 --stage=S2 "${common[@]}" "${xcb[@]}"
+check "no pair script: single-gpu-refuse.sh asked for S2" test -s "$STUB_OUT/sg.args"
+STUB_SG_REFUSE="names gpu1" refused pr-none-no-S2 "refused by $T/tools/single-gpu-refuse.sh: REFUSED (stand-in): names gpu1" \
+    --stage=S2 "${common[@]}" "${xcb[@]}"
+rm -f "$T/LAYER_REAL_OK"
 rm -f "$T/tools/single-gpu-refuse.sh"
 
 echo "run_stage_test: $checks checks, $failed failed"

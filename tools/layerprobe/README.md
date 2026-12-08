@@ -133,8 +133,12 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   old two-GPU `IDLE_PAIR_READY` does not count), or for S2/S3 without the OK
   file or without a two-GPU idle flag of this boot (`IDLE_PAIR_READY`: not
   the single-GPU flag's copy, its `boot_id` this boot's, at most `max_age_s`
-  old; `docs/gpu1-unlock-impact.md`). A run the guard marks invalid (`guard.invalid`) ends with exit 1 and
-  `invalid=` in `run.log`.
+  old; `docs/gpu1-unlock-impact.md`). A refusal script in `<testing dir>/tools`
+  is asked first and its no kept: `pair-refuse.sh` for S2/S3
+  (`PAIR_STAGE=full`) and for S0/S1 on the second GPU (`PAIR_STAGE=touch`),
+  `single-gpu-refuse.sh` for the rest (and for every stage when
+  `pair-refuse.sh` is not there). A run the guard marks invalid
+  (`guard.invalid`) ends with exit 1 and `invalid=` in `run.log`.
 - One GPU: while `<testing dir>/GPU1_IN_VM` (the second GPU handed to a
   virtual machine) or `<testing dir>/GPU1_VM_ONLY` exists, or when fewer
   than two GPUs are bound to the nvidia driver (the names in `$DRVDIR`,
