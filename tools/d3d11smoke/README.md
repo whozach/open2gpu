@@ -19,6 +19,27 @@ every correct build, and the CPU can compute the expected hash of every frame (`
 DXVK_NATIVE_PREFIX=<dxvk-native install> ./build.sh native
 ```
 
+## D3D10 variant (d3d10smoke)
+
+`d3d10smoke.cpp` is the same test through the Direct3D 10 API: `D3D10CreateDevice` on the chosen DXGI
+adapter, shaders compiled as `vs_4_0` / `ps_4_0`, `ID3D10Buffer::Map(WRITE_DISCARD)` every frame, D3D10
+timestamp queries, offscreen or `--swapchain`, `--history`, `--ramp`, `--hash-csv`. The shader, the image and
+every hash are the same as d3d11smoke's, so results compare 1:1. It is a Windows exe only (`build.sh win64`
+and `win32` build `bin/d3d10smoke.exe` and `bin/d3d10smoke32.exe` next to the D3D11 ones).
+DXVK has no separate D3D10 device: `d3d10core.dll` creates it through `d3d11.dll` (with the fork, through
+the Open2GPU code), and Wine's own `d3d10.dll` calls `d3d10core`. The run therefore needs
+`d3d10core.dll`, `d3d11.dll` and `dxgi.dll` and logs to `d3d10smoke_d3d11.log`. With the runner:
+```sh
+SMOKE_API=d3d10 WINE=... WINEPREFIX=... DXVK_DLLS=<dxvk>/out/win64/bin ./run-wine.sh --frames 300
+```
+It has never run yet. Until a D3D10 run has passed the hash check on one GPU, D3D10 runs leave `O2G_AFR`
+unset. `test_d3d10smoke.py` checks the source against d3d11smoke and the built exes' imports (CPU only).
+
+**Dry run** (`RUN_DRY=1`, any API): `run-wine.sh` applies the same refusals as a real run, with the same
+exit codes (`GPU_STOP` / `GPU1_IN_VM`: 6; `GPU1_VM_ONLY` with `O2G_AFR`: 2), then prints the exe and DLLs
+it would copy (with sha256), `WINEDLLOVERRIDES`, `DXVK_CONFIG`, the `O2G_*` variables and the command.
+It creates, copies and starts nothing; exit 1 when the exe or a DLL is missing.
+
 ## Run
 
 Wine/Proton (hidden inside headless gamescope; see `run-wine.sh` for the variables):

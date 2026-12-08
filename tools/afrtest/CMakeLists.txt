@@ -51,6 +51,7 @@ add_test(NAME afrtest_runners_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../
 set_tests_properties(afrtest_runners_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 3600)
 add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_claim_pins.py)
 add_test(NAME d3d11smoke_gpu1_vm COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_gpu1_vm.py)
+add_test(NAME d3d10smoke_static COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_d3d10smoke.py)
 add_test(NAME dxvk_titles_win_run COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../dxvk-titles/test_win_run.py)
 set_tests_properties(afrtest_claim_pins PROPERTIES TIMEOUT 900)
 add_test(NAME afrtest_single_runner_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner_pins.py)
