@@ -3,7 +3,7 @@
 // writes into --out: frames.csv, frames-detail.csv, summary.json, submit-trace.csv
 // (--trace-submit), the live frame ring (--feed), plus a SIMULATED marker file. The frame
 // path is the real core: the router or the automatic split (SplitController), the pacer
-// (makeShowPacer: tick / ema / off), the unshown-frame limit, the frame log and the submit
+// (makeShowPacer: tick / ema / off), the unshown-frame limit, the fixed start, the frame log and the submit
 // trace; only the GPUs are a model: per-frame cost = steps x ms-per-step x pixels, a desktop
 // load on GPU0, seeded jitter, a copy to the display GPU on a serial link, a late wake-up of
 // the present thread. Every output says "simulated": nothing here is a measurement, and the
@@ -214,9 +214,9 @@ int main(int argc, char** argv) {
     PacerMode pacerMode = PacerMode::Off;
     parsePacer(a.pacer, pacerMode);
     if (a.printConfig) {
-        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d trace_submit %d simulated 1\n",
+        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d trace_submit %d fixed_start %d simulated 1\n",
                     pacerName(pacerMode), a.tickHz, a.tickPhaseFirst ? "first" : "clock", a.gpus.size(), a.tickDiv,
-                    a.unshown, 0, a.traceSubmit ? 1 : 0);
+                    a.unshown, 0, a.traceSubmit ? 1 : 0, a.fixedStart ? 1 : 0);
         return 0;
     }
     try {
@@ -254,7 +254,8 @@ int main(int argc, char** argv) {
         const double copyMs = sim.copyMs >= 0 ? sim.copyMs : double(a.width) * a.height * 4 / 6e9 * 1e3;
         char pacerLabel[64];
         if (pacerMode == PacerMode::Tick)
-            std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz)", a.tickHz / a.tickDiv);
+            std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz%s)", a.tickHz / a.tickDiv,
+                          a.fixedStart ? ", fixed start" : "");
         else
             std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
         for (size_t i = 0; i < a.gpus.size(); ++i)
@@ -271,6 +272,8 @@ int main(int argc, char** argv) {
         const std::unique_ptr<ShowPacer> pacer = makeShowPacer(pacerMode, popts);
         std::unique_ptr<UnshownLimit> unshownLimit;
         if (a.unshown > 0) unshownLimit = std::make_unique<UnshownLimit>(a.unshown);
+        std::unique_ptr<StartCadence> startCadence;  // --fixed-start
+        if (a.fixedStart) startCadence = std::make_unique<StartCadence>(popts.tickPeriodNs);
 
         std::filesystem::create_directories(a.out);
         {
@@ -331,6 +334,7 @@ int main(int argc, char** argv) {
             }
             if (unshownLimit && presents.size() >= a.unshown)
                 sub = std::max(sub, presents[presents.size() - a.unshown]);
+            if (startCadence) sub = std::max(sub, startCadence->earliestNs());
             if (phase == Phase::Up && sub - phaseStart >= rampNs) {
                 phase = Phase::Main;
                 mainEnd = f + a.warmup + a.frames;
@@ -343,6 +347,7 @@ int main(int argc, char** argv) {
             }
             if (phase == Phase::Down && sub - phaseStart >= rampNs) break;
             if (phase == Phase::Main && rampNs <= 0 && f >= mainEnd) break;
+            if (startCadence) startCadence->started(sub);
             double costFrac = 1.0;
             if (phase == Phase::Up) costFrac = 0.1 + 0.9 * double(sub - phaseStart) / double(rampNs);
             if (phase == Phase::Down) costFrac = 1.0 - 0.9 * double(sub - phaseStart) / double(rampNs);
@@ -478,6 +483,7 @@ int main(int argc, char** argv) {
             {"tick_phase", pacerMode == PacerMode::Tick ? (a.tickPhaseFirst ? "first" : "clock") : "null"},
             {"tick_div", pacerMode == PacerMode::Tick ? std::to_string(a.tickDiv) : "null"},
             {"unshown", std::to_string(a.unshown)}, {"latest_ready", "false"},
+            {"fixed_start", a.fixedStart ? "true" : "false"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "simulated"},

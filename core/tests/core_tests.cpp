@@ -631,6 +631,78 @@ static void testTickVariants() {
         try { UnshownLimit z(0); } catch (const std::invalid_argument&) { threw = true; }
         CHECK(threw);
     }
+    // Start cadence: the first start at any time, then one period after the previous actual start.
+    {
+        StartCadence c(10'000'000);
+        CHECK(c.periodNs() == 10'000'000 && c.earliestNs() == INT64_MIN && c.mayStart(-5) && c.mayStart(0));
+        c.started(3'000'000);
+        CHECK(c.earliestNs() == 13'000'000 && !c.mayStart(12'999'999) && c.mayStart(13'000'000));
+        c.started(20'000'000);  // a late start moves the next one (no grid)
+        CHECK(c.earliestNs() == 30'000'000 && !c.mayStart(29'999'999) && c.mayStart(30'000'000));
+        bool early = false, zero = false, negative = false, range = false;
+        try { c.started(29'999'999); } catch (const std::logic_error&) { early = true; }
+        CHECK(early && c.earliestNs() == 30'000'000);  // a refused start changes nothing
+        try { StartCadence z(0); } catch (const std::invalid_argument&) { zero = true; }
+        try { StartCadence z(-1); } catch (const std::invalid_argument&) { negative = true; }
+        StartCadence big(10);
+        try { big.started(INT64_MAX - 5); } catch (const std::overflow_error&) { range = true; }
+        CHECK(zero && negative && range && big.earliestNs() == INT64_MIN);
+    }
+    // Start cadence in a queue model: 2 GPUs at 12 ms per frame (+1 ms copy on GPU1), a
+    // 165 Hz display, tick-div 2 (82.5 Hz), at most 4 frames started and not shown. Tick
+    // alone shows the same frames but they wait in the queue; with starts one tick
+    // period apart, the shown rate stays 82.5 and the latency (start to show) drops.
+    {
+        const int64_t P = tickPeriodNs(165.0, 2);
+        auto run = [&](bool cadence, double& fps, int64_t& p99Lat, int64_t& maxGap, int64_t& minGap) {
+            ShowPacerOptions o;
+            o.gpuCount = 2;
+            o.tickPeriodNs = P;
+            o.tickPhaseFixed = true;
+            auto pacer = makeShowPacer(PacerMode::Tick, o);
+            StartCadence cad(P);
+            int64_t freeAt[2] = {0, 0};
+            std::vector<int64_t> starts, shows, lat;
+            std::mt19937 rng{3u};
+            std::uniform_real_distribution<double> j(-0.03, 0.03);
+            for (size_t i = 0; i < 3000; ++i) {
+                const uint32_t g = uint32_t(i % 2);
+                int64_t st = freeAt[g];
+                if (i >= 4) st = std::max(st, shows[i - 4]);  // 4 frames started and not shown
+                if (cadence) st = std::max(st, cad.earliestNs());
+                if (cadence) cad.started(st);
+                const int64_t done = st + int64_t(12'000'000 * (1.0 + j(rng)));
+                freeAt[g] = done;
+                const int64_t ready = done + (g == 1 ? 1'000'000 : 0);
+                starts.push_back(st);
+                shows.push_back(pacer->schedule(g, ready));
+            }
+            const size_t a = 500;  // skip the start-up
+            maxGap = 0;
+            minGap = INT64_MAX;
+            for (size_t i = a; i < shows.size(); ++i) {
+                lat.push_back(shows[i] - starts[i]);
+                if (i > a) {
+                    maxGap = std::max(maxGap, shows[i] - shows[i - 1]);
+                    minGap = std::min(minGap, shows[i] - shows[i - 1]);
+                }
+            }
+            std::sort(lat.begin(), lat.end());
+            p99Lat = lat[lat.size() * 99 / 100];
+            fps = double(shows.size() - 1 - a) * 1e9 / double(shows.back() - shows[a]);
+        };
+        double fT = 0, fC = 0;
+        int64_t lT = 0, lC = 0, maxT = 0, maxC = 0, minT = 0, minC = 0;
+        run(false, fT, lT, maxT, minT);
+        run(true, fC, lC, maxC, minC);
+        std::printf("start cadence model (12 ms frames, 2 GPUs, 165 Hz / 2): tick %.1f fps p99 latency %.1f ms; "
+                    "tick + start cadence %.1f fps p99 latency %.1f ms\n",
+                    fT, double(lT) / 1e6, fC, double(lC) / 1e6);
+        CHECK(std::fabs(fT - 82.5) < 0.1 && std::fabs(fC - 82.5) < 0.1);
+        CHECK(minT == P && maxT == P && minC == P && maxC == P);  // one frame per tick, no tick skipped
+        CHECK(lC + 5'000'000 < lT);                                // the cadence takes the queue wait out
+        CHECK(lC <= 2 * P + 2'000'000);                            // a frame (12.4 ms max) + its wait for a tick
+    }
     // Latest-ready: grid 10 ms, frames ready at 1, 3, 12, 25, 26, 27 ms.
     {
         LatestReadyGrid g(10'000'000, 0);
@@ -773,7 +845,21 @@ static void testTickVariantsFirewall() {
         }
         CHECK(outs[0] == outs[1] && outs[1] == outs[2]);
     }
-    std::printf("pacer firewall (variants): divisor 1/2/3, unshown limit 3, latest-ready: results identical under 3 "
+    // Start cadence: start decisions and earliest starts from the period and the starts only.
+    {
+        std::vector<std::vector<int64_t>> outs;
+        for (int v = 0; v < 3; ++v) {
+            StartCadence cad(tickPeriodNs(165.0, 2));
+            outs.push_back(runVariant(v, [&](size_t i, uint32_t, std::vector<int64_t>& out) {
+                const bool ok = cad.mayStart(ready[i]);
+                if (ok) cad.started(ready[i]);
+                out.push_back(ok ? 1 : 0);
+                out.push_back(cad.earliestNs());
+            }));
+        }
+        CHECK(outs[0] == outs[1] && outs[1] == outs[2]);
+    }
+    std::printf("pacer firewall (variants): divisor 1/2/3, unshown limit 3, latest-ready, start cadence: results identical under 3 "
                 "GPU labelings and 3 different per-GPU time sets fed to the split (%zu frames each)\n", ready.size());
 }
 

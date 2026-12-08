@@ -51,5 +51,10 @@ expect 2 ""                                     "--unshown x"             -- "${
 expect 2 ""                                     "--unshown 17"            -- "${AFR[@]}" --unshown 17 --print-config
 expect 0 "$T tick_div 1 unshown 0 latest_ready 1" "--latest-ready"        -- "${AFR[@]}" --latest-ready --print-config
 expect 2 ""                                     "--latest-ready with ema" -- "${AFR[@]}" --pacer ema --latest-ready --print-config
+expect 0 "$T tick_div 1 unshown 0 latest_ready 0 trace_submit 0 fixed_start 0" "fixed start off by default" -- "${AFR[@]}" --print-config
+expect 0 "$T tick_div 2 unshown 0 latest_ready 0 trace_submit 0 fixed_start 1" "--fixed-start" -- "${AFR[@]}" --tick-div 2 --fixed-start --print-config
+expect 2 ""                                     "--fixed-start with ema"  -- "${AFR[@]}" --pacer ema --fixed-start --print-config
+expect 2 ""                                     "--fixed-start with off"  -- "${AFR[@]}" --pacer off --fixed-start --print-config
+expect 2 ""                                     "--fixed-start, 1 GPU (pacer off)" -- --fixed-start --print-config
 echo "pacer cli: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

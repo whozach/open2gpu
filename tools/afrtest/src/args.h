@@ -27,6 +27,7 @@ struct Args {
     uint32_t tickDiv = 0;                   // pacer tick: period = N x refresh period; 0 = O2G_PACER_DIV, else 1
     uint32_t unshown = 0;                   // start a frame only while < N are started and not shown/dropped; 0 = off
     bool latestReady = false;               // pacer tick: at each tick show the newest ready frame, drop older ones
+    bool fixedStart = false;                // pacer tick: start frames one tick period (refresh x tick-div) apart
     bool printConfig = false;               // print the resolved settings and exit (no GPU use)
     uint32_t width = 2560, height = 1440;
     uint32_t steps = 0;                     // 0 = calibrate to targetMs (single GPU only)

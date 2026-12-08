@@ -63,6 +63,28 @@ multiples of the period). Latency = frame start to shown.
    GPUs it is bad: GPU1's frame is often finished before GPU0's frame's tick, so
    GPU0's frames are dropped (52.1 fps shown, half the frames dropped). Below
    the refresh rate it changes little (1-7% dropped).
+8. **Fixed start** (`--fixed-start`, only with `tick`: a frame starts no
+   earlier than one tick period after the previous frame's start; class
+   `StartCadence` in `core/afr/frame_limits.h`). With a divisor it is the
+   "alt-fixed" variant: starts and shows both at refresh / N. Not in
+   `o2g_tick_study`; numbers from `o2g_simrun` (afrtest's frame loop on
+   simulated GPU timings, `docs/rehearsal.md`; simulated, not measured), two
+   GPUs 1:1, 3 frames in flight per GPU, 165 Hz, `--tick-div 2` (82.5 Hz):
+
+| Per-GPU frame time | `tick` /2 | `tick` /2, `--unshown 2` | `tick` /2, `--fixed-start` |
+|---|---|---|---|
+| 12 ms | 82.5 fps, latency p50 72.7 ms | 82.5 fps, 24.2 ms | 82.5 fps, 18-26 ms |
+| 22.5 ms | 82.5 fps, 72.7 ms | 55.0 fps, 36.4 ms | 82.5 fps, 27 ms |
+
+   Without a start limit the frames wait in the queue (all 6 slots full);
+   the fixed start takes that wait out and keeps every tick filled. A ring
+   of 2 also takes it out, but loses half the rate as soon as two frames in
+   flight cannot cover one tick each (22.5 ms row). The fixed start's latency
+   depends on where the first start falls on the grid (18 to 28 ms over
+   runs of 600 and 1200 frames). The same in a queue model in
+   `o2g_core_tests` (12 ms frames, at most 4 frames unshown): p99 latency
+   48.5 ms for `tick` /2, 24.2 ms with the fixed start, both 82.5 fps with
+   every interval one tick.
 
 ## Reading it
 
@@ -80,11 +102,23 @@ multiples of the period). Latency = frame start to shown.
   Neither is a default; both are user settings for a game that runs well
   above the refresh rate. A divisor (`O2G_PACER_DIV=N`: tick at refresh / N)
   is the user's way to trade fps for evenness below it.
+- With a divisor, the fixed start removes the queue wait without the ring's
+  loss of rate: the candidate "alt-fixed" for a GPU comparison against
+  `tick` /N alone. It is off by default. For that comparison: a "ring"
+  variant is `--unshown N` (at 3 it is the same as the default queue, so
+  only 2 is worth a run); a fixed period that is not a whole number of
+  refresh periods (a "cap", say 130 Hz on a 165 Hz display) is dropped,
+  because on a FIFO display its frames land on a mix of 1- and 2-refresh
+  intervals; and results give the display-equivalent numbers (each show
+  moved to the first refresh at or after it, at most one per refresh) next
+  to the raw ones. With a divisor both are the same, since every show is
+  already on the refresh grid.
 - For a real swapchain the latest-ready behaviour is the present mode
   `VK_EXT_present_mode_fifo_latest_ready`. A dropped frame's image must still
   reach the temporal history copy (later phases).
-- Rule kept by every variant here: the tick period and phase come from the
-  display or a user setting, never from a time measured on a GPU (see
+- Rule kept by every variant here: the tick period and phase (and the fixed
+  start's period, the tick period) come from the display or a user setting,
+  never from a time measured on a GPU (see
   docs/afr-design.md section 5, "Inputs rule").
 
 ## Full tables

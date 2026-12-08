@@ -18,8 +18,8 @@ parser, `tools/afrtest/src/args.cpp`) and writes what afrtest writes into
 `--feed`. It opens no Vulkan instance and loads no driver.
 
 The frame path is the real core code: the frame router or the automatic
-split, the pacer (tick, ema, off), the unshown-frame limit, the frame log and
-the submit trace. The GPUs are a model:
+split, the pacer (tick, ema, off), the unshown-frame limit, the fixed start,
+the frame log and the submit trace. The GPUs are a model:
 
 - frame cost = steps x ms per step x pixels / (2560 x 1440), plus a desktop
   share on GPU0, seeded jitter, optional spikes on GPU0 and submit stalls on
