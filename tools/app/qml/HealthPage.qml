@@ -31,8 +31,9 @@ Item {
                 width: body.width; height: head.height
                 Item {
                     id: head
-                    width: parent.width; height: 56
+                    width: parent.width; height: Math.max(56, headText.height, btns.height)
                     Column {
+                        id: headText
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - btns.width - Theme.s16
                         spacing: Theme.s4

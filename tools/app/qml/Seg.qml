@@ -60,7 +60,7 @@ Rectangle {
             delegate: Item {
                 required property var modelData
                 required property int index
-                width: t.implicitWidth + 2 * Theme.s12
+                width: t.implicitWidth + 2 * Math.round(Theme.s12 / Theme.textScale)    // larger text: less padding
                 height: row.height
                 onWidthChanged: s.laid++
                 onXChanged: s.laid++

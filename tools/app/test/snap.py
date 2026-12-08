@@ -73,6 +73,7 @@ ctx.setContextProperty("startPage", "games")
 ctx.setContextProperty("startSelect", os.environ.get("SNAP_SELECT", ""))
 ctx.setContextProperty("monoFamily", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
 ctx.setContextProperty("windowState", {"w": w, "h": h, "maximized": False})
+ctx.setContextProperty("textScaleFactor", float(os.environ.get("OPEN2GPU_TEXT_SCALE", "") or 1))
 eng.warnings.connect(lambda ws: [print("QML:", x.toString(), file=sys.stderr) for x in ws])
 eng.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
 if not eng.rootObjects():

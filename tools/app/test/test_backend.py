@@ -342,15 +342,14 @@ class TestQmlLoads(Base):
             live.Nvml = old
 
 
-@needs_qt
-class TestKeyboard(Base):
-    """Every visible control on every page is reachable with Tab, offscreen, with fake GPU data."""
+class AppWindow(Base):
+    """The app's main window, offscreen, with fake GPU data, games, title profiles and a run (no tests of its own)."""
+    WIN = (1280, 800)
 
     def setUp(self):
         super().setUp()
         self.qapp = qt_app()
-        from PySide6.QtCore import QUrl
-        from PySide6.QtQml import QQmlApplicationEngine
+        self.eng = None
         from o2gapp import launcher, live, paths, profiles
         from fakegpu import FakeNvml
         self._nvml, live.Nvml = live.Nvml, FakeNvml
@@ -378,6 +377,12 @@ class TestKeyboard(Base):
         d.mkdir(parents=True)
         launcher.write_record({"id": d.name, "dir": str(d), "profile_name": "X", "kind": "native",
                                "enabled": False, "state": "ended", "exit_code": 0, "started": 1.0, "ended": 2.0})
+        self.open_window(*self.WIN)
+
+    def open_window(self, w, h, text_scale=1.0):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from o2gapp import paths
         from o2gapp.backend import Backend
         self.b = Backend(reduced_motion=True)
         self.eng = QQmlApplicationEngine()
@@ -386,7 +391,8 @@ class TestKeyboard(Base):
         ctx.setContextProperty("startPage", "games")
         ctx.setContextProperty("startSelect", "")
         ctx.setContextProperty("monoFamily", "monospace")
-        ctx.setContextProperty("windowState", {"w": 1280, "h": 800, "maximized": False})
+        ctx.setContextProperty("windowState", {"w": w, "h": h, "maximized": False})
+        ctx.setContextProperty("textScaleFactor", float(text_scale))
         self.warns = []
         self.eng.warnings.connect(lambda ws: self.warns.extend(w.toString() for w in ws))
         self.eng.load(QUrl.fromLocalFile(str(paths.app_root() / "qml" / "Main.qml")))
@@ -397,10 +403,15 @@ class TestKeyboard(Base):
         self.win.requestActivate()
         self.pump(300)
 
-    def tearDown(self):
+    def close_window(self):
         from o2gapp import main
         # deleteLater() outside an event loop never runs: delete now, window, engine, backend
         main.close_window(self.qapp, {"engine": self.eng, "backend": self.b})
+        self.eng = self.b = self.win = None
+
+    def tearDown(self):
+        if self.eng is not None:
+            self.close_window()
         from o2gapp import live
         live.Nvml = self._nvml
         super().tearDown()
@@ -439,6 +450,12 @@ class TestKeyboard(Base):
             if it is None or it == start:
                 break
         return seen
+
+
+
+@needs_qt
+class TestKeyboard(AppWindow):
+    """Every visible control on every page is reachable with Tab, offscreen, with fake GPU data."""
 
     def check_page(self, i, name):
         self.js(self.win, f"go({i})")
@@ -820,6 +837,50 @@ class TestKeyboard(Base):
         walk(root)
         return out
 
+    # where an item is on its page, scrolling left out: scene position plus the scroll of every Flickable above it
+    POS = """(function () { const p = this.mapToItem(null, 0, 0); let x = p.x, y = p.y;
+        for (let a = this.parent; a; a = a.parent)
+            if (a.flickableDirection !== undefined) { x += a.contentX; y += a.contentY }
+        return [x, y, this.width, this.height].join(",") }).call(this)"""
+
+    def reading_order_problems(self, items):
+        """Steps of the Tab order that go against reading order: up within a column, or left within a row."""
+        boxes = [(f"{class_name(it)} {it.property('text') or it.property('objectName') or ''}".strip(),
+                  [float(v) for v in self.js(it, self.POS).split(",")]) for it in items]
+        bad = []
+        for (na, a), (nb, b) in zip(boxes, boxes[1:]):
+            same_col = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 2
+            same_row = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]) > 2
+            if same_col and not same_row and b[1] < a[1]:
+                bad.append(f"{na} -> {nb}: goes up ({a[1]:.0f} -> {b[1]:.0f})")
+            if same_row and not same_col and b[0] < a[0]:
+                bad.append(f"{na} -> {nb}: goes left ({a[0]:.0f} -> {b[0]:.0f})")
+        return bad
+
+    def test_tab_order_follows_reading_order(self):
+        """On every page and in Help, Tab goes the way the page reads: the rail top to bottom, then the page, top to
+        bottom and, within a row, left to right (a second column after the first)."""
+        from PySide6.QtCore import Qt
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        views = [(name, lambda i=i: self.press(Qt.Key(int(Qt.Key.Key_1) + i), ctrl)) for i, name in enumerate(PAGE_KEYS)]
+        views.append(("help", lambda: self.press(Qt.Key.Key_F1)))
+        for name, show in views:
+            show()
+            self.pump(300)
+            seq = self.tab_walk()
+            # a cycle: read it from the rail's first item, or in a dialog from its top left item
+            first = next((k for k, it in enumerate(seq) if (it.property("modelData") or {}).get("key") == PAGE_KEYS[0]), None)
+            if first is None:
+                pos = [[float(v) for v in self.js(it, self.POS).split(",")] for it in seq]
+                first = min(range(len(seq)), key=lambda k: (pos[k][1], pos[k][0]))
+            seq = seq[first:] + seq[:first]
+            self.assertGreater(len(seq), 1, name)
+            self.assertEqual(self.reading_order_problems(seq), [], name)
+            if len(seq) > 10:
+                self.assertTrue(self.reading_order_problems(seq[::-1]), name)     # the check does see a wrong order
+        self.press(Qt.Key.Key_Escape)
+        self.assertEqual(self.warns, [])
+
     def test_keyboard_only_walkthrough(self):
         """The whole app with the keyboard only: each of the 7 rail pages opened with its Ctrl+number shortcut,
         Tab round every control and back with Shift+Tab (each focused control shows focus, is scrolled into view
@@ -1055,6 +1116,152 @@ class TestKeyboard(Base):
         self.pump(200)
         self.assertEqual(self.js(self.win, "page"), 3)
         self.assertEqual(self.warns, [])
+
+# Every shown text on the window: where it is painted (scene pixels), the box it must stay in (its card, else its
+# clipping parent, else the window), and whether wrapping broke one of its words. JSON text.
+TEXT_LAYOUT = r"""(function () {
+    const root = ROOT, out = [], W = win.width, H = win.height;
+    const tm = Qt.createQmlObject('import QtQuick; TextMetrics {}', root);
+    function rect(it) { const p = it.mapToItem(null, 0, 0); return [p.x, p.y, it.width, it.height] }
+    function op(it) { let o = 1; for (let a = it; a; a = a.parent) o *= a.opacity; return o }
+    function box(it) {
+        for (let a = it.parent; a; a = a.parent)
+            if (String(a).startsWith("Card_QMLTYPE") || a.o2gBox === true || a.clip) return rect(a);
+        return [0, 0, W, H];
+    }
+    function clipOf(it) {           // what of the window the text can show in: its clipping parents, the window
+        let r = [0, 0, W, H];
+        for (let a = it.parent; a; a = a.parent)
+            if (a.clip) {
+                const q = rect(a), x0 = Math.max(r[0], q[0]), y0 = Math.max(r[1], q[1]);
+                r = [x0, y0, Math.max(0, Math.min(r[0] + r[2], q[0] + q[2]) - x0), Math.max(0, Math.min(r[1] + r[3], q[1] + q[3]) - y0)];
+            }
+        return r;
+    }
+    function brokenWord(c) {
+        if (c.wrapMode !== Text.Wrap && c.wrapMode !== Text.WrapAnywhere || c.lineCount < 2) return "";
+        tm.font = c.font;
+        for (const w of c.text.replace(/<[^>]*>/g, " ").split(/\s+/)) {
+            if (w.length < 2 || /[\/._:=<>]/.test(w)) continue;      // paths, names and numbers may break
+            tm.text = w;
+            if (tm.advanceWidth > c.width + 1) return w;
+        }
+        return "";
+    }
+    function walk(it, id) {
+        const kids = it.children;
+        for (let i = 0; i < kids.length; i++) {
+            const c = kids[i];
+            if (!c.visible || op(c) < 0.05) continue;
+            if (c.cursorPosition !== undefined) continue;          // a text field scrolls its own text
+            if (typeof c.text === "string" && c.text.trim() !== "" && c.lineCount !== undefined && c.contentWidth !== undefined) {
+                const r = rect(c), cw = c.contentWidth, ch = c.contentHeight, ha = c.effectiveHorizontalAlignment;
+                const dx = ha === Text.AlignRight ? r[2] - cw : ha === Text.AlignHCenter ? (r[2] - cw) / 2 : 0;
+                const va = c.verticalAlignment;
+                const dy = va === Text.AlignBottom ? r[3] - ch : va === Text.AlignVCenter ? (r[3] - ch) / 2 : 0;
+                out.push({ id: id + "." + i, text: c.text.slice(0, 50), paint: [r[0] + dx, r[1] + dy, cw, ch],
+                           box: box(c), clip: clipOf(c), broken: brokenWord(c) });
+            }
+            walk(c, id + "." + i);
+        }
+    }
+    walk(root, "w");
+    tm.destroy();
+    return JSON.stringify(out);
+})()"""
+
+
+def text_layout_problems(items, tol=1.5):
+    """Texts painted outside their box, texts painted over each other, words broken by wrapping."""
+    bad = []
+    for t in items:
+        x, y, w, h = t["paint"]
+        bx, by, bw, bh = t["box"]
+        if x < bx - tol or x + w > bx + bw + tol:
+            bad.append(f"{t['text']!r}: painted outside its box ({x:.0f}..{x + w:.0f} not in {bx:.0f}..{bx + bw:.0f})")
+        if t["broken"]:
+            bad.append(f"{t['text']!r}: the word {t['broken']!r} is broken across lines")
+    def shown(t):                   # the painted part that is not clipped away (scrolled out of view)
+        x, y, w, h = t["paint"]
+        cx, cy, cw, ch = t.get("clip", [x, y, w, h])
+        x0, y0 = max(x, cx), max(y, cy)
+        return [x0, y0, min(x + w, cx + cw) - x0, min(y + h, cy + ch) - y0]
+
+    for i, a in enumerate(items):
+        for b in items[i + 1:]:
+            if b["id"].startswith(a["id"] + ".") or a["id"].startswith(b["id"] + "."):
+                continue
+            (ax, ay, aw, ah), (bx, by, bw, bh) = shown(a), shown(b)
+            if min(aw, ah, bw, bh) <= 0:
+                continue
+            if min(ax + aw, bx + bw) - max(ax, bx) > tol and min(ay + ah, by + bh) - max(ay, by) > tol:
+                bad.append(f"{a['text']!r} and {b['text']!r} are painted over each other")
+    return bad
+
+
+@needs_qt
+class TestTextScale(AppWindow):
+    """Larger text (OPEN2GPU_TEXT_SCALE 1.5 and 2, and 1 as the base) on every page and in Help, in the smallest
+    window and a common one: no text painted outside its card or the window, no two texts over each other, no word
+    broken by wrapping, no QML warning. Offscreen, software Qt, fake GPUs; the same views are screenshotted by
+    test/snap.py with OPEN2GPU_TEXT_SCALE for a look by eye."""
+    WIN = (1040, 620)
+    maxDiff = None
+
+    def views(self):
+        """(name, the item whose texts are shown): every page, then Help over the page (only Help's own texts:
+        the page behind it is dimmed and out of reach)."""
+        for i, name in enumerate(PAGE_KEYS):
+            self.js(self.win, f"go({i})")
+            self.pump(400)
+            yield name, "contentItem"
+        self.js(self.win, "help.open = true")
+        self.pump(300)
+        yield "help", "help"
+        self.js(self.win, "help.open = false")
+
+    def layout_problems(self):
+        import json as _json
+        bad = []
+        for view, root in self.views():
+            items = _json.loads(self.js(self.win, TEXT_LAYOUT.replace("ROOT", root)))
+            self.assertGreater(len(items), 5, view)
+            bad += [f"{view}: {x}" for x in text_layout_problems(items)]
+        return bad
+
+    def test_every_view_at_every_text_scale(self):
+        for size in ((1040, 620), (1280, 800)):
+            for scale in (1.0, 1.5, 2.0):
+                with self.subTest(size=size, scale=scale):
+                    self.close_window()
+                    self.open_window(*size, text_scale=scale)
+                    self.assertEqual(self.js(self.win, "Theme.fs13"), round(13 * scale))
+                    self.assertEqual(self.layout_problems(), [], f"{size}, text x{scale}")
+                    self.assertEqual(self.warns, [])
+
+    def test_first_start_at_every_text_scale(self):
+        """The same with nothing set up yet: no games, no runs, no title profiles (the empty-state texts)."""
+        import shutil as _shutil
+        from o2gapp import paths, titles
+        for d in (paths.profiles_dir(), paths.runs_dir()):
+            _shutil.rmtree(d)
+            d.mkdir()
+        titles.file_path().unlink()
+        for scale in (1.0, 1.5, 2.0):
+            with self.subTest(scale=scale):
+                self.close_window()
+                self.open_window(*self.WIN, text_scale=scale)
+                self.assertEqual(self.b.profiles, [])
+                self.assertEqual(self.layout_problems(), [], f"text x{scale}")
+                self.assertEqual(self.warns, [])
+
+    def test_the_check_sees_a_bad_layout(self):
+        """Text forced over its card and over another text is reported (the check is not blind)."""
+        items = [{"id": "w.0", "text": "a", "paint": [10, 10, 100, 20], "box": [0, 0, 80, 100], "broken": ""},
+                 {"id": "w.1", "text": "b", "paint": [50, 15, 20, 20], "box": [0, 0, 200, 100], "broken": "word"}]
+        got = text_layout_problems(items)
+        self.assertEqual(len(got), 3, got)
+
 
 def class_name(obj):
     """obj.metaObject().className() without keeping a Python wrapper of the meta-object. A QML item's

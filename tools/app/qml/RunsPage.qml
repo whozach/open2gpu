@@ -29,6 +29,7 @@ Item {
 
     Item {
         id: listPane
+        readonly property bool o2gBox: true
         width: 360; height: parent.height
         Txt { x: Theme.s24; y: Theme.s24; height: Theme.control; text: qsTr("Runs"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
         Txt {
@@ -104,6 +105,8 @@ Item {
         visible: app.runs.length === 0
         x: listPane.width + 1 + (parent.width - listPane.width - 1 - width) / 2
         anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, parent.width - listPane.width - 1 - 2 * Theme.s24)    // wraps in a narrow window
+        wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
         text: qsTr("A run's result and log show here after the first launch.")
         color: Theme.muted
     }

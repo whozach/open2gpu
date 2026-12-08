@@ -16,6 +16,13 @@ frame rate while a game runs. Code: `tools/app/` (see its README for running and
 - Smallest window 1040 x 620 logical pixels; checked at 1x, 1.5x and 2x scale (Hyprland's monitor scale or
   `QT_SCALE_FACTOR`). Long values wrap (run logs) or shorten with "…" (file paths in fields); the frame
   graph keeps its labels in a gutter so the newest frames never cover them.
+- Larger text alone: `OPEN2GPU_TEXT_SCALE` (1 to 2; anything else is 1) scales every type size and the
+  height of controls, not the rest of the layout. Checked on every screen and in Help at 1, 1.5 and 2 in
+  the smallest window and at 1280 x 800: no text outside its card or the window, no two texts over each
+  other, no word broken by wrapping (test_backend `TestTextScale`).
+- Keyboard: every control is reached with Tab and Shift+Tab, shows focus and has a name for screen
+  readers; the Tab order follows the reading order (the rail, then the page top to bottom, left to right
+  within a row; test_backend `TestKeyboard`).
 
 ## 2. Screens
 

@@ -41,6 +41,16 @@ def _reduced_motion():
     return False
 
 
+def _text_scale():
+    """OPEN2GPU_TEXT_SCALE: larger text, 1 to 2 (type sizes and control heights; the rest of the layout stays).
+    Anything else, or unset: 1. For everything larger, Qt's own QT_SCALE_FACTOR scales the whole window."""
+    try:
+        v = float(os.environ.get("OPEN2GPU_TEXT_SCALE", "") or 1)
+    except ValueError:
+        return 1.0
+    return v if 1.0 <= v <= 2.0 else 1.0
+
+
 def cmd_run(a):
     p = profiles.get_profile(a.profile)
     if not p:
@@ -318,6 +328,7 @@ def build_window(page=None, select=None, qml_file=None, backend_factory=None):
     ctx.setContextProperty("startSelect", select or "")
     ctx.setContextProperty("monoFamily", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
     ctx.setContextProperty("windowState", _load_geometry())
+    ctx.setContextProperty("textScaleFactor", _text_scale())
     load_warnings, loaded = [], [False]
 
     def on_warnings(ws):
@@ -351,10 +362,10 @@ def _geom_file():
 
 def _load_geometry():
     try:
-        d = json.loads(_geom_file().read_text(encoding="utf-8"))
-        return {"w": max(1040, int(d.get("w", 1180))), "h": max(620, int(d.get("h", 760))),
+        d = json.loads(fileio.read_head(_geom_file(), 64 << 10).decode("utf-8"))
+        return {"w": min(16384, max(1040, int(d.get("w", 1180)))), "h": min(16384, max(620, int(d.get("h", 760)))),
                 "maximized": bool(d.get("maximized"))}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         return {"w": 1180, "h": 760, "maximized": False}
 
 

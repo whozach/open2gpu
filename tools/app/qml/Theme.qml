@@ -30,11 +30,14 @@ QtObject {
     // type
     readonly property string font: "Inter"
     readonly property string mono: (typeof monoFamily !== "undefined" && monoFamily) ? monoFamily : "monospace"
-    readonly property int fs12: 12
-    readonly property int fs13: 13
-    readonly property int fs15: 15
-    readonly property int fs20: 20
-    readonly property int fs32: 32
+    // larger text (OPEN2GPU_TEXT_SCALE, 1 to 2; main.py): every type size and the height of controls follow it
+    readonly property real textScale: (typeof textScaleFactor === "number" && textScaleFactor >= 1 && textScaleFactor <= 2)
+                                      ? textScaleFactor : 1
+    readonly property int fs12: Math.round(12 * textScale)
+    readonly property int fs13: Math.round(13 * textScale)
+    readonly property int fs15: Math.round(15 * textScale)
+    readonly property int fs20: Math.round(20 * textScale)
+    readonly property int fs32: Math.round(32 * textScale)
 
     // spacing (4 px steps) and shape
     readonly property int s4: 4
@@ -45,7 +48,7 @@ QtObject {
     readonly property int s32: 32
     readonly property int radius: 8
     readonly property int radiusSmall: 6
-    readonly property int control: 32     // height of buttons and fields
+    readonly property int control: Math.round(32 * textScale)     // height of buttons and fields
 
     // motion: one curve, three durations; instant with reduced motion
     readonly property bool reduced: typeof app !== "undefined" && app.reducedMotion

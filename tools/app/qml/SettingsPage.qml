@@ -6,6 +6,7 @@ import QtQuick.Dialogs
 Item {
     id: sp
     property int replay: 0
+    readonly property int keyW: Math.round(120 * Theme.textScale)     // the label column of the info rows
     property var s: Object.assign({}, app.settings)
     property var errs: []
     property bool savedOnce: false
@@ -35,12 +36,15 @@ Item {
 
             FadeIn {
                 order: 0; replay: sp.replay
-                width: body.width; height: 56
+                width: body.width; height: Math.max(56, setHead.height)
                 Column {
+                    id: setHead
                     anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
                     spacing: Theme.s4
                     Txt { text: qsTr("Settings"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold }
-                    Txt { text: qsTr("Used by every profile unless the profile sets its own."); color: Theme.muted; font.pixelSize: Theme.fs12 }
+                    Txt { width: parent.width; wrapMode: Text.Wrap
+                          text: qsTr("Used by every profile unless the profile sets its own."); color: Theme.muted; font.pixelSize: Theme.fs12 }
                 }
             }
 
@@ -91,19 +95,24 @@ Item {
                                     width: parent.width
                                     spacing: Theme.s8
                                     Field {
+                                        id: fld
                                         width: parent.width - (modelData.dlg ? bb.width + Theme.s8 : 0)
                                         label: modelData.label; hint: modelData.hint; placeholder: modelData.ph; mono: true
                                         text: sp.s[modelData.k] || ""
                                         onEdited: sp.set(modelData.k, text)
                                     }
-                                    Btn { id: bb; visible: modelData.dlg !== null; text: qsTr("Browse"); y: 20; onClicked: modelData.dlg.open() }
+                                    Btn { id: bb; visible: modelData.dlg !== null; text: qsTr("Browse"); y: fld.inputY; onClicked: modelData.dlg.open() }
                                 }
                                 Row {
                                     visible: parent.chk.text !== ""
+                                    width: parent.width
                                     spacing: Theme.s8
-                                    Rectangle { width: 6; height: 6; radius: 3; anchors.verticalCenter: parent.verticalCenter; color: sp.tint(parent.parent.chk.state)
+                                    // the dot sits on the first line; a long line wraps under itself
+                                    Rectangle { width: 6; height: 6; radius: 3; y: Math.round((chkText.lineHeight0 - 6) / 2); color: sp.tint(parent.parent.chk.state)
                                         Behavior on color { ColorAnimation { duration: Theme.fast } } }
-                                    Txt { text: parent.parent.chk.text; font.pixelSize: Theme.fs12; color: parent.parent.chk.state === "ok" ? Theme.sub : sp.tint(parent.parent.chk.state) }
+                                    Txt { id: chkText; readonly property real lineHeight0: Theme.fs12 * 1.4
+                                          width: parent.width - 6 - Theme.s8; wrapMode: Text.Wrap
+                                          text: parent.parent.chk.text; font.pixelSize: Theme.fs12; color: parent.parent.chk.state === "ok" ? Theme.sub : sp.tint(parent.parent.chk.state) }
                                 }
                             }
                         }
@@ -156,11 +165,11 @@ Item {
                                 spacing: Theme.s12
                                 width: sc.width
                                 Row {
-                                    width: 120; spacing: Theme.s8
+                                    width: sp.keyW; spacing: Theme.s8
                                     Rectangle { width: 6; height: 6; radius: 3; anchors.verticalCenter: parent.verticalCenter; color: sp.tint(modelData.st) }
                                     Txt { text: modelData.k; color: Theme.sub; font.pixelSize: Theme.fs12 }
                                 }
-                                Txt { width: sc.width - 132; text: modelData.v; font.pixelSize: Theme.fs12; wrapMode: Text.Wrap }
+                                Txt { width: sc.width - sp.keyW - Theme.s12; text: modelData.v; font.pixelSize: Theme.fs12; wrapMode: Text.Wrap }
                             }
                         }
                     }
@@ -185,8 +194,9 @@ Item {
                             delegate: Row {
                                 required property var modelData
                                 spacing: Theme.s12
-                                Txt { width: 120; height: 20; text: modelData.k; color: Theme.sub; font.pixelSize: Theme.fs12 }
-                                Txt { height: 20; text: modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12 }
+                                Txt { width: sp.keyW; text: modelData.k; color: Theme.sub; font.pixelSize: Theme.fs12 }
+                                Txt { width: fc.width - sp.keyW - Theme.s12; wrapMode: Text.WrapAnywhere     // a long path wraps
+                                      text: modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12 }
                             }
                         }
                     }

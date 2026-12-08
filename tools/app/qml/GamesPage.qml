@@ -44,8 +44,9 @@ Item {
     // ---------- list ----------
     Item {
         id: listPane
+        readonly property bool o2gBox: true
         enabled: !importDlg.open
-        width: page.width < 900 ? 260 : 320          // more room for the editor in small windows
+        width: Math.round((page.width < 900 ? 260 : 320) * Math.min(Theme.textScale, 1.15))   // more room for the editor in small windows
         height: parent.height
         z: addMenu.open ? 6 : 0
         MouseArea { anchors.fill: parent; z: 9; visible: addMenu.open; onClicked: addMenu.open = false }
@@ -57,7 +58,8 @@ Item {
             height: Math.max(Theme.control, gamesTitle.height)
             // the title wraps beside the Add button when a language or a wide default font makes it long
             Txt { id: gamesTitle; text: qsTr("Games"); font.pixelSize: Theme.fs20; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
-                  width: parent.width - addBtn.width - Theme.s12; wrapMode: Text.Wrap }
+                  width: parent.width - addBtn.width - Theme.s12; wrapMode: Text.Wrap
+                  fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.fs13 }   // a word too wide for the room: smaller, not broken
             Btn {
                 id: addBtn
                 text: qsTr("Add")

@@ -383,7 +383,8 @@ Item {
                         x: Theme.s16; y: Theme.s16
                         width: parent.width - 2 * Theme.s16
                         spacing: Theme.s16
-                        SectionTitle { text: ed.has && ed.d.enabled ? qsTr("Two-GPU rendering") : qsTr("Two-GPU rendering · off for this game") }
+                        SectionTitle { width: parent.width; wrapMode: Text.Wrap
+                                       text: ed.has && ed.d.enabled ? qsTr("Two-GPU rendering") : qsTr("Two-GPU rendering · off for this game") }
 
                         // split
                         SettingRow {

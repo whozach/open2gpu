@@ -66,7 +66,8 @@ Window {
     Rectangle {
         id: rail
         enabled: !help.open && !errorPanel.open && !games.modal && !titlesPage.modal     // Tab stays inside an open dialog
-        width: 200
+        readonly property bool o2gBox: true          // its texts stay inside it (test_backend TestTextScale)
+        width: Math.round(200 * Math.min(Theme.textScale, 1.3))
         height: parent.height
         color: Theme.rail
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
