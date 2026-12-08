@@ -25,7 +25,54 @@ BUFFER_LINE = ("warn:  O2G: step F: GPU1 reads buffer 65536 bytes, bind 0x80, mi
                "in frame 7; last written on GPU0 in frame 4: AFR reads stale data here")
 
 
+# The fork's logical-owner and counter lines (formats as the fork prints them, docs/logical-owner-mode.md)
+LOGICAL_LOG = """info:  O2G: step F detection on (O2G_DETECT=1, logical owners: one GPU, no second device): logging reads of data only the other GPU has
+warn:  O2G: step F: GPU0 reads texture2d 1280x720 x1 format 28 mips 1 samples 1, bind 0x8 (3840 KiB) via PS SRV in frame 2; last written on GPU1 in frame 1: AFR reads stale data here
+info:  O2G: step F detection summary: 1 resources read on a GPU without their current contents; 118 of 120 frames had such reads; per frame avg 0.983333 reads (max 1), 3.6875 MiB
+info:  O2G: step F work per frame: draws 3.000 (indirect 0.000), dispatches 1.000 (indirect 1.000); 120 frames
+info:  O2G: step F first cross position: 118 frames, min 0.250, median 0.250, p90 0.250
+info:  O2G: step F owners: logical
+"""
+
+
 class StepFReport(unittest.TestCase):
+    def test_logical_and_counters(self):
+        log = sr.parse_log(LOGICAL_LOG)
+        self.assertTrue(log["logical"] and log["detect_on"])
+        self.assertEqual(log["work"], {"draws": 3.0, "draws_indirect": 0.0, "dispatches": 1.0,
+                                       "dispatches_indirect": 1.0, "frames": 120})
+        self.assertEqual(log["cross_position"], {"frames": 118, "min": 0.25, "median": 0.25, "p90": 0.25})
+        self.assertIn("logical owners on one GPU", sr.reading(log, None))
+        md = sr.markdown({"run": "x", **log, "verify": None, "reading": sr.reading(log, None)})
+        self.assertIn("## x (logical owners, one GPU: diagnosis only)", md)
+        self.assertIn("- work per frame: 3.000 draws (0.000 indirect), 1.000 dispatches (1.000 indirect), 120 frames", md)
+        self.assertIn("first cross position (0 = first draw or dispatch, 1 = last): 118 frames, min 0.250", md)
+        # either marker alone labels the run; an AFR log is not labelled
+        self.assertTrue(sr.parse_log(PLAIN_LOG + "info:  O2G: step F owners: logical\n")["logical"])
+        self.assertTrue(sr.parse_log(LOGICAL_LOG.splitlines()[0])["logical"])
+        afr = sr.parse_log(HISTORY_LOG)
+        self.assertFalse(afr["logical"])
+        self.assertNotIn("logical", sr.reading(afr, None))
+        none = sr.parse_log("info:  O2G: step F first cross position: 0 frames, none\r\n")
+        self.assertEqual(none["cross_position"], {"frames": 0})
+        self.assertIn("no frame had a stale read", sr.markdown({"run": "y", **none, "verify": None, "reading": "-"}))
+        for bad in ("O2G: step F first cross position: 5 frames, none",
+                    "O2G: step F work per frame: draws 3 (indirect 0), dispatches 1; 9 frames"):
+            got = sr.parse_log(bad)
+            self.assertIsNone(got["work"])
+            self.assertIsNone(got["cross_position"])
+
+    def test_verify_with_work_columns(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
+            f.write("frame,owner,hash_gpu0,hash_gpu1,hash_owner,match,cross_count,cross_bytes,draws,draws_indirect,"
+                    "dispatches,dispatches_indirect,first_cross_at\n")
+            f.write("0,0,a,0,a,1,0,0,3,0,1,1,\n1,1,b,0,b,1,1,4096,3,0,1,1,0.250\n2,0,c,0,c,1,1,4096,3,0,1,1,0.750\n")
+        try:
+            v = sr.parse_verify(f.name)
+            self.assertEqual((v["frames_with"], v["first_cross_frames"], v["first_cross_median"]), (2, 2, 0.25))
+        finally:
+            os.unlink(f.name)
+
     def test_history(self):
         log = sr.parse_log(HISTORY_LOG)
         self.assertTrue(log["detect_on"])

@@ -191,5 +191,5 @@ decisions and refusals, the SIMULATED rule, logical-owner logs, the size and dep
 randomly mutated files and every truncation: no crash, and an accepted file
 always passes the entry rules and round-trips), `o2g_profile_cli` (the tool
 on fake run folders: build, merge, evidence check, edited or missing logs,
-three kinds of SIMULATED marker, a logical-owner log, usage) and `o2g_profile_mutants` (43 broken
+three kinds of SIMULATED marker, a logical-owner log, usage) and `o2g_profile_mutants` (51 broken
 versions of the loader and builder; the tests must fail on each).

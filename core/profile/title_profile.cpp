@@ -940,6 +940,46 @@ static bool parseMirroredLine(std::string_view line, Detection& d) {
     return true;
 }
 
+// "O2G: step F work per frame: draws <a> (indirect <b>), dispatches <c> (indirect <d>); <n> frames"
+static bool parseWorkLine(std::string_view line, Detection& d) {
+    static constexpr std::string_view kTag = "O2G: step F work per frame: ";
+    size_t p = line.find(kTag) + kTag.size();
+    double a, b, c, e;
+    uint64_t n;
+    if (!expect(line, p, "draws ") || !readDouble(line, p, a) || !expect(line, p, " (indirect ") ||
+        !readDouble(line, p, b) || !expect(line, p, "), dispatches ") || !readDouble(line, p, c) ||
+        !expect(line, p, " (indirect ") || !readDouble(line, p, e) || !expect(line, p, "); ") ||
+        !readU64(line, p, n) || !expect(line, p, " frames") || p != line.size())
+        return false;
+    // averages per frame: not negative, indirect a part of its total
+    if (!(a >= 0 && b >= 0 && c >= 0 && e >= 0 && b <= a && e <= c)) return false;
+    d.draws = a, d.drawsIndirect = b, d.dispatches = c, d.dispatchesIndirect = e, d.workFrames = n;
+    ++d.workLines;
+    return true;
+}
+
+// "O2G: step F first cross position: <n> frames, min <x>, median <x>, p90 <x>" or "...: 0 frames, none"
+static bool parseCrossPosLine(std::string_view line, Detection& d) {
+    static constexpr std::string_view kTag = "O2G: step F first cross position: ";
+    size_t p = line.find(kTag) + kTag.size();
+    uint64_t n;
+    if (!readU64(line, p, n) || !expect(line, p, " frames, ")) return false;
+    if (n == 0) {
+        if (!expect(line, p, "none") || p != line.size()) return false;
+        d.crossPosFrames = 0, d.crossPosMin = d.crossPosMedian = d.crossPosP90 = 0;
+        ++d.crossPosLines;
+        return true;
+    }
+    double mn, md, p90;
+    if (!expect(line, p, "min ") || !readDouble(line, p, mn) || !expect(line, p, ", median ") ||
+        !readDouble(line, p, md) || !expect(line, p, ", p90 ") || !readDouble(line, p, p90) || p != line.size())
+        return false;
+    if (!(mn >= 0 && mn <= md && md <= p90 && p90 <= 1)) return false;
+    d.crossPosFrames = n, d.crossPosMin = mn, d.crossPosMedian = md, d.crossPosP90 = p90;
+    ++d.crossPosLines;
+    return true;
+}
+
 Detection parseDetectionLog(std::string_view text) {
     Detection d;
     size_t b = 0;
@@ -957,6 +997,10 @@ Detection parseDetectionLog(std::string_view text) {
             if (!parseClearLine(line, d)) ++d.brokenCounterLines;
         } else if (line.find("O2G: mirrored writes per frame: ") != std::string_view::npos) {
             if (!parseMirroredLine(line, d)) ++d.brokenCounterLines;
+        } else if (line.find("O2G: step F work per frame: ") != std::string_view::npos) {
+            if (!parseWorkLine(line, d)) ++d.brokenCounterLines;
+        } else if (line.find("O2G: step F first cross position: ") != std::string_view::npos) {
+            if (!parseCrossPosLine(line, d)) ++d.brokenCounterLines;
         }
         Cross c;
         if (parseCrossLine(line, c)) d.crosses.push_back(std::move(c));
@@ -992,8 +1036,10 @@ BuildResult buildTitle(const BuildInput& in, const Detection& d) {
                     "needs a two-GPU AFR run");
     if (!d.on && d.summaries == 0) return fail("no step F output (run without O2G_DETECT=1, or not in AFR mode)");
     if (d.brokenSummaries) return fail("a step F summary line could not be read");
-    if (d.brokenCounterLines) return fail("a clear-check or mirrored-writes line could not be read");
-    if (d.clearLines > 1 || d.mirroredLines > 1) return fail("more than one clear-check or mirrored-writes line");
+    if (d.brokenCounterLines)
+        return fail("a clear-check, mirrored-writes, work-per-frame or first-cross-position line could not be read");
+    if (d.clearLines > 1 || d.mirroredLines > 1 || d.workLines > 1 || d.crossPosLines > 1)
+        return fail("more than one clear-check, mirrored-writes, work-per-frame or first-cross-position line");
     if (d.summaries == 0) return fail("detection was on but there is no summary line (the run did not end normally)");
     if (d.summaries > 1) return fail(std::to_string(d.summaries) + " summary lines: one run, one process per folder");
     if (d.frames < kMinDetectFrames)

@@ -1,7 +1,9 @@
 # Logical owner mode: step F detection on one GPU
 
-Status: **design**. The core side's guard is built (title profiles refuse
-logical-owner logs, below). The fork side and the new counters are not built.
+Status: **built, CPU-tested only** (no GPU run yet). Fork side: the mode,
+the markers, the counters and the CSV columns (local fork build, its own CPU
+tests). Core side: title profiles refuse logical-owner logs, and
+`parseDetectionLog` reads the counter lines (below).
 
 ## Why
 
@@ -55,19 +57,31 @@ All on DXVK's log, as the existing step F lines:
 
 1. The detection-on line names the mode:
    `O2G: step F detection on (O2G_DETECT=1, logical owners: one GPU, no second device): logging reads of data only the other GPU has`
-2. Once, before the summary: `O2G: step F owners: logical`
-3. At exit, work per frame (averages over the counted frames):
+2. Once at exit, just before the mode's summary line (whose label is then
+   `logical`), also with detection off: `O2G: step F owners: logical`
+3. At exit, work per frame (averages over all presented frames, three
+   decimals), also without `O2G_DETECT`:
    `O2G: step F work per frame: draws <a> (indirect <b>), dispatches <c> (indirect <d>); <n> frames`
-4. At exit, where in the frame the first stale read happens:
+4. At exit, with detection on, where in the frame the first stale read happens:
    `O2G: step F first cross position: <n> frames, min <x>, median <x>, p90 <x>`
    with `x` = (index of the first draw or dispatch in the frame that reads a
    resource only the other GPU has) / (draws + dispatches in that frame),
-   from 0 (the first) to 1, three decimals. Frames without such a read are
-   not counted; `<n>` = 0 prints `none` instead of the numbers.
+   from 0 (the first) to 1, three decimals. The index counts draws and
+   dispatches together from 0 each frame; only their reads count (copies,
+   clears and the like do not). Median = the lower middle value
+   (`v[(n-1)/2]`), p90 = nearest rank (the ceil(0.9 n)-th smallest). Frames
+   without such a read are not counted; with none the line is
+   `O2G: step F first cross position: 0 frames, none`.
 
 Lines 3 and 4 are printed in AFR mode too (they are cheap), so the two modes
 can be compared once two GPUs are allowed. Lines 1 and 2 only in logical
 mode; either one marks the log as logical.
+
+Also in the fork, in both modes: an indirect draw or dispatch checks its
+argument buffer as a read (`via indirect arguments`). In logical mode
+`frames.csv` records owner 0 (the GPU that rendered), so bench readers never
+see GPU1 frames that did not happen; the verify CSV keeps the logical owner,
+with `hash_owner` = `hash_gpu0` and `hash_gpu1` 0.
 
 Per-frame columns in `O2G_VERIFY_CSV` (when detection is on, both modes):
 the existing `cross_count,cross_bytes`, then
@@ -106,9 +120,16 @@ This guard is why the fork must print line 1 or 2 in logical mode: without a
 marker, a logical log reads as AFR evidence and could make an "allowed"
 entry from a one-GPU run.
 
-Planned (after the fork's lines are fixed): `parseDetectionLog` reads lines 3
-and 4 into `Detection` (report only, not into the profile file);
-`tools/d3d11smoke/stepf-report.py` shows them and labels logical runs.
+Counters (built): `parseDetectionLog` reads lines 3 and 4 into `Detection`
+(report only, never into a profile entry). Fail closed as the other counter
+lines: a line that does not read (indirect above its total, a negative or
+non-numeric value, text after the end, a position outside 0..1 or out of
+order, `none` with frames) or a second copy of one stops `o2g_profile build`.
+Tests: `core/tests/profile_tests.cpp` (the fork's formats, eleven broken
+lines, an entry unchanged by the lines) and eight more mutants.
+`tools/d3d11smoke/stepf-report.py` shows them, reads the new verify CSV
+columns and labels a logical run "diagnosis only"
+(`tools/d3d11smoke/test_stepf_report.py`).
 
 ## Who builds what
 
@@ -117,7 +138,7 @@ and 4 into `Detection` (report only, not into the profile file);
   columns; lines 1 to 4. CPU tests in the fork's `tests/o2g/run.sh`: owners
   alternate with one device, the TAA-style history case gives one cross per
   frame as in AFR mode, the counters, the first cross position, the markers.
-- Core: the guard above (built); reading lines 3 and 4 (planned).
+- Core: the guard above and reading lines 3 and 4 (built).
 
 ## Checks before a number is trusted
 

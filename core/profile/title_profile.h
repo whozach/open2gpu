@@ -134,6 +134,16 @@ struct Detection {
     // "O2G: mirrored writes per frame: constant <x> MiB, vertex-index <x> MiB, texture <x> MiB, persistent <x> MiB"
     int mirroredLines = 0;
     std::array<double, kWriteClasses> mirroredWriteMib{};
+    // Report only (never written into a profile entry), docs/logical-owner-mode.md:
+    // "O2G: step F work per frame: draws <a> (indirect <b>), dispatches <c> (indirect <d>); <n> frames"
+    int workLines = 0;
+    double draws = 0, drawsIndirect = 0, dispatches = 0, dispatchesIndirect = 0;
+    uint64_t workFrames = 0;
+    // "O2G: step F first cross position: <n> frames, min <x>, median <x>, p90 <x>" or "...: 0 frames, none";
+    // x = index of the first draw or dispatch with a stale read / draws and dispatches in that frame, 0..1
+    int crossPosLines = 0;
+    uint64_t crossPosFrames = 0;
+    double crossPosMin = 0, crossPosMedian = 0, crossPosP90 = 0;
     int brokenCounterLines = 0;
 };
 Detection parseDetectionLog(std::string_view text);

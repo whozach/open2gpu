@@ -217,6 +217,34 @@ static void testDetection() {
     CHECK(k.mirroredLines == 1 && k.mirroredWriteMib[0] == 0.5 && k.mirroredWriteMib[3] == 0.125);
     Detection kb = parseDetectionLog("O2G: mirrored writes per frame: constant 0.5 MiB, texture 1 MiB\n");
     CHECK(kb.brokenCounterLines == 1);
+    // the work and first-cross-position lines (the fork's formats, docs/logical-owner-mode.md): report only
+    Detection w = parseDetectionLog(std::string(kPlainLog) +
+                                    "info:  O2G: step F work per frame: draws 812.500 (indirect 12.000), dispatches "
+                                    "40.250 (indirect 3.000); 600 frames\n"
+                                    "info:  O2G: step F first cross position: 598 frames, min 0.000, median 0.125, p90 0.900\n");
+    CHECK(w.workLines == 1 && w.draws == 812.5 && w.drawsIndirect == 12.0 && w.dispatches == 40.25 &&
+          w.dispatchesIndirect == 3.0 && w.workFrames == 600u && w.brokenCounterLines == 0);
+    CHECK(w.crossPosLines == 1 && w.crossPosFrames == 598u && w.crossPosMin == 0.0 && w.crossPosMedian == 0.125 &&
+          w.crossPosP90 == 0.9);
+    Detection wn = parseDetectionLog("O2G: step F first cross position: 0 frames, none\n");
+    CHECK(wn.crossPosLines == 1 && wn.crossPosFrames == 0u && wn.brokenCounterLines == 0);
+    for (const char* bad : {
+             "O2G: step F work per frame: draws 5 (indirect 6), dispatches 1 (indirect 0); 10 frames",   // indirect > all
+             "O2G: step F work per frame: draws 5 (indirect 1), dispatches 1 (indirect 2); 10 frames",
+             "O2G: step F work per frame: draws -5 (indirect 0), dispatches 1 (indirect 0); 10 frames",
+             "O2G: step F work per frame: draws 5 (indirect 1), dispatches 1; 10 frames",
+             "O2G: step F work per frame: draws 5 (indirect 1), dispatches 1 (indirect 0); 10 frames x",
+             "O2G: step F work per frame: draws nan (indirect 0), dispatches 1 (indirect 0); 10 frames",
+             "O2G: step F first cross position: 0 frames, min 0.000, median 0.100, p90 0.200",  // 0 frames: none
+             "O2G: step F first cross position: 5 frames, none",
+             "O2G: step F first cross position: 5 frames, min 0.300, median 0.200, p90 0.900",   // not ordered
+             "O2G: step F first cross position: 5 frames, min 0.100, median 0.200, p90 1.500",   // past the end
+             "O2G: step F first cross position: 5 frames, min 0.100, median 0.200",
+         }) {
+        Detection b = parseDetectionLog(std::string(bad) + "\n");
+        if (b.brokenCounterLines != 1) std::printf("  not refused: %s\n", bad);
+        CHECK(b.brokenCounterLines == 1 && b.workLines == 0 && b.crossPosLines == 0);
+    }
 }
 
 static BuildInput input(std::optional<double> budget) {
@@ -274,6 +302,18 @@ static void testBuild() {
                                     "O2G: step F clear check: 2 render targets/UAVs first read without a prior clear\n");
     BuildResult rk = buildTitle(input(4.0), k);
     CHECK(rk.ok && rk.title.evidence->unclearedFirstReads == 2u);
+    // the work and first-cross lines never change an entry; a broken or second one refuses it (fail closed)
+    const std::string workLine = "O2G: step F work per frame: draws 100.000 (indirect 2.000), dispatches 4.000 (indirect 0.000); 600 frames\n";
+    const std::string posLine = "O2G: step F first cross position: 590 frames, min 0.000, median 0.050, p90 0.100\n";
+    BuildResult rw = buildTitle(input(4.0), parseDetectionLog(std::string(kHistoryLog) + workLine + posLine));
+    CHECK(rw.ok && serialize(Profiles{{rw.title}}) == serialize(Profiles{{r.title}}));
+    BuildResult rw2 = buildTitle(input(4.0), parseDetectionLog(std::string(kHistoryLog) + workLine + workLine));
+    CHECK(!rw2.ok && rw2.error.find("more than one") == 0);
+    BuildResult rp2 = buildTitle(input(4.0), parseDetectionLog(std::string(kHistoryLog) + posLine + posLine));
+    CHECK(!rp2.ok && rp2.error.find("more than one") == 0);
+    BuildResult rwb = buildTitle(input(4.0), parseDetectionLog(std::string(kHistoryLog) +
+                                 "O2G: step F work per frame: draws 1 (indirect 2), dispatches 0 (indirect 0); 9 frames\n"));
+    CHECK(!rwb.ok && rwb.error.find("could not be read") != std::string::npos);
     // refusals
     BuildInput sim = input(4.0);
     sim.simulated = true;
