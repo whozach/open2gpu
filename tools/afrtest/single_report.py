@@ -16,7 +16,11 @@ Layout (one folder per cost, each cost its own series; run_single_gpu.sh writes 
 Each run folder: app/frames.csv, app/frames-detail.csv, app/summary.json (afrtest), guard.pre.rc (must be 0),
 guard.post.rc (0 or 2; both required), guard.rc (= post),
 guard.vm_running (yes|no), loader.log (VK_LOADER_DEBUG=layer output), run-meta.json (exit_code, kind, commit,
-afrtest_sha256, layer_sha256, desktop_shared).
+afrtest_sha256, layer_sha256, desktop_shared, and from runbook v8: gpu1_present, gpu1_state, device_pci).
+GPU1 tag (runbook v8 A2): gpu1_present/gpu1_state must be yes/idle-unpolled or no/vm-only-vfio in every run, and one
+tag for the whole series (C0' and timing runs, every cost); missing, unknown or mixed = NO VERDICT. The claim
+names the tag. Device pin (v8 A5): run-meta device_pci must be GPU0's address (O2G_GPU0_PCI, default 0000:01:00.0)
+and equal app/summary.json gpus[0].pci; otherwise the run is invalid.
 Counted frames = the frames listed in app/frames.csv (never 'frame >= warmup': with --ramp-s the ramp frames
 are in frames-detail.csv too); their present_ns are read from app/frames-detail.csv. Intervals = the
 consecutive differences of those present_ns, in ms (2000 frames -> 1999 intervals).
@@ -59,6 +63,8 @@ METRICS = ("median", "p99", "low1")
 SAME_IN_A_COST = ("commit", "afrtest_sha256", "layer_sha256")
 C0_FIXED = dict(FIXED, frames=300, hash_every=1)
 C0_MIN_COMMON = 200
+GPU1_TAGS = {("yes", "idle-unpolled"), ("no", "vm-only-vfio")}   # runbook v8 A2: (gpu1_present, gpu1_state)
+GPU0_PCI = os.environ.get("O2G_GPU0_PCI") or "0000:01:00.0"   # runbook v8 A5
 
 
 class BadInput(Exception):
@@ -147,7 +153,8 @@ def run_invalid(run, cost, arm, kind="perf"):
     """Why a run cannot be used (decided before its metrics are read), or ''. arm: 'g3', 'a' or 'b'.
     kind 'correctness' (C0'): the C0' command, and a VM may run (the runbook allows it); every other rule holds."""
     try:
-        cfg = load_json(os.path.join(run, "app", "summary.json")).get("config") or {}
+        summ = load_json(os.path.join(run, "app", "summary.json"))
+        cfg = summ.get("config") or {}
         meta = load_json(os.path.join(run, "run-meta.json"))
     except BadInput as e:
         return str(e)
@@ -191,6 +198,20 @@ def run_invalid(run, cost, arm, kind="perf"):
         return f"run kind {meta.get('kind')!r} (this stage needs {kind!r})"
     if meta.get("desktop_shared") not in ("yes", "no"):
         return "desktop-shared tag not recorded"
+    tag = (meta.get("gpu1_present"), meta.get("gpu1_state"))
+    if tag[0] is None or tag[1] is None:
+        return "GPU1 tag not recorded (run-meta gpu1_present, gpu1_state)"
+    if tag not in GPU1_TAGS:
+        return f"GPU1 tag unknown: gpu1_present={tag[0]!r}, gpu1_state={tag[1]!r}"
+    dev = meta.get("device_pci")
+    if not isinstance(dev, str) or not dev:
+        return "device_pci not recorded"
+    if dev != GPU0_PCI:
+        return f"device {dev} is not GPU0 ({GPU0_PCI})"
+    gl = summ.get("gpus")
+    sp = gl[0].get("pci") if isinstance(gl, list) and gl and isinstance(gl[0], dict) else None
+    if sp != dev:
+        return f"app/summary.json gpus[0].pci {sp!r} is not run-meta's device_pci {dev}"
     for k in SAME_IN_A_COST:
         if not isinstance(meta.get(k), str) or not meta.get(k):
             return f"run-meta {k} not recorded"
@@ -437,6 +458,16 @@ def judge_series(series):
     results, scene, c0 = {}, {}, {}
     for c in COSTS:
         c0[c] = report_c0(series, c, lines)
+    tags = set()
+    for c in costs:   # every run of the series, C0' and timing, every cost: one GPU1 tag (runbook v8 A2)
+        for sub in sorted(os.listdir(os.path.join(series, c))) if c in COSTS else []:
+            d = os.path.join(series, c, sub)
+            for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                try:
+                    md = load_json(os.path.join(d, name, "run-meta.json"))
+                except BadInput:
+                    continue   # that run is invalid on its own
+                tags.add((str(md.get("gpu1_present")), str(md.get("gpu1_state"))))
     for c in [c for c in COSTS if c in costs]:
         if c not in VERDICT_COSTS and not any(os.path.isdir(os.path.join(series, c, s)) for s in ("g3", "g5")):
             continue   # a cost with C0' runs only: no timing scene
@@ -447,8 +478,14 @@ def judge_series(series):
                            "n0_spread_g5a", "n0", "margin", "decision"]) + "\n")
         for r in rows:
             f.write("\t".join(r) + "\n")
+    if len(tags) > 1:
+        lines.append("- runs differ in the GPU1 tag: " + ", ".join("/".join(t) for t in sorted(tags))
+                     + " (one tag per series, runbook v8 A2): NO VERDICT for the series")
+        c0 = {c: "NO VERDICT" for c in c0}
+        results = {c: "NO VERDICT" for c in results}
     return {"c0": c0, "results": results, "scene": scene, "lines": lines,
-            "stray": [c for c in costs if c not in COSTS]}
+            "stray": [c for c in costs if c not in COSTS],
+            "tag": "/".join(next(iter(tags))) if len(tags) == 1 else "mixed" if tags else "none recorded"}
 
 
 def combine(states):
@@ -509,7 +546,12 @@ def main(argv):
     rec = f"; for the record, no verdict: {', '.join(f'{c} ({results[c]})' for c in record)}" if record else ""
     every = [c0_all] + [results[c] for c in scenes]
     many = f"; {len(args)} series, every one counts" if len(args) > 1 else ""
-    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec + many
+    if len(args) == 1:
+        cond = f"; GPU1 present/state: {states[0]['tag']}, device {GPU0_PCI}"
+    else:
+        cond = ("; GPU1 present/state per series: " + ", ".join(f"{os.path.basename(os.path.normpath(a))} {st['tag']}"
+                                                              for a, st in zip(args, states)) + f", device {GPU0_PCI}")
+    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec + many + cond
     if stray:
         v, rc = f"NO VERDICT (single GPU) - not a pre-registered cost: {', '.join(stray)}", 2
     elif "FAIL" in every:

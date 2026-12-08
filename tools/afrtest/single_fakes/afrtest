@@ -3,6 +3,8 @@
 # same arguments plus simulation settings taken from the run (cost from --steps, seed from the run folder name,
 # arm B = OPEN2GPU_AFR=1 costs more), and prints a loader line for the layer when the loader would load it.
 # Test switches (files in $O2G_FAKE_T): AFR_RC (exit code), AFR_SLEEP (s before the run), AFR_IGNORE_TERM.
+# The device (as the real afrtest: app/summary.json gpus[0].pci and the "device 0:" line): AFR_PCI (default
+# 0000:01:00.0), AFR_PCI_STDOUT (another address in the line only), AFR_NO_DEVICE (neither).
 # A TERM during AFR_SLEEP is logged to calls.log ("TERM afrtest", or "TERM afrtest ignored").
 # SPDX-License-Identifier: MIT
 T=${O2G_FAKE_T:?}
@@ -33,4 +35,20 @@ if [ -e "$T/AFR_SLEEP" ]; then sleep "$(cat "$T/AFR_SLEEP")" & wait $! 2>/dev/nu
   if [ "${termed:-0}" = 1 ]; then sleep 0.5; exit 143; fi
   while [ -e "$T/AFR_IGNORE_TERM" ]; do sleep 0.2; done; fi
 [ -e "$T/AFR_RC" ] && exit "$(cat "$T/AFR_RC")"
-exec "${O2G_FAKE_SIMRUN:?}" "${args[@]}" --sim-desktop-pct "$pct" --sim-jitter "$jit" --sim-seed "$seed"
+trap - TERM
+"${O2G_FAKE_SIMRUN:?}" "${args[@]}" --sim-desktop-pct "$pct" --sim-jitter "$jit" --sim-seed "$seed"; rc=$?
+pci=$(cat "$T/AFR_PCI" 2>/dev/null || echo 0000:01:00.0)
+[ -e "$T/AFR_NO_DEVICE" ] && pci=
+[ -z "$pci" ] || echo "device 0: gpu0 ($(cat "$T/AFR_PCI_STDOUT" 2>/dev/null || echo "$pci"), SIMULATED gpu0), driver simulated, VRAM budget 0 MiB, clock cpu-only"
+[ -f "$out/summary.json" ] && python3 -I - "$out/summary.json" "$pci" <<'PYEOF'
+import json, sys
+p, pci = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+for g in d.get("gpus") or []:
+    if pci:
+        g["pci"] = pci
+    else:
+        g.pop("pci", None)
+json.dump(d, open(p, "w"), indent=1)
+PYEOF
+exit $rc

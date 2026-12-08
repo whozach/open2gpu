@@ -124,6 +124,18 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("series rule: a pass outvotes a fail", 'for v in ("FAIL", "INCONCLUSIVE", "PASS"):', 'for v in ("PASS", "FAIL", "INCONCLUSIVE"):'),
     ("series rule: a pass outvotes an inconclusive", 'for v in ("FAIL", "INCONCLUSIVE", "PASS"):', 'for v in ("FAIL", "PASS", "INCONCLUSIVE"):'),
     ("counted frames from frames-detail.csv", "t = [pres[x] for x in counted]", "t = [pres[x] for x in sorted(pres)]"),
+    ('GPU1 tag missing not named', 'if tag[0] is None or tag[1] is None:\n        return "GPU1 tag not recorded', 'if False:\n        return "GPU1 tag not recorded'),
+    ('unknown GPU1 tag accepted', 'if tag not in GPU1_TAGS:', 'if False:'),
+    ('GPU1 present with the VM state accepted', 'GPU1_TAGS = {("yes", "idle-unpolled"), ("no", "vm-only-vfio")}', 'GPU1_TAGS = {(p, s) for p in ("yes", "no") for s in ("idle-unpolled", "vm-only-vfio")}'),
+    ('device_pci missing not named', 'if not isinstance(dev, str) or not dev:\n        return "device_pci not recorded"', 'if False:\n        return "device_pci not recorded"'),
+    ('a run on another device accepted', 'if dev != GPU0_PCI:', 'if False:'),
+    ('summary.json device not compared', 'if sp != dev:', 'if False:'),
+    ('mixed GPU1 tags accepted', 'if len(tags) > 1:', 'if False:'),
+    ('GPU1 tag read from timing runs only', 'for sub in sorted(os.listdir(os.path.join(series, c))) if c in COSTS else []:', 'for sub in ("g3", "g5") if c in COSTS else []:'),
+    ("mixed tag: C0' keeps its result", '        c0 = {c: "NO VERDICT" for c in c0}\n', ''),
+    ('mixed tag: costs keep their result', '        results = {c: "NO VERDICT" for c in results}\n', ''),
+    ('the claim does not name the tag', '+ rec + many + cond', '+ rec + many'),
+    ("several series: the first one's tag only", '    if len(args) == 1:\n        cond = f"; GPU1 present/state: {states[0][\'tag\']}', '    if True:\n        cond = f"; GPU1 present/state: {states[0][\'tag\']}'),
 ]
 
 
@@ -279,6 +291,8 @@ def main():
         rc, out = report(only)
         check(rc == 0 and "Verdict: PASS (single GPU" in out and "for the record" not in out,
               f"C0' for every cost, timing at 12 ms and 24 ms only: PASS (exit {rc})")
+        check(out.splitlines()[0].endswith("; GPU1 present/state: yes/idle-unpolled, device 0000:01:00.0"),
+              "the claim names the GPU1 tag and the device (runbook v8)")
 
         def broken(name, change, want_rc, needle):
             t = os.path.join(tmp, name.replace(" ", "-"))
@@ -587,6 +601,51 @@ def main():
             return f
         broken("G5 not in ABBA order", swap_start("12ms/g5/r02-a", "12ms/g5/r02-b"), 2, "G5 runs not in the ABBA order")
         broken("G5 order unknown", meta("24ms/g5/r07-a", t_start=None), 2, "G5 order cannot be checked")
+
+        # --- runbook v8: the GPU1 tag and the device pin
+        other_tag = dict(gpu1_present="no", gpu1_state="vm-only-vfio")
+        broken("GPU1 tag not recorded", meta(G, gpu1_present=None), 2, "GPU1 tag not recorded")
+        broken("GPU1 state unknown", meta(G, gpu1_state="polled"), 2, "GPU1 tag unknown: gpu1_present='yes', gpu1_state='polled'")
+        broken("GPU1 present with the VM state", meta(B, gpu1_state="vm-only-vfio"), 2, "GPU1 tag unknown")
+        broken("one timing run with the other GPU1 tag", meta(B, **other_tag), 2,
+               "runs differ in the GPU1 tag: no/vm-only-vfio, yes/idle-unpolled")
+        broken("one C0' run with the other GPU1 tag", meta(CB, **other_tag), 2, "runs differ in the GPU1 tag")
+        broken("a mixed GPU1 tag voids the whole series", meta(A, **other_tag), 2,
+               "C0' NO VERDICT, 12ms: NO VERDICT, 24ms: NO VERDICT")
+        broken("device_pci not recorded", meta(G, device_pci=None), 2, "device_pci not recorded")
+        broken("a run on GPU1", meta(G, device_pci="0000:07:00.0"), 2, "device 0000:07:00.0 is not GPU0 (0000:01:00.0)")
+        broken("a C0' run on GPU1", meta(CA, device_pci="0000:07:00.0"), 2, "c0/r01-a: invalid (device 0000:07:00.0")
+
+        def summary_pci(rel, value):
+            def f(t):
+                p = os.path.join(t, rel, "app", "summary.json")
+                d = json.load(open(p))
+                d["gpus"][0]["pci"] = value
+                json.dump(d, open(p, "w"))
+            return f
+        broken("summary.json names another device", summary_pci(A, "0000:07:00.0"), 2,
+               "app/summary.json gpus[0].pci '0000:07:00.0' is not run-meta's device_pci 0000:01:00.0")
+
+        def all_meta(**kw):
+            def f(t):
+                for dp, _, fn in os.walk(t):
+                    if "run-meta.json" in fn:
+                        meta(os.path.relpath(dp, t), **kw)(t)
+            return f
+        s5 = os.path.join(tmp, "series-vm")
+        shutil.copytree(only, s5)
+        all_meta(**other_tag)(s5)
+
+        def two_tags():
+            p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_report.py"), only, s5],
+                               capture_output=True, text=True, timeout=300)
+            return p.returncode, p.stdout + p.stderr
+
+        def two_tags_verdict(rc, out):
+            check(rc == 0 and out.splitlines()[0].endswith(
+                "; GPU1 present/state per series: only yes/idle-unpolled, series-vm no/vm-only-vfio, device 0000:01:00.0"),
+                f"two series with different GPU1 tags: each judged, the claim lists both tags (exit {rc})")
+        later(two_tags, two_tags_verdict)
 
         # --- the series rule: every series counts
         def report_many(*names):

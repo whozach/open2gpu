@@ -19,7 +19,15 @@
 #   O2G_DESKTOP_SHARED  yes|no (default yes: GPU0 drives the desktop), recorded in run-meta.json
 #   O2G_PRERUN       command run before every run (non-zero ends the series with its exit code); required for the
 #                    timing stages g3, g5, both (the quiet gate: run-queue.sh --quiet sets it), optional for c0
-# At the start (before the slot): $O2G_TESTING/tools/idle-flag.sh check must pass (a fresh G2 in this boot).
+#   O2G_GPU0_PCI     GPU0's PCI address (default 0000:01:00.0): every run must have selected it (runbook v8 A5)
+# GPU1 mode (runbook v8 A2): "single" while T/GPU1_VM_ONLY or T/GPU1_IN_VM exists, else "pair" (the guard's own
+#   rule). At the start (before the slot) the idle flag of that mode must pass: idle-flag.sh check (single,
+#   IDLE_GPU0_READY) or check-pair (pair, IDLE_PAIR_READY); a series folder whose runs carry another GPU1 tag is
+#   refused (exit 3: a new tag is a new series). After each guard pre, its guard.gpu_mode must name the same mode
+#   (missing, unknown or changed: the series stops, exit 3). run-meta.json records gpu1_present (pair = yes) and
+#   gpu1_state (idle-unpolled | vm-only-vfio), and after the run device_pci and device_name, read from the run's
+#   app/summary.json (gpus[0]) and its "device 0:" line; a device other than O2G_GPU0_PCI, the two disagreeing,
+#   or none recorded for a run that exited 0, stops the series (exit 3, stop-class: tell the test lead and the system owner).
 # A TERM or INT to the runner: afrtest (in its own session, so a TERM to the runner's process group does not
 #   reach it twice) gets ONE TERM, the run gets a STOP file, the runner waits TERM_WAIT_S and exits 3; an afrtest
 #   still alive then is left as it is (no kill -9) and the slot stays taken.
@@ -39,8 +47,8 @@
 # would change a run: O2G_PACER*, O2G_GPU0/1, OPEN2GPU_*, DISABLE_OPEN2GPU_AFR, VK_INSTANCE_LAYERS,
 # VK_LOADER_LAYERS_*, VK_ADD_IMPLICIT_LAYER_PATH, VK_IMPLICIT_LAYER_PATH, VK_LOADER_DEBUG.
 # Exit: 0 done; 1 a run's program failed; 2 refused (single-gpu rule, environment, sampling, no O2G_PRERUN for
-#   a timing stage, idle flag); 3 stopped (GPU_STOP, guard pre or post rc >= 3, a game or VM mark, timeout,
-#   slot held, tools missing, a TERM or INT);
+#   a timing stage, idle flag, O2G_GPU0_PCI naming GPU1); 3 stopped (GPU_STOP, guard pre or post rc >= 3, a game
+#   or VM mark, timeout, slot held, tools missing, a TERM or INT, the GPU1 tag, the device pin);
 #   4 a game is running (slot busy: queue the series); 64 usage or the stage folder exists (no re-runs).
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -51,7 +59,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '3,44p' "$0"; exit 0 ;;
+    -h|--help) sed -n '3,52p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -67,6 +75,7 @@ DESKTOP=${O2G_DESKTOP_SHARED:-yes}
 IDLE_GAP=${IDLE_GAP:-10}
 RUN_TIMEOUT_S=${RUN_TIMEOUT_S:-300}
 TERM_WAIT_S=${TERM_WAIT_S:-30}
+GPU0_PCI=${O2G_GPU0_PCI:-0000:01:00.0}
 
 # --- checks that need nothing started
 bad_env=()
@@ -78,8 +87,28 @@ while IFS= read -r v; do [ -n "$v" ] && bad_env+=("$v"); done < <(compgen -e | g
 case ${GUARD_NVML-0} in 0) ;; *) echo "REFUSED: GUARD_NVML=$GUARD_NVML: every guard call here uses GUARD_NVML=0 (no NVML)"; exit 2 ;; esac
 case ${GPU_SAMPLING:-none} in none) ;; *) echo "REFUSED: GPU_SAMPLING=$GPU_SAMPLING: this runner samples nothing (none only)"; exit 2 ;; esac
 case $DESKTOP in yes|no) ;; *) echo "O2G_DESKTOP_SHARED must be yes|no" >&2; exit 64 ;; esac
+[[ $GPU0_PCI =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || { echo "O2G_GPU0_PCI must be a full PCI address like 0000:01:00.0" >&2; exit 64; }
+case $GPU0_PCI in 0000:07:00.*) echo "REFUSED: O2G_GPU0_PCI=$GPU0_PCI is GPU1's address: these series run on GPU0 only"; exit 2 ;; esac
 prerun_missing=0; [ "$KIND" != perf ] || [ -n "${O2G_PRERUN:-}" ] || prerun_missing=1
 case $IDLE_GAP$RUN_TIMEOUT_S$TERM_WAIT_S in *[!0-9]*) echo "IDLE_GAP, RUN_TIMEOUT_S and TERM_WAIT_S are whole seconds" >&2; exit 64 ;; esac
+
+MODE=pair; [ ! -e "$T/GPU1_VM_ONLY" ] && [ ! -e "$T/GPU1_IN_VM" ] || MODE=single
+tag_of() { [ "$1" = pair ] && echo "yes idle-unpolled" || echo "no vm-only-vfio"; }   # mode -> gpu1_present gpu1_state
+read -r GPU1_PRESENT GPU1_STATE <<<"$(tag_of "$MODE")"
+IDLE_CMD=$([ "$MODE" = pair ] && echo check-pair || echo check)
+series_tag() {   # the GPU1 tags of the runs already in SERIES (any cost and stage), one per line
+  python3 -I - "$OUT" <<'PYEOF'
+import glob, json, os, sys
+seen = set()
+for p in glob.glob(os.path.join(sys.argv[1], "*", "*", "*", "run-meta.json")):
+    try:
+        m = json.load(open(p))
+        seen.add(f"{m.get('gpu1_present')} {m.get('gpu1_state')}")
+    except (OSError, ValueError, AttributeError):
+        seen.add("unreadable")
+print("\n".join(sorted(seen)))
+PYEOF
+}
 
 runs=()   # stage name arm
 if [ "$STAGE" = c0 ]; then runs+=("c0 r01-a a" "c0 r01-b b"); fi
@@ -109,7 +138,8 @@ if [ "$DRY" = 1 ]; then
   echo "series: $OUT/$COST ($STAGE, RUN_KIND=$KIND, GUARD_NVML=0), steps $STEPS, ${#runs[@]} runs, idle gap ${IDLE_GAP} s, timeout ${RUN_TIMEOUT_S} s"
   [ ${#bad_env[@]} -eq 0 ] || echo "WOULD REFUSE (exit 2): the environment sets ${bad_env[*]}"
   [ "$prerun_missing" = 0 ] || echo "WOULD REFUSE (exit 2): a timing stage needs O2G_PRERUN (the quiet gate before every run)"
-  echo "idle flag: $T/tools/idle-flag.sh check (not called in a dry run; a refusal is exit 2)"
+  echo "GPU1 mode $MODE (gpu1_present $GPU1_PRESENT, gpu1_state $GPU1_STATE); device pin $GPU0_PCI"
+  echo "idle flag: $T/tools/idle-flag.sh $IDLE_CMD (not called in a dry run; a refusal is exit 2)"
   for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do [ -n "${!v:-}" ] || echo "WOULD STOP (exit 3): $v is not set"; done
   [ -x "$B" ] || echo "WOULD STOP (exit 3): $B is not executable"
   for s in $STAGES; do
@@ -144,6 +174,8 @@ for s in $STAGES; do
   [ ! -e "$OUT/$COST/$s" ] || { echo "REFUSED: $OUT/$COST/$s exists (no re-runs into a series; use a new SERIES)"; exit 64; }
 done
 [ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists; nothing started"; exit 3; }
+other=$(series_tag | grep -vx -e "$GPU1_PRESENT $GPU1_STATE" -e '' | tr '\n' ' ')
+[ -z "$other" ] || { echo "STOP: $OUT has runs tagged '$other'; now GPU1 mode is $MODE ($GPU1_PRESENT $GPU1_STATE): a new GPU1 tag is a new series; nothing started"; exit 3; }
 
 # What every run records: one build for the whole series (single_report.py checks they are equal).
 COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
@@ -168,8 +200,8 @@ print(h.hexdigest())
 EOF
 )
 
-irc=0; iout=$("$T/tools/idle-flag.sh" check 2>&1) || irc=$?
-[ "$irc" = 0 ] || { echo "REFUSED: idle flag (rc $irc): $iout; nothing started"; exit 2; }
+irc=0; iout=$("$T/tools/idle-flag.sh" "$IDLE_CMD" 2>&1) || irc=$?
+[ "$irc" = 0 ] || { echo "REFUSED: idle flag ($IDLE_CMD, GPU1 mode $MODE, rc $irc): $iout; nothing started"; exit 2; }
 
 SLOT=0 pid= run=
 release() { [ "$SLOT" = 1 ] && "$T/tools/gpu-slot.sh" release "$OWNER" >/dev/null 2>&1; SLOT=0; }
@@ -198,7 +230,7 @@ case $src in
   4) echo "$slot_out (queued; nothing started)"; exit 4 ;;
   *) echo "STOP: slot not taken (rc $src): $slot_out"; exit 3 ;;
 esac
-echo "slot taken by $OWNER; series $OUT/$COST ($STAGE), commit $COMMIT"
+echo "slot taken by $OWNER; series $OUT/$COST ($STAGE), commit $COMMIT, GPU1 mode $MODE, device pin $GPU0_PCI"
 
 LAST_END=0
 for r in "${runs[@]}"; do
@@ -219,6 +251,12 @@ for r in "${runs[@]}"; do
   grc=0; env "${GUARDW[@]}" "$T/tools/gpu-guard.sh" pre "$run" > "$run/guard.pre.txt" 2>&1 || grc=$?
   echo "guard rc=$grc" > "$run/guard.pre.rc"
   [ "$grc" = 0 ] || { echo "STOP: guard pre refused $s/$n (rc $grc): $(tr '\n' ' ' < "$run/guard.pre.txt")"; exit 3; }
+  gm=$(head -c 200 "$run/guard.gpu_mode" 2>/dev/null | head -1 | cut -d' ' -f1)
+  case $gm in
+    "") echo "STOP: guard.gpu_mode missing after guard pre of $s/$n (fail closed); the series stops"; exit 3 ;;
+    single|pair) [ "$gm" = "$MODE" ] || { echo "STOP: guard.gpu_mode says $gm before $s/$n, the series is $MODE ($GPU1_PRESENT $GPU1_STATE): the GPU1 tag changed; the series stops"; exit 3; } ;;
+    *) echo "STOP: guard.gpu_mode '$gm' unknown before $s/$n (fail closed); the series stops"; exit 3 ;;
+  esac
   t0=$(date +%s.%N)
   setsid env "${ENVW[@]}" "$B" "${cmd[@]}" > "$run/loader.log" 2>&1 &   # own session: see on_stop
   pid=$!
@@ -248,15 +286,51 @@ for r in "${runs[@]}"; do
   echo "guard rc=$prc" > "$run/guard.post.rc"
   echo "guard rc=$prc" > "$run/guard.rc"   # = guard.post.rc, kept for older readers
   LAST_END=$(date +%s)
+  IFS=$'\t' read -r dpci dname dwhy < <(python3 -I - "$run" <<'PYEOF'
+import json, os, re, sys
+run = sys.argv[1]
+s = l = None
+try:
+    g = (json.load(open(os.path.join(run, "app", "summary.json"))).get("gpus") or [{}])[0]
+    if isinstance(g.get("pci"), str) and g["pci"]:
+        s = (g["pci"], str(g.get("name") or ""))
+except (OSError, ValueError, AttributeError, IndexError, TypeError):
+    pass
+try:
+    for ln in open(os.path.join(run, "loader.log"), errors="replace"):
+        m = re.match(r"device 0: gpu\d+ \(([^,]+), (.*)\), driver ", ln)
+        if m:
+            l = (m.group(1), m.group(2))
+            break
+except OSError:
+    pass
+why = ""
+if s and l and s[0] != l[0]:
+    why = f"app/summary.json says {s[0]}, the device 0 line says {l[0]}"
+d = s or l or ("", "")
+clean = lambda x: re.sub(r"[\t\n\"\\]", " ", x)[:120]
+print(f"{clean(d[0]) or '-'}\t{clean(d[1]) or '-'}\t{why or '-'}")
+PYEOF
+)
+  [ "$dpci" != - ] || dpci=
+  [ "$dname" != - ] || dname=
+  [ "$dwhy" != - ] || dwhy=
   python3 -I - "$run/run-meta.json" <<EOF
 import json, sys
 json.dump({"exit_code": $arc, "kind": "$KIND", "arm": "$a", "stage": "$s", "cost": "$COST", "steps": $STEPS,
            "commit": "$COMMIT", "afrtest_sha256": "$AFR_SHA", "layer_sha256": "$LAYER_SHA",
            "desktop_shared": "$DESKTOP", "watch_rc": $wrc, "timeout": bool($termed),
+           "gpu1_present": "$GPU1_PRESENT", "gpu1_state": "$GPU1_STATE", "gpu_mode": "$gm",
+           "device_pci": "$dpci", "device_name": "$dname", "gpu0_pci_pin": "$GPU0_PCI",
            "t_start": $t0, "t_end": $t1, "command": "$(cmd_for "$run")", "env": "${ENVW[*]}"},
           open(sys.argv[1], "w"), indent=1)
 EOF
-  echo "$s/$n arm $a: exit $arc, guard post rc $prc"
+  echo "$s/$n arm $a: exit $arc, guard post rc $prc, device ${dpci:-none}"
+  if [ -n "$dwhy" ]; then echo "STOP (stop-class: tell the test lead and the system owner): $s/$n device unclear: $dwhy; the series stops"; exit 3; fi
+  if [ -n "$dpci" ] && [ "$dpci" != "$GPU0_PCI" ]; then
+    echo "STOP (stop-class: tell the test lead and the system owner): $s/$n ran on $dpci ($dname), not GPU0 $GPU0_PCI; the series stops"; exit 3; fi
+  if [ -z "$dpci" ] && [ "$arc" = 0 ]; then
+    echo "STOP (stop-class: tell the test lead and the system owner): $s/$n exited 0 without recording its device; the series stops"; exit 3; fi
   if [ "$prc" -ge 3 ]; then echo "STOP: guard post rc $prc after $s/$n: $(tr '\n' ' ' < "$run/guard.post.txt")"; exit 3; fi
   if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then echo "STOP: $s/$n marked invalid ($(cat "$run/guard.invalid" 2>/dev/null)); the series stops"; exit 3; fi
   if [ "$termed" = 1 ]; then echo "STOP: $s/$n timed out"; exit 3; fi

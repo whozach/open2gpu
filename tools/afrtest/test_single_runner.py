@@ -123,9 +123,9 @@ def tests(sim):
         body = seq[2:-1]
         # afrtest and the watch start together: either may log first
         norm = [x for k in range(0, len(body), 5) for x in body[k:k + 2] + sorted(body[k + 2:k + 4]) + body[k + 4:k + 5]]
-        check(b.calls[0] == "idle check" and b.calls[1] == "slot take rehearsal" and b.calls[-1] == "slot release rehearsal"
+        check(b.calls[0] == "idle check-pair" and b.calls[1] == "slot take rehearsal" and b.calls[-1] == "slot release rehearsal"
               and norm == ["refuse", "guard pre", "afrtest", "guard watch", "guard post"] * 30,
-              "idle flag checked first, then the slot taken, released last; per run: refuse, pre, then afrtest with "
+              "idle flag (pair mode: check-pair) checked first, then the slot taken, released last; per run: refuse, pre, then afrtest with "
               "its watch, then post")
         refuse_b = [c for c in b.calls if c.startswith("refuse") and "r01-b/app" in c]
         check(refuse_b and "AFR=1 KIND=perf" in refuse_b[0] and "--gpu gpu0 --pacer off --steps 1169 --frames 2000 "
@@ -187,8 +187,10 @@ def tests(sim):
         b.touch("AFR_SLEEP", "2")
         b.during_run("GPU1_IN_VM")
         rc = b.run("--cost", "24ms", "--stage", "c0")
-        check(rc == 0 and len(b.afr()) == 2 and not os.path.exists(os.path.join(b.series, "24ms/c0/r01-a/guard.invalid")),
-              f"a VM starting during a C0' run: not invalid (correctness), the pair completes (exit {rc})")
+        check(rc == 3 and len(b.afr()) == 1 and not os.path.exists(os.path.join(b.series, "24ms/c0/r01-a/guard.invalid"))
+              and "the GPU1 tag changed" in b.out,
+              f"a VM starting during a C0' run: that run is not invalid, but the GPU1 tag changes, so the series stops "
+              f"before r01-b (runbook v8 A2) (exit {rc})")
 
         # --- refusals before anything starts
         for name, env in (("O2G_PACER set", {"O2G_PACER": "tick"}), ("OPEN2GPU_AFR inherited", {"OPEN2GPU_AFR": "1"}),
@@ -219,14 +221,85 @@ def tests(sim):
         b = box()
         b.touch("GAME")
         rc = b.run("--cost", "12ms", "--stage", "g3")
-        check(rc == 4 and b.calls == ["idle check", "slot take rehearsal"], f"a game running: slot busy, queued (exit {rc})")
+        check(rc == 4 and b.calls == ["idle check-pair", "slot take rehearsal"], f"a game running: slot busy, queued (exit {rc})")
 
         # --- the idle flag and the quiet gate (a runner started by hand, not through run-queue.sh)
         b = box()
+        b.touch("IDLE_PAIR_REFUSE")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 2 and b.calls == ["idle check-pair"] and "REFUSED: idle flag (check-pair, GPU1 mode pair, rc 2)" in b.out,
+              f"pair mode without a pair idle flag: refused before the slot, nothing started (exit {rc})")
+        b = box()
+        b.touch("GPU1_VM_ONLY")
         b.touch("IDLE_REFUSE")
         rc = b.run("--cost", "12ms", "--stage", "g3")
-        check(rc == 2 and b.calls == ["idle check"] and "REFUSED: idle flag (rc 2)" in b.out,
-              f"no idle flag: refused before the slot, nothing started (exit {rc})")
+        check(rc == 2 and b.calls == ["idle check"] and "REFUSED: idle flag (check, GPU1 mode single, rc 2)" in b.out,
+              f"single mode (GPU1_VM_ONLY) without IDLE_GPU0_READY: refused before the slot (exit {rc})")
+        b = box()
+        b.touch("GPU1_VM_ONLY")
+        b.touch("IDLE_PAIR_REFUSE")   # the pair flag does not matter in single mode
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        m = b.meta("12ms/g3/r01")
+        check(rc == 0 and b.calls[0] == "idle check" and m["gpu1_present"] == "no" and m["gpu1_state"] == "vm-only-vfio"
+              and m["gpu_mode"] == "single", f"single mode: idle check, run-meta gpu1_present no, vm-only-vfio (exit {rc})")
+
+        # --- runbook v8: the GPU1 tag (guard.gpu_mode) and the device pin
+        b = box()
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        m = b.meta("12ms/g3/r05")
+        check(rc == 0 and m["gpu1_present"] == "yes" and m["gpu1_state"] == "idle-unpolled" and m["gpu_mode"] == "pair"
+              and m["device_pci"] == "0000:01:00.0" and m["device_name"] == "SIMULATED gpu0"
+              and m["gpu0_pci_pin"] == "0000:01:00.0", f"pair mode: run-meta has the GPU1 tag and the device (exit {rc})")
+        rc = b.run("--cost", "12ms", "--stage", "c0")
+        check(rc == 0, f"the same series, same mode: a second stage runs (exit {rc})")
+        b.touch("GPU1_VM_ONLY")
+        n0 = len(b.calls)
+        rc = b.run("--cost", "24ms", "--stage", "c0")
+        check(rc == 3 and len(b.calls) == n0 and "a new GPU1 tag is a new series" in b.out,
+              f"a series with pair-mode runs, now single mode: refused before anything starts (exit {rc})")
+        b = box()
+        b.touch("NO_GPU_MODE")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and not b.afr() and "guard.gpu_mode missing" in b.out and b.calls[-1] == "slot release rehearsal",
+              f"guard.gpu_mode missing: the series stops before afrtest (exit {rc})")
+        b = box()
+        b.touch("GPU_MODE", "triple\n")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and not b.afr() and "'triple' unknown" in b.out, f"guard.gpu_mode unknown: stops (exit {rc})")
+        b = box()
+        b.touch("GPU_MODE", "single\n")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and not b.afr() and "the GPU1 tag changed" in b.out,
+              f"guard.gpu_mode differs from the runner's mode: stops before afrtest (exit {rc})")
+        b = box()
+        b.touch("AFR_SLEEP", "2")
+        b.during_run("GPU1_VM_ONLY")
+        rc = b.run("--cost", "24ms", "--stage", "c0")
+        check(rc == 3 and len(b.afr()) == 1 and "the GPU1 tag changed" in b.out,
+              f"GPU1 goes VM-only during a run: the next run's tag differs, the series stops (exit {rc})")
+        b = box()
+        b.touch("AFR_PCI", "0000:07:00.0")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and len(b.afr()) == 1 and "stop-class: tell the test lead and the system owner" in b.out and "not GPU0 0000:01:00.0" in b.out
+              and b.meta("12ms/g3/r01")["device_pci"] == "0000:07:00.0", f"a run on another device: series stops (exit {rc})")
+        b = box()
+        b.touch("AFR_PCI_STDOUT", "0000:07:00.0")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and len(b.afr()) == 1 and "device unclear" in b.out,
+              f"summary.json and the device line disagree: series stops (exit {rc})")
+        b = box()
+        b.touch("AFR_NO_DEVICE")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 3 and len(b.afr()) == 1 and "without recording its device" in b.out,
+              f"a run that exits 0 without a device: series stops (exit {rc})")
+        b = box()
+        b.touch("AFR_PCI", "0000:02:00.0")
+        rc = b.run("--cost", "12ms", "--stage", "g3", O2G_GPU0_PCI="0000:02:00.0")
+        check(rc == 0 and b.meta("12ms/g3/r01")["gpu0_pci_pin"] == "0000:02:00.0", f"O2G_GPU0_PCI sets the pin (exit {rc})")
+        for bad, want in (("01:00.0", 64), ("0000:07:00.0", 2)):
+            b = box()
+            rc = b.run("--cost", "12ms", "--stage", "g3", O2G_GPU0_PCI=bad)
+            check(rc == want and not b.calls, f"O2G_GPU0_PCI={bad}: exit {rc} (want {want}), nothing called")
         for stage in ("g3", "g5", "both"):
             b = box()
             rc = b.run("--cost", "12ms", "--stage", stage, O2G_PRERUN=None)
@@ -238,7 +311,7 @@ def tests(sim):
         b = box()
         rc = b.run("--cost", "12ms", "--stage", "g3", "--dry-run", O2G_PRERUN=None)
         check(rc == 0 and not b.calls and "WOULD REFUSE (exit 2): a timing stage needs O2G_PRERUN" in b.out
-              and "idle-flag.sh check" in b.out, "dry run names the missing O2G_PRERUN and the idle flag check")
+              and "idle-flag.sh check-pair" in b.out and "GPU1 mode pair" in b.out and "device pin 0000:01:00.0" in b.out, "dry run names the missing O2G_PRERUN and the idle flag check")
 
         # --- a TERM or INT to the runner itself
         def stop_runner(b, sig, group=False):
@@ -403,6 +476,21 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ('timing stage without O2G_PRERUN accepted', '[ "$prerun_missing" = 0 ] || { echo "REFUSED: stage', 'true || { echo "REFUSED: stage'),
     ('c0 needs O2G_PRERUN too', '[ "$KIND" != perf ] || [ -n "${O2G_PRERUN:-}" ] || prerun_missing=1', '[ -n "${O2G_PRERUN:-}" ] || prerun_missing=1'),
     ('no idle flag check', '[ "$irc" = 0 ] || { echo "REFUSED: idle flag', 'true || { echo "REFUSED: idle flag'),
+    ('GPU1 mode ignores the markers', 'MODE=pair; [ ! -e "$T/GPU1_VM_ONLY" ] && [ ! -e "$T/GPU1_IN_VM" ] || MODE=single', 'MODE=pair'),
+    ('idle flag not chosen by mode', 'IDLE_CMD=$([ "$MODE" = pair ] && echo check-pair || echo check)', 'IDLE_CMD=check'),
+    ('GPU1 tag always yes / idle-unpolled', '[ "$1" = pair ] && echo "yes idle-unpolled" || echo "no vm-only-vfio"', 'echo "yes idle-unpolled"'),
+    ('a series with another tag accepted', '[ -z "$other" ] || { echo "STOP: $OUT has runs tagged', 'true || { echo "STOP: $OUT has runs tagged'),
+    ('guard.gpu_mode missing accepted', '    "") echo "STOP: guard.gpu_mode missing after guard pre of $s/$n (fail closed); the series stops"; exit 3 ;;', '    "") ;;'),
+    ('guard.gpu_mode change accepted', '[ "$gm" = "$MODE" ] || { echo "STOP: guard.gpu_mode says', 'true || { echo "STOP: guard.gpu_mode says'),
+    ('guard.gpu_mode unknown accepted', '    *) echo "STOP: guard.gpu_mode \'$gm\' unknown before $s/$n (fail closed); the series stops"; exit 3 ;;', '    *) ;;'),
+    ('a run on another device accepted', 'if [ -n "$dpci" ] && [ "$dpci" != "$GPU0_PCI" ]; then', 'if false; then'),
+    ('summary and device line may disagree', 'if s and l and s[0] != l[0]:', 'if False:'),
+    ('device unclear not a stop', 'if [ -n "$dwhy" ]; then echo "STOP', 'if false; then echo "STOP'),
+    ('a run without a device accepted', 'if [ -z "$dpci" ] && [ "$arc" = 0 ]; then', 'if false; then'),
+    ('run-meta records the pin, not the device', '"device_pci": "$dpci",', '"device_pci": "$GPU0_PCI",'),
+    ('O2G_GPU0_PCI ignored', 'GPU0_PCI=${O2G_GPU0_PCI:-0000:01:00.0}', 'GPU0_PCI=0000:01:00.0'),
+    ('pin format unchecked', '[[ $GPU0_PCI =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]$ ]] ||', 'true ||'),
+    ('pin on GPU1 accepted', 'case $GPU0_PCI in 0000:07:00.*) echo "REFUSED', 'case $GPU0_PCI in 0000:99:00.*) echo "REFUSED'),
 ]
 
 
