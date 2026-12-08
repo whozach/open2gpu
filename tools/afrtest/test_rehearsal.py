@@ -68,6 +68,25 @@ def simrun_checks(sim, tmp):
                 ["--sim-jitter", "2"], ["--sim-nope", "1"]):
         rc, out = run([sim] + bad + ["--out", os.path.join(tmp, "never")])
         check(rc == 2 and not os.path.exists(os.path.join(tmp, "never")), f"o2g_simrun {' '.join(bad)}: exit 2, nothing written")
+    # --fixed-start (tick at refresh / 2, starts one tick period apart), simulated: the same shown
+    # rate as tick alone, without the queue wait; where frames barely keep up (22.5 ms per GPU),
+    # a ring of 2 (--unshown 2) loses frames and the fixed start does not.
+    res = {}
+    for steps in ("585", "1100"):
+        for name, extra in (("tick", []), ("fixed", ["--fixed-start"]), ("ring2", ["--unshown", "2"])):
+            d = os.path.join(tmp, f"fs-{steps}-{name}")
+            rc, out = run([sim, "--gpus", "gpu0,gpu1", "--steps", steps, "--tick-div", "2", "--frames", "600",
+                           "--out", d] + extra)
+            s = json.load(open(os.path.join(d, "summary.json"))) if rc == 0 else {}
+            res[steps, name] = (rc, s.get("avg_fps", 0.0), s.get("latency_ms_p50", 0.0),
+                                s.get("config", {}).get("fixed_start"))
+    t, f, r = res["585", "tick"], res["585", "fixed"], res["585", "ring2"]
+    check(t[0] == 0 and f[0] == 0 and abs(t[1] - 82.5) < 0.5 and abs(f[1] - 82.5) < 0.5 and f[2] + 30 < t[2]
+          and f[3] in (True, "true") and t[3] in (False, "false"),
+          f"--fixed-start, 12 ms frames: {f[1]:.1f} fps, latency p50 {f[2]:.1f} ms (tick alone {t[1]:.1f} fps, {t[2]:.1f} ms)")
+    f2, r2 = res["1100", "fixed"], res["1100", "ring2"]
+    check(f2[0] == 0 and r2[0] == 0 and abs(f2[1] - 82.5) < 0.5 and r2[1] < 70,
+          f"--fixed-start, 22.5 ms frames: {f2[1]:.1f} fps (ring of 2: {r2[1]:.1f} fps; at 12 ms {r[1]:.1f} fps, {r[2]:.1f} ms)")
     d = os.path.join(tmp, "solo")
     ring = os.path.join(tmp, "solo.ring")
     rc, out = run([sim, "--gpus", "gpu0,gpu1", "--split", "2:3", "--steps", "584", "--frames", "300", "--warmup", "20",

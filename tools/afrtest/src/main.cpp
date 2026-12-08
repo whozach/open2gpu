@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cmath>
 #include <cstdio>
@@ -217,14 +218,14 @@ int main(int argc, char** argv) {
     parsePacer(a.pacer, pacerMode);  // checked in parseArgs
     char pacerLabel[64];
     if (pacerMode == PacerMode::Tick)
-        std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz%s)", a.tickHz / a.tickDiv,
-                      a.latestReady ? ", latest-ready" : "");
+        std::snprintf(pacerLabel, sizeof pacerLabel, "tick (%.1f Hz%s%s)", a.tickHz / a.tickDiv,
+                      a.latestReady ? ", latest-ready" : "", a.fixedStart ? ", fixed start" : "");
     else
         std::snprintf(pacerLabel, sizeof pacerLabel, "%s", pacerName(pacerMode));
     if (a.printConfig) {
-        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d trace_submit %d\n",
+        std::printf("pacer %s tick_hz %.3f tick_phase %s gpus %zu tick_div %u unshown %u latest_ready %d trace_submit %d fixed_start %d\n",
                     pacerName(pacerMode), a.tickHz, a.tickPhaseFirst ? "first" : "clock", a.gpus.size(), a.tickDiv,
-                    a.unshown, a.latestReady ? 1 : 0, a.traceSubmit ? 1 : 0);
+                    a.unshown, a.latestReady ? 1 : 0, a.traceSubmit ? 1 : 0, a.fixedStart ? 1 : 0);
         return 0;
     }
     try {
@@ -322,6 +323,9 @@ int main(int argc, char** argv) {
         uint64_t droppedAll = 0, droppedCounted = 0;
         std::unique_ptr<UnshownLimit> unshownLimit;
         if (a.unshown > 0) unshownLimit = std::make_unique<UnshownLimit>(a.unshown);
+        // --fixed-start: frames start one tick period apart (from the previous actual start).
+        std::unique_ptr<StartCadence> startCadence;
+        if (a.fixedStart) startCadence = std::make_unique<StartCadence>(popts.tickPeriodNs);
         uint64_t resolved = 0;  // frames shown or dropped (under 'mu')
         std::unique_ptr<Readback> readback;
         if (a.hashEvery > 0 || a.dumpFrame >= 0) readback = std::make_unique<Readback>(disp, a.width, a.height);
@@ -389,6 +393,7 @@ int main(int argc, char** argv) {
             const uint32_t g = autoSplit ? split.peek() : router.deviceFor(nextSubmit);
             if (gpus[g].inUse >= a.inflight) return false;
             if (unshownLimit && !unshownLimit->mayStart(nextSubmit, resolved)) return false;
+            if (startCadence && !startCadence->mayStart(now)) return false;
             int dst = -1;
             if (g != 0) {
                 for (size_t i = 0; i < dstBusy.size(); ++i)
@@ -400,6 +405,7 @@ int main(int argc, char** argv) {
                 dstBusy[size_t(dst)] = true;
             }
             x = InFlight{nextSubmit, g, dst, {}, monotonicNs(), split.shares()[0]};
+            if (startCadence) startCadence->started(now);
             x.measured = phase == Phase::Main;
             x.steps = x.measured ? steps : std::max<uint32_t>(1, uint32_t(double(steps) * std::clamp(costFrac, 0.1, 1.0)));
             ++gpus[g].inUse;
@@ -433,7 +439,13 @@ int main(int argc, char** argv) {
                         InFlight x{};
                         {
                             std::unique_lock<std::mutex> lk(mu);
-                            cv.wait(lk, [&] { return stop || nextSubmit >= total || reserve(x); });
+                            auto ready = [&] { return stop || nextSubmit >= total || reserve(x); };
+                            while (!ready()) {
+                                // Only the start cadence frees a slot by time alone: wake for it.
+                                const int64_t wait = startCadence ? startCadence->earliestNs() - monotonicNs() : 0;
+                                if (wait > 0) cv.wait_for(lk, std::chrono::nanoseconds(wait));
+                                else cv.wait(lk);
+                            }
                             if (stop || x.submitNs == 0) {  // done (nothing reserved)
                                 cv.notify_all();  // the frame loop may be waiting for a frame that never comes
                                 return;
@@ -479,7 +491,15 @@ int main(int argc, char** argv) {
             if (!a.submitThread) {
                 for (;;) {
                     InFlight x{};
-                    if (!reserve(x)) break;
+                    if (!reserve(x)) {
+                        // Nothing to show and only the start cadence holds the next frame: sleep to it.
+                        if (q.empty() && startCadence && nextSubmit < total &&
+                            startCadence->earliestNs() > monotonicNs()) {
+                            platform::waitUntil(platform::systemClock(), startCadence->earliestNs());
+                            continue;
+                        }
+                        break;
+                    }
                     submitFrame(x);
                     q.push_back(x);
                 }
@@ -641,6 +661,7 @@ int main(int argc, char** argv) {
             {"tick_phase", pacerMode == PacerMode::Tick ? (a.tickPhaseFirst ? "first" : "clock") : "null"},
             {"tick_div", pacerMode == PacerMode::Tick ? std::to_string(a.tickDiv) : "null"},
             {"unshown", std::to_string(a.unshown)}, {"latest_ready", a.latestReady ? "true" : "false"},
+            {"fixed_start", a.fixedStart ? "true" : "false"},
             {"steps", std::to_string(steps)}, {"inflight", std::to_string(a.inflight)},
             {"frames", std::to_string(a.frames)}, {"warmup", std::to_string(a.warmup)},
             {"hash_every", std::to_string(a.hashEvery)}, {"present", "cpu-observed-complete+pacer"},

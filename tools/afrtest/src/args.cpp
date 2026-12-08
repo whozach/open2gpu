@@ -50,6 +50,8 @@ void usage(const char* title) {
         "                         shown or dropped (a constant count; default 0 = no limit)\n"
         "  --latest-ready         pacer tick: at each tick show the newest finished frame and drop older\n"
         "                         waiting ones (frames are not shown late; dropped frames are counted)\n"
+        "  --fixed-start          pacer tick: start a frame no earlier than one tick period (refresh\n"
+        "                         period x --tick-div) after the previous frame's start (default off)\n"
         "  --print-config         print the resolved pacer settings and exit (touches no GPU)\n"
         "  --size WxH             render size (default 2560x1440)\n"
         "  --steps N              cost knob: raymarch steps per pixel\n"
@@ -173,6 +175,7 @@ bool parseArgs(int argc, char** argv, Args& a) {
         } else if (k == "--unshown") {
             if (!u32(0, 16, a.unshown)) return false;
         } else if (k == "--latest-ready") a.latestReady = true;
+        else if (k == "--fixed-start") a.fixedStart = true;
         else if (k == "--tick-phase") {
             const std::string v = val();
             if (v != "clock" && v != "first") return false;
@@ -289,6 +292,10 @@ bool parseArgs(int argc, char** argv, Args& a) {
     }
     if (a.latestReady && a.pacer != pacerName(PacerMode::Tick)) {
         std::fprintf(stderr, "--latest-ready needs the tick pacer\n");
+        return false;
+    }
+    if (a.fixedStart && a.pacer != pacerName(PacerMode::Tick)) {
+        std::fprintf(stderr, "--fixed-start needs the tick pacer\n");
         return false;
     }
     if (a.gpus.size() > 1 && a.steps == 0) {

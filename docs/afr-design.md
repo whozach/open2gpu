@@ -112,8 +112,8 @@ whatever per-GPU times the split saw) and by `core/tests/pacer_firewall.sh`
 (the tick, pacer-choice, divisor, unshown-limit and latest-ready sources read
 no split or per-GPU value; afrtest's show time comes only from the pacer or the
 latest-ready grid, and `--max-fps`). `testTickVariantsFirewall` repeats the
-behavioural check for the divisor (1, 2, 3), the unshown limit and
-latest-ready. All run under `ctest`.
+behavioural check for the divisor (1, 2, 3), the unshown limit,
+latest-ready and the fixed start (`StartCadence`). All run under `ctest`.
 
 The default path never creates a `FramePacer`: `core/tests` checks it with
 the class's instance and call counters, and `afrtest` writes
