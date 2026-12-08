@@ -3,8 +3,9 @@
 known answers, the decision order, C0' and the overall claim, and the report on a simulated series
 (single_rehearsal.py) with every validity rule broken once.
 
-usage: python3 -I test_single_report.py PATH/TO/o2g_simrun [--mutants]
+usage: python3 -I test_single_report.py PATH/TO/o2g_simrun [--mutants | --mutants-only]
   --mutants: also break single_report.py in copies (MUTANTS) and require these tests to fail on each.
+  --mutants-only: the mutation check alone (it runs the unbroken copy first), only when O2G_MUTANTS=1, else exit 77.
 SPDX-License-Identifier: MIT
 """
 import csv
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -165,7 +167,18 @@ def mutants(sim):
     return 1 if survivors else 0
 
 
+def mutants_asked():
+    """--mutants-only (ctest afrtest_single_*_mutants, LABELS mutants): runs only when O2G_MUTANTS=1, else skip (77)."""
+    if os.environ.get("O2G_MUTANTS") == "1":
+        return True
+    print("skipped: the mutation check runs with O2G_MUTANTS=1 (O2G_MUTANTS=1 ctest -L mutants)")
+    return False
+
+
 def main():
+    if "--mutants-only" in sys.argv:
+        args = [a for a in sys.argv[1:] if a != "--mutants-only"]
+        return mutants(os.path.abspath(args[0])) if mutants_asked() else 77
     if "--mutants" in sys.argv:
         args = [a for a in sys.argv[1:] if a != "--mutants"]
         rc = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), *args]).returncode
@@ -196,6 +209,13 @@ def main():
         print(f"single report: {checks} checks, {fails} failed")
         return 1
     tmp = tempfile.mkdtemp(prefix="o2g-single-")
+    # The broken-copy cases (copy, change, report) run in parallel; their checks run here, in order, at the end.
+    pool = ThreadPoolExecutor(max_workers=int(os.environ.get("O2G_TEST_JOBS") or min(8, os.cpu_count() or 1)))
+    pending = []
+
+    def later(job, verdict):
+        pending.append((pool.submit(job), verdict))
+
     try:
         base = os.path.join(tmp, "base")
         pre = os.environ.get("O2G_TEST_SINGLE_SERIES")  # the mutation check builds the series once for every mutant
@@ -269,11 +289,16 @@ def main():
 
         def broken(name, change, want_rc, needle):
             t = os.path.join(tmp, name.replace(" ", "-"))
-            shutil.copytree(only, t)
-            change(t)
-            rc, out = report(t)
-            check(rc == want_rc and needle in out and "Verdict: PASS" not in out,
-                  f"{name}: exit {rc} (want {want_rc}), says {needle!r}" + ("" if needle in out else f"\n{out[-600:]}"))
+
+            def job():
+                shutil.copytree(only, t)
+                change(t)
+                return report(t)
+
+            def verdict(rc, out):
+                check(rc == want_rc and needle in out and "Verdict: PASS" not in out,
+                      f"{name}: exit {rc} (want {want_rc}), says {needle!r}" + ("" if needle in out else f"\n{out[-600:]}"))
+            later(job, verdict)
 
         def write(rel, text):
             def f(t):
@@ -447,11 +472,16 @@ def main():
 
         def c0_case(name, change, want_rc, needles):
             t = os.path.join(tmp, "c0-" + name.replace(" ", "-").replace("'", ""))
-            shutil.copytree(only, t)
-            change(t)
-            rc, out = report(t)
-            ok = rc == want_rc and all(n in out for n in needles)
-            check(ok, f"C0' {name}: exit {rc} (want {want_rc})" + ("" if ok else f"\n{out[:1500]}"))
+
+            def job():
+                shutil.copytree(only, t)
+                change(t)
+                return report(t)
+
+            def verdict(rc, out):
+                ok = rc == want_rc and all(n in out for n in needles)
+                check(ok, f"C0' {name}: exit {rc} (want {want_rc})" + ("" if ok else f"\n{out[:1500]}"))
+            later(job, verdict)
 
         def one_hash_differs(t):
             fr = common_frame(t)
@@ -599,7 +629,10 @@ def main():
             d["simulated"] = "yes"
             json.dump(d, open(p, "w"))
         broken("app summary says simulated", sim_summary, 7, "REFUSED - simulated input")
+        for fut, verdict in pending:
+            verdict(*fut.result())
     finally:
+        pool.shutdown(wait=True, cancel_futures=True)
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"single report: {checks} checks, {fails} failed")
     return 1 if fails else 0

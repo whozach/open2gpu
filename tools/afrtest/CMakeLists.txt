@@ -58,11 +58,20 @@ add_test(NAME framefeed_ring_py_in_place COMMAND python3 ${CMAKE_CURRENT_SOURCE_
 # The end-to-end rehearsal on simulated timings: real runners, bench, reports, app readers (docs/rehearsal.md).
 add_test(NAME afrtest_rehearsal COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_rehearsal.py $<TARGET_FILE:o2g_simrun>)
 set_tests_properties(afrtest_rehearsal PROPERTIES TIMEOUT 600)
-# The single-GPU overhead report (exact [d(2), d(9)] interval) on a simulated series, then its mutation check.
-add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants)
-set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 3600)
-# The single-GPU G3/G5 runner with fake team tools and o2g_simrun, then its mutation check.
-add_test(NAME afrtest_single_runner COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun> --mutants)
-set_tests_properties(afrtest_single_runner PROPERTIES TIMEOUT 3600)
-set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal afrtest_single_report PROPERTIES
+# The single-GPU overhead report (exact [d(2), d(9)] interval) on a simulated series, and the G3/C0'/G5 runner with
+# fake team tools and o2g_simrun: the fast tests are in the default run (the regression gate).
+add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun>)
+set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 600)
+add_test(NAME afrtest_single_runner COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun>)
+set_tests_properties(afrtest_single_runner PROPERTIES TIMEOUT 600)
+# Their mutation checks (tens of minutes): LABELS mutants, a skip (77) unless O2G_MUTANTS=1, so the default run and
+# CI stay short. Run them with: O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants
+add_test(NAME afrtest_single_report_mutants
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants-only)
+add_test(NAME afrtest_single_runner_mutants
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun> --mutants-only)
+set_tests_properties(afrtest_single_report_mutants afrtest_single_runner_mutants PROPERTIES
+  LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 3600)
+set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal afrtest_single_report
+  afrtest_single_report_mutants PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=/nonexistent/o2g-none.json;VK_ICD_FILENAMES=/nonexistent/o2g-none.json;VK_LOADER_LAYERS_DISABLE=~all~")

@@ -18,8 +18,9 @@
 #   O2G_DESKTOP_SHARED  yes|no (default yes: GPU0 drives the desktop), recorded in run-meta.json
 #   O2G_PRERUN       optional command run before every run (non-zero ends the series with its exit code)
 #   IDLE_GAP         s of idle between runs, after the guard's post returned (default 10)
-#   RUN_TIMEOUT_S    s a run may take before it gets ONE TERM (default 300); still alive 30 s later = stuck:
+#   RUN_TIMEOUT_S    s a run may take before it gets ONE TERM (default 300); still alive TERM_WAIT_S later = stuck:
 #                    the runner stops (exit 3) and leaves it (never kill -9)
+#   TERM_WAIT_S      s a run may take to end after its TERM (default 30; the tests use less)
 #   Every guard call gets GUARD_NVML=0 (runbook: no NVML on the display GPU in G3-G6; sysfs, journal and AER
 #   only); an environment that sets GUARD_NVML to anything else is refused.
 # Per run: single-gpu-refuse.sh (RUN_KIND=perf; c0: correctness) -> gpu-guard.sh pre -> afrtest in the background ->
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -59,6 +60,7 @@ LAYER_PATH=${O2G_LAYER_PATH:-}
 DESKTOP=${O2G_DESKTOP_SHARED:-yes}
 IDLE_GAP=${IDLE_GAP:-10}
 RUN_TIMEOUT_S=${RUN_TIMEOUT_S:-300}
+TERM_WAIT_S=${TERM_WAIT_S:-30}
 
 # --- checks that need nothing started
 bad_env=()
@@ -70,7 +72,7 @@ while IFS= read -r v; do [ -n "$v" ] && bad_env+=("$v"); done < <(compgen -e | g
 case ${GUARD_NVML-0} in 0) ;; *) echo "REFUSED: GUARD_NVML=$GUARD_NVML: every guard call here uses GUARD_NVML=0 (no NVML)"; exit 2 ;; esac
 case ${GPU_SAMPLING:-none} in none) ;; *) echo "REFUSED: GPU_SAMPLING=$GPU_SAMPLING: this runner samples nothing (none only)"; exit 2 ;; esac
 case $DESKTOP in yes|no) ;; *) echo "O2G_DESKTOP_SHARED must be yes|no" >&2; exit 64 ;; esac
-case $IDLE_GAP$RUN_TIMEOUT_S in *[!0-9]*) echo "IDLE_GAP and RUN_TIMEOUT_S are whole seconds" >&2; exit 64 ;; esac
+case $IDLE_GAP$RUN_TIMEOUT_S$TERM_WAIT_S in *[!0-9]*) echo "IDLE_GAP, RUN_TIMEOUT_S and TERM_WAIT_S are whole seconds" >&2; exit 64 ;; esac
 
 runs=()   # stage name arm
 if [ "$STAGE" = c0 ]; then runs+=("c0 r01-a a" "c0 r01-b b"); fi
@@ -198,11 +200,11 @@ for r in "${runs[@]}"; do
       [ -e "$run/guard.invalid" ] || kill -TERM "$pid" 2>/dev/null   # one TERM, and none if the watch sent one
       tstart=$SECONDS
     fi
-    if [ "$termed" = 1 ] && [ $((SECONDS - tstart)) -ge 30 ]; then stuck=1; break; fi
+    if [ "$termed" = 1 ] && [ $((SECONDS - tstart)) -ge "$TERM_WAIT_S" ]; then stuck=1; break; fi
     sleep 0.2
   done
   if [ "$stuck" = 1 ]; then
-    echo "STOP: afrtest (pid $pid) still runs 30 s after its TERM; left as it is (no kill -9): tell the test lead"
+    echo "STOP: afrtest (pid $pid) still runs ${TERM_WAIT_S} s after its TERM; left as it is (no kill -9): tell the test lead"
     echo "stuck after TERM" > "$run/STOP"
     SLOT=0   # keep the slot lock: nothing else may start while it runs
     exit 3

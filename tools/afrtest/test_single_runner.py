@@ -3,8 +3,9 @@
 single_fakes/ (o2g_simrun underneath): order of every call, ABBA, the arm's environment, what each run folder
 records, and every stop and refusal. No GPU, no driver, no real guard.
 
-usage: python3 -I test_single_runner.py PATH/TO/o2g_simrun [--mutants]
+usage: python3 -I test_single_runner.py PATH/TO/o2g_simrun [--mutants | --mutants-only]
   --mutants: also break run_single_gpu.sh in copies (MUTANTS) and require these tests to fail on each.
+  --mutants-only: the mutation check alone (it runs the unbroken copy first), only when O2G_MUTANTS=1, else exit 77.
 SPDX-License-Identifier: MIT
 """
 import json
@@ -29,6 +30,8 @@ def check(cond, what):
     checks += 1
     print(f"{'ok  ' if cond else 'FAIL'} {what}")
     fails += not cond
+    if not cond and os.environ.get("O2G_TEST_FAIL_FAST"):  # the mutation check needs only the first failure
+        sys.exit(1)
 
 
 class Box:
@@ -282,8 +285,8 @@ def tests(sim):
         b = box()
         b.touch("AFR_SLEEP", "1")
         b.touch("AFR_IGNORE_TERM")
-        rc = b.run("--cost", "12ms", "--stage", "g3", RUN_TIMEOUT_S="1", timeout=120)
-        stuck_ok = (rc == 3 and "no kill -9" in b.out and os.path.exists(os.path.join(b.series, "12ms/g3/r01/STOP"))
+        rc = b.run("--cost", "12ms", "--stage", "g3", RUN_TIMEOUT_S="1", TERM_WAIT_S="2", timeout=120)
+        stuck_ok = (rc == 3 and "no kill -9" in b.out and "2 s after its TERM" in b.out and b.secs < 30 and os.path.exists(os.path.join(b.series, "12ms/g3/r01/STOP"))
                     and os.path.exists(os.path.join(b.t, ".gpu-lock")) and not os.path.exists(os.path.join(b.series, "12ms/g3/r02")))
         os.remove(os.path.join(b.t, "AFR_IGNORE_TERM"))  # lets the fake end
         check(stuck_ok, f"a run that ignores its TERM: left alone (no kill -9), slot kept, series stops (exit {rc})")
@@ -341,7 +344,8 @@ def mutants(sim):
             with open(os.path.join(tmp, "run_single_gpu.sh"), "w") as f:
                 f.write(text)
             return subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_runner.py"), sim],
-                                  capture_output=True, text=True, timeout=1200).returncode
+                                  capture_output=True, text=True, timeout=1200,
+                                  env=dict(os.environ, O2G_TEST_FAIL_FAST="1")).returncode
 
         if run(src) != 0:
             p = subprocess.run([sys.executable, "-I", os.path.join(tmp, "test_single_runner.py"), sim],
@@ -360,12 +364,22 @@ def mutants(sim):
     return 1 if survivors else 0
 
 
+def mutants_asked():
+    """--mutants-only (ctest afrtest_single_*_mutants, LABELS mutants): runs only when O2G_MUTANTS=1, else skip (77)."""
+    if os.environ.get("O2G_MUTANTS") == "1":
+        return True
+    print("skipped: the mutation check runs with O2G_MUTANTS=1 (O2G_MUTANTS=1 ctest -L mutants)")
+    return False
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--mutants"]
+    args = [a for a in sys.argv[1:] if a not in ("--mutants", "--mutants-only")]
     if len(args) != 1:
         print(__doc__)
         return 64
     sim = os.path.abspath(args[0])
+    if "--mutants-only" in sys.argv:
+        return mutants(sim) if mutants_asked() else 77
     tests(sim)
     print(f"single runner: {checks} checks, {fails} failed")
     if fails:
