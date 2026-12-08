@@ -667,6 +667,7 @@ struct OkDir {
     ~OkDir() {
         unlink((dir + "/GPU_STOP").c_str());
         unlink((dir + "/GPU1_IN_VM").c_str());
+        unlink((dir + "/GPU1_VM_ONLY").c_str());
         unlink((dir + "/stop").c_str());
         unlink(ok.c_str());
         rmdir(dir.c_str());
@@ -1985,8 +1986,8 @@ void testFormats() {
 }
 
 // The layer built with O2G_LAYER_ALLOW_REAL_TWIN (test-only library): a real
-// GPU's twin needs the OK file, no GPU_STOP or GPU1_IN_VM next to it and no stop file; the
-// test driver needs none of them.
+// GPU's twin needs the OK file, no GPU_STOP, GPU1_IN_VM or GPU1_VM_ONLY next
+// to it and no stop file; the test driver needs none of them.
 [[maybe_unused]] void testRealTwinGate() {
     gOpt = {};
     gOpt.timeline = false;
@@ -2009,6 +2010,9 @@ void testFormats() {
     OkDir::touch(okd.dir + "/GPU1_IN_VM");
     expectNoTwin("real build, GPU1_IN_VM next to the OK file", "GPU1_IN_VM exists next to the OK file");
     unlink((okd.dir + "/GPU1_IN_VM").c_str());
+    OkDir::touch(okd.dir + "/GPU1_VM_ONLY");
+    expectNoTwin("real build, GPU1_VM_ONLY next to the OK file", "GPU1_VM_ONLY exists next to the OK file");
+    unlink((okd.dir + "/GPU1_VM_ONLY").c_str());
     OkDir::touch(okd.dir + "/stop");
     setRealEnv(okd.ok.c_str(), (okd.dir + "/stop").c_str());
     expectNoTwin("real build, stop file exists", "the stop file (O2G_LAYER_STOP_FILE) exists");
@@ -2033,6 +2037,9 @@ void testFormats() {
     OkDir::touch(okd.dir + "/GPU1_IN_VM");
     expectNoTwin("real build, GPU1_IN_VM after a run", "GPU1_IN_VM exists next to the OK file");
     unlink((okd.dir + "/GPU1_IN_VM").c_str());
+    OkDir::touch(okd.dir + "/GPU1_VM_ONLY");
+    expectNoTwin("real build, GPU1_VM_ONLY after a run", "GPU1_VM_ONLY exists next to the OK file");
+    unlink((okd.dir + "/GPU1_VM_ONLY").c_str());
 
     // the test driver: no switch needed
     E.vendor = fake::kTestVendor;

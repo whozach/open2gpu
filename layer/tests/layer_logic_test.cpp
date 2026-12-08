@@ -828,7 +828,8 @@ void testRealTwinGate() {
                                           {"/ok", PathKind::File}, {"/s/stop", PathKind::File},
                                           {"/v/ok", PathKind::File}, {"/v/GPU1_IN_VM", PathKind::File},
                                           {"/w/ok", PathKind::File}, {"/w/GPU_STOP", PathKind::File},
-                                          {"/w/GPU1_IN_VM", PathKind::File}};
+                                          {"/w/GPU1_IN_VM", PathKind::File},
+                                          {"/x/ok", PathKind::File}, {"/x/GPU1_VM_ONLY", PathKind::File}};
     std::vector<std::string> asked;
     auto kind = [&](const std::string& p) {
         asked.push_back(p);
@@ -851,18 +852,26 @@ void testRealTwinGate() {
     CHECK(!v.allowed && v.note.find("GPU1_IN_VM exists next to the OK file") != std::string::npos);
     CHECK(!note(true, "/v/ok", "/s/none").allowed);
     CHECK(!note(true, "/v/ok", "").allowed);
+    // GPU1_VM_ONLY next to the OK file: the same (the second GPU is kept for the VM)
+    v = note(true, "/x/ok", nullptr);
+    CHECK(!v.allowed && v.note.find("GPU1_VM_ONLY exists next to the OK file") != std::string::npos);
+    CHECK(!note(true, "/x/ok", "/s/none").allowed);
     v = note(true, "/w/ok", nullptr);  // both flags: GPU_STOP is named first, still no twin
     CHECK(!v.allowed && v.note.find("GPU_STOP exists") != std::string::npos);
     asked.clear();
     v = note(true, "/t/ok", "/s/none");
     CHECK(v.allowed && v.note.find("allowed") != std::string::npos);
-    CHECK((asked == std::vector<std::string>{"/t/ok", "/t/GPU_STOP", "/t/GPU1_IN_VM", "/s/none"}));
+    CHECK((asked == std::vector<std::string>{"/t/ok", "/t/GPU_STOP", "/t/GPU1_IN_VM", "/t/GPU1_VM_ONLY", "/s/none"}));
     CHECK(note(true, "/t/ok", "").allowed);  // an empty stop variable is no stop file
     v = note(true, "/ok", nullptr);          // the OK file in the root folder: GPU_STOP looked for there
     CHECK(v.allowed);
     fs["/GPU1_IN_VM"] = PathKind::Other;  // anything there counts, not only a regular file
     CHECK(!note(true, "/ok", nullptr).allowed);
     CHECK(note(true, "/ok", nullptr).note.find("GPU1_IN_VM") != std::string::npos);
+    fs.erase("/GPU1_IN_VM");
+    fs["/GPU1_VM_ONLY"] = PathKind::Other;
+    CHECK(!note(true, "/ok", nullptr).allowed);
+    CHECK(note(true, "/ok", nullptr).note.find("GPU1_VM_ONLY") != std::string::npos);
     fs["/GPU_STOP"] = PathKind::Other;
     CHECK(!note(true, "/ok", nullptr).allowed);
 }
