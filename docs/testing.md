@@ -10,14 +10,15 @@ that reached device code would fail instead of touching a GPU.
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
 ctest --test-dir build/afrtest          # 30 tests (4 mutation checks skipped): core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report (and its mutation check), docs, rehearsal, title profiles (loader, tool, mutation check), frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health, single-GPU report and runner
-O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 4 mutation checks (~25 min with -j2)
+O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 4 mutation checks (~23 min with -j2)
 ```
 
 Run `O2G_MUTANTS=1 ctest -L mutants` before any change to a report, profile or runner. The mutation checks
 (label `mutants`: `afrtest_report_mutants`, `o2g_profile_mutants`, `afrtest_single_report_mutants`,
 `afrtest_single_runner_mutants`) break the code in copies and require the tests to fail on each; they take
 minutes each, so the default run and CI skip them (`tools/ci/if-mutants.sh`: exit 77 unless `O2G_MUTANTS=1`).
-Last full result, 2026-12-08: MUTRESULTS.
+Last full result, 2026-12-08: `afrtest_report_mutants` 46/46 caught, `o2g_profile_mutants` 51/51,
+`afrtest_single_report_mutants` 62/62, `afrtest_single_runner_mutants` 29/29 (all four with `-j2`: 1348 s).
 
 | ctest name | Program | Time | What it checks |
 |---|---|---|---|
