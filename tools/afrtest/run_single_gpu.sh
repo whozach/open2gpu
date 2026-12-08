@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Open2GPU single-GPU runner: G3 (noise gate N0), G4 (C0' correctness) and G5 (layer pass-through overhead, ABBA)
 # of the single-GPU runbook. Writes verdict INPUTS only (run folders); tools/afrtest/single_report.py reads them.
 # GPU0 only, no AFR.
@@ -41,7 +42,6 @@
 #   a timing stage, idle flag); 3 stopped (GPU_STOP, guard pre or post rc >= 3, a game or VM mark, timeout,
 #   slot held, tools missing, a TERM or INT);
 #   4 a game is running (slot busy: queue the series); 64 usage or the stage folder exists (no re-runs).
-# SPDX-License-Identifier: MIT
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 COST= STAGE=both OUT= DRY=0
@@ -51,7 +51,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
+    -h|--help) sed -n '3,44p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
