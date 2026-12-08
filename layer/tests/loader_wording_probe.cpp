@@ -1,13 +1,14 @@
 // Open2GPU layer: the smallest Vulkan program for the loader-wording test
 // (tests/run_loader_wording_test.sh). It creates an instance and a device on
 // the first physical device and destroys them; the loader's VK_LOADER_DEBUG=layer
-// output is what the test reads. Run only through run_loader_test.sh (a sandbox
+// output is what the test reads. Run only through run_loader_wording_test.sh (a sandbox
 // with no GPU device nodes) with the fake driver.
 // SPDX-License-Identifier: MIT
 #include <vulkan/vulkan.h>
 
 #include <dlfcn.h>
 
+#include <cstdint>
 #include <cstdio>
 
 int main() {
