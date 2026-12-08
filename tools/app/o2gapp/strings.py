@@ -137,7 +137,7 @@ MESSAGES = {
     "settings.sampling_gpu1_on": "GPU0 is read through NVML. GPU1 through NVML too, once every {ms} ms.",
     "settings.sampling_vm": "The second card is marked as used by a virtual machine: GPU0 is read as usual; GPU1 gets no NVML call and none of its sysfs files is read.",
     "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 is listed but not read.",
-    "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after the after-reboot check has cleared it (docs/nvml-policy.md).",
+    "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after a separate check has cleared that rate (docs/nvml-policy.md).",
 
     # ---------- GPU states on the Live page (live.py) ----------
     "gpu.gpu1_in_vm": "The second card is marked as given to a virtual machine. Only the first card is read, and no game starts. Delete the marker file (the Health check shows it) when the card is back with the NVIDIA driver.",
@@ -394,7 +394,13 @@ MESSAGES = {
     "res.vm_perf": "A virtual machine was running during a performance run (start: {pre}, end: {post}).",
     "res.no_summary": "No app/summary.json.",
     "res.frames": "{n} frames counted; the fixed command counts {want}.",
-    "res.test_name": "single-card test of the layer",
+    "res.test_name": "one-GPU test of the layer",
+    "res.gpu1_pair": "Second card during these runs: present and idle, not read (as the runner recorded it).",
+    "res.gpu1_vm": "Second card during these runs: kept for a virtual machine (as the runner recorded it).",
+    "res.gpu1_none": "Second card during these runs: not recorded (runs from before the runner wrote it).",
+    "res.gpu1_mixed": "Second card: the runs record different states ({tags}). One series has one state; compare "
+                      "them as separate series.",
+    "res.gpu1_unknown": "Second card: the runs record an unknown state ({tag}).",
     "res.runner_name": "single-GPU runner",
     "res.stage_g3": "G3 baseline",
     "res.stage_g5": "G5 overhead pairs",

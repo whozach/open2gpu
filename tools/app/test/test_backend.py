@@ -196,7 +196,7 @@ class TestBackend(Base):
         self.assertEqual(info["gpu1_nvml_ms"], 0)
         self.assertIn("GPU1 is not read at all: no NVML call and no device file", info["text"])
         self.assertIn("cannot be turned on in the app: it needs at least 5 s", info["text"])
-        self.assertIn("after-reboot check", info["text"])
+        self.assertIn("a separate check has cleared that rate", info["text"])
         stop = self.root / "GPU_STOP"
         stop.write_text("x")
         os.environ["O2G_GPU_STOP_FILE"] = str(stop)
@@ -609,7 +609,7 @@ class TestKeyboard(Base):
         text = self.js(limits, "(function () { const r = []; for (let i = 0; i < children.length; i++)"
                                " if (children[i].text !== undefined) r.push(children[i].text); return r.join('\\n') })()")
         self.assertEqual(text.count("•  "), 5, text)
-        for want in ("tested only on a test scene", "two NVIDIA graphics cards", "does not add video memory",
+        for want in ("run only on a test scene and on its own test program", "two NVIDIA graphics cards", "does not add video memory",
                      "Anti-cheat: do not use Open2GPU", "does not hide from, spoof or bypass anti-cheat"):
             self.assertIn(want, text)
         if self.win.isActive():

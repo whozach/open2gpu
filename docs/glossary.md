@@ -113,6 +113,11 @@ before anything is claimed about two cards. A pass says the layer costs nothing
 we could measure in the programs we tested. It says nothing about AFR switched
 on.
 
+**Second card during these runs.** The test uses one card (GPU0). Each run
+records whether the second card was in the machine and idle, or kept for a
+virtual machine; the Results page shows that state as the runs recorded it, one
+state per series. Runs that record different states are separate series.
+
 **With the layer and without it (A and B).** Every test is run in two ways:
 without the layer ("A") and with the layer loaded but AFR off ("B"). Everything
 else is the same: program, settings, picture size, card. The only thing that

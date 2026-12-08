@@ -91,7 +91,7 @@ Rectangle {
                     spacing: Theme.s4
                     Txt { text: qsTr("Known limitations"); font.weight: Font.Medium }
                     Repeater {
-                        model: [qsTr("Open2GPU is early and experimental. So far it was tested only on a test scene, not on a real game. No speed-up is promised."),
+                        model: [qsTr("Open2GPU is early and experimental. So far it has run only on a test scene and on its own test program, not on a real game. No speed-up is promised."),
                                 qsTr("It needs two NVIDIA graphics cards of the same kind. With one card it cannot make anything faster."),
                                 qsTr("It alternates frames: one card draws a frame, the other card draws the next. That can raise frames per second. It does not add video memory: each card keeps its own copy of the game's data."),
                                 qsTr("The second card's slot matters. A slow slot (for example PCIe Gen4 x4) limits the result."),

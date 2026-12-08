@@ -33,6 +33,8 @@ COST_RX = re.compile(r"^\d+(?:\.\d+)?ms$")
 RUN_RX = re.compile(r"^r(\d+)(?:-([ab]))?$")
 STAGES = ("g3", "g5", "c0")
 STAGE_TITLES = {"g3": "res.stage_g3", "g5": "res.stage_g5", "c0": "res.stage_c0"}
+# the second card during a run, as run-meta.json records it (gpu1_present gpu1_state; runbook v8): one tag per series
+GPU1_TAGS = {"yes idle-unpolled": "res.gpu1_pair", "no vm-only-vfio": "res.gpu1_vm"}
 
 
 def words():
@@ -125,6 +127,8 @@ def read_run(d, stage=""):
         "guard_pre": _rc(d / "guard.pre.rc"), "guard_post": _rc(d / "guard.post.rc"),
         "vm": _word(d / "guard.vm_running"), "vm_post": _word(d / "guard.vm_running.post"),
         "invalid": "",
+        "gpu1": " ".join(_clean((meta or {}).get(k) if (meta or {}).get(k) is not None else "-", 30)
+                         for k in ("gpu1_present", "gpu1_state")) if meta is not None else "",
         "frames": _num((summ or {}).get("frames")),
         "avg_fps": _num((summ or {}).get("avg_fps")), "p50_ms": _num((summ or {}).get("p50_ms")),
         "p99_ms": _num((summ or {}).get("p99_ms")), "low1_fps": _num((summ or {}).get("fps_1pct_low")),
@@ -245,10 +249,27 @@ def _report(dirs, who, text_suffix, numbers):
     return None
 
 
+def _gpu1_line(runs):
+    """{gpu1, gpu1_text, gpu1_state: ok|info|problem}: what the runs say about the second card. A series has one
+    tag; a series without one (older runs) says so, and mixed or unknown tags are a problem (the runner never
+    mixes them). The tag is what the runner recorded, not something the app read from the card."""
+    tags = sorted({r["gpu1"] for r in runs if r.get("gpu1") and r["gpu1"] != "- -"})
+    untagged = sum(1 for r in runs if not r.get("gpu1") or r["gpu1"] == "- -")
+    if not tags:
+        return {"gpu1": "", "gpu1_text": t("res.gpu1_none") if runs else "", "gpu1_state": "info"}
+    if len(tags) > 1 or untagged:
+        return {"gpu1": "mixed", "gpu1_text": t("res.gpu1_mixed", tags=", ".join(tags + (["-"] if untagged else []))),
+                "gpu1_state": "problem"}
+    if tags[0] not in GPU1_TAGS:
+        return {"gpu1": tags[0], "gpu1_text": t("res.gpu1_unknown", tag=tags[0]), "gpu1_state": "problem"}
+    return {"gpu1": tags[0], "gpu1_text": t(GPU1_TAGS[tags[0]]), "gpu1_state": "ok"}
+
+
 def read_series(series, report_dir=""):
     """{ok, error, path, kind: series|stage|run, simulated, simulated_why, costs: [{cost, stages: [...]}], runs,
     problems, reports: [...], agree: None|True|False, truncated}."""
     out = {"ok": False, "error": "", "path": str(series or ""), "kind": "", "simulated": False, "simulated_why": "",
+           "gpu1": "", "gpu1_text": "", "gpu1_state": "info",
            "costs": [], "runs": 0, "problems": 0, "reports": [], "agree": None, "truncated": False}
     p = Path(series) if series else None
     if p is None or not _isdir(p):
@@ -286,6 +307,7 @@ def read_series(series, report_dir=""):
     out["truncated"] = any(s.get("left_out") for s in allst)
     out["runs"] = sum(s["count"] for s in allst)
     out["problems"] = sum(s["problems"] for s in allst)
+    out.update(_gpu1_line([r for s in allst for r in s["runs"]]))
     why = _read(p / "SIMULATED", 4096)
     out["simulated"] = why is not None or any(s["simulated"] for s in allst)
     if why is not None:

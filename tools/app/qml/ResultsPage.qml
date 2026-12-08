@@ -132,6 +132,13 @@ Item {
                                                      : qsTr("%1 runs, %2 with problems the files show.").arg(rp.res.runs || 0).arg(rp.res.problems || 0))
                                   + (rp.res.truncated ? " " + qsTr("Only the first %1 runs are read.").arg(rp.res.runs || 0) : "")
                         }
+                        Txt {
+                            objectName: "resultsGpu1"
+                            visible: !rp.res.error && !!rp.res.gpu1_text
+                            width: parent.width; wrapMode: Text.Wrap; font.pixelSize: Theme.fs12
+                            color: rp.res.gpu1_state === "problem" ? Theme.red : Theme.sub
+                            text: rp.res.gpu1_text || ""
+                        }
                     }
                 }
             }

@@ -196,6 +196,30 @@ class TestResults(unittest.TestCase):
         self.assertEqual((w["g3"], w["g5"], w["c0"]), ("G3 baseline", "G5 overhead pairs", "C0' correctness"))
         self.assertTrue(w["test"] and w["runner"])
 
+    def test_second_card_as_the_runner_recorded_it(self):
+        """After the unlock a series runs with the second card present: the page says what run-meta.json records
+        (never what the app reads now), one state per series; older runs say 'not recorded'."""
+        from o2gapp import results
+        pair = {"gpu1_present": "yes", "gpu1_state": "idle-unpolled"}
+        vm = {"gpu1_present": "no", "gpu1_state": "vm-only-vfio"}
+        cases = (("pair", [pair, pair], "ok", "present and idle, not read"),
+                 ("vm", [vm, vm], "ok", "kept for a virtual machine"),
+                 ("old", [{}, {}], "info", "not recorded"),
+                 ("mixed", [pair, vm], "problem", "different states"),
+                 ("half", [pair, {}], "problem", "different states"),
+                 ("bool", [{"gpu1_present": True, "gpu1_state": "idle-unpolled"}] * 2, "problem", "unknown state"),
+                 ("odd", [{"gpu1_present": "yes", "gpu1_state": "polled"}] * 2, "problem", "unknown state"))
+        for name, metas, state, words in cases:
+            root = self.d / name
+            for i, m in enumerate(metas, 1):
+                run(root / "12ms" / "g3" / f"r{i:02d}", extra_meta=m)
+            r = results.read_series(str(root))
+            self.assertEqual(r["gpu1_state"], state, name)
+            self.assertIn(words, r["gpu1_text"], name)
+        one = results.read_series(str(self.d / "pair" / "12ms" / "g3" / "r01"))        # one run folder
+        self.assertEqual(one["gpu1"], "yes idle-unpolled")
+        self.assertEqual(results.read_series(str(self.d / "nothing"))["gpu1_text"], "")
+
     def test_report_file_names(self):
         """The analysers name their files with a prefix of their own: <name>-single-report.md pairs with
         <name>-numbers.tsv, <name>-report.txt with numbers.tsv; a numbers file alone still counts."""
