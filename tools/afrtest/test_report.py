@@ -114,7 +114,7 @@ CLAIM_COSTS = {"6ms": (291, 900), "12ms": (584, 600), "24ms": (1169, 300)}  # st
 
 
 def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, frames=None, hz=165.0, guard=0,
-        exit_code=0, inflight=2, steps=None, detail=True):
+        exit_code=0, inflight=2, steps=None, detail=True, meta=None):
     """One run of a claim series: bench summary numbers as given, frames.csv on the tick grid
     (ticks = the pattern of whole ticks between frames) or free-running at fps with +-jitter, and
     frames-detail.csv with every frame submitted lat99 ms before it is shown."""
@@ -138,6 +138,8 @@ def mkc(run, pacer, split, fps, low, cv, lat99, ticks=None, jitter=0.0, seed=1, 
     if guard is not None:
         with open(os.path.join(run, "guard.rc"), "w") as f:
             f.write(f"guard rc={guard}\n")
+    with open(os.path.join(run, "run-meta.json"), "w") as f:  # the bench's record: --no-nvml (GPU_SAMPLING=none)
+        json.dump(meta if meta is not None else {"gpu_data": "sysfs", "gpu1_interval_ms": 0, "exit_code": exit_code}, f)
     per = 1e9 / hz
     t = per * 1000
     with open(os.path.join(run, "app", "frames.csv"), "w") as c, open(os.path.join(run, "app", "frames-detail.csv"), "w") as dc:
@@ -288,6 +290,40 @@ def no_exit_code(root):
     patch_json(f"{root}/repeat/12ms-afr-2-3-ema-r2/summary.json", lambda d: d.pop("run"))
 
 
+def gpu1_vm_marker(run_rel):  # the runner's mark: GPU1_IN_VM appeared while this run went
+    def f(root):
+        with open(f"{root}/{run_rel}/GPU1_IN_VM", "w") as fh:
+            fh.write("GPU1_IN_VM appeared during this run\n")
+    return f
+
+
+def patch_meta(run_rel, **kv):  # change (None = remove) keys of the bench's run-meta.json
+    def f(root):
+        p = f"{root}/{run_rel}/run-meta.json"
+        d = json.load(open(p))
+        for k, v in kv.items():
+            if v is None:
+                d.pop(k, None)
+            else:
+                d[k] = v
+        with open(p, "w") as fh:
+            json.dump(d, fh)
+    return f
+
+
+def remove_meta(run_rel):
+    def f(root):
+        os.unlink(f"{root}/{run_rel}/run-meta.json")
+    return f
+
+
+def broken_meta(run_rel):
+    def f(root):
+        with open(f"{root}/{run_rel}/run-meta.json", "w") as fh:
+            fh.write("{not json")
+    return f
+
+
 def summary_latency_ignored(root):  # summaries claim a huge latency for tick; the raw frames say 20 ms
     for r in range(1, 6):
         patch_json(f"{root}/repeat/24ms-afr-2-3-tick-r{r}/app/summary.json", lambda d: d.update(latency_ms_p99=99.0))
@@ -414,6 +450,36 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
                              "| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00 (need <= +6.06)", VERDICT_OK], []),
     ("verdict: a missing guard.rc makes the run invalid", with_extra(build_pacer_claims, no_guard_rc), {}, [], 2,
      ["- 12ms r2: pair dropped (guard.rc missing or unreadable)", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    # amendment 2, GPU1 rules: a run during which GPU1 was in a VM, or GPU1 polled by NVML, is invalid
+    ("verdict: a run marked GPU1_IN_VM is invalid", with_extra(build_pacer_claims, gpu1_vm_marker("repeat/12ms-afr-2-3-tick-r2")),
+     {}, [], 2, ["- 12ms r2: pair dropped (GPU1 was in a VM (GPU1_IN_VM))", "Verdict: NO VERDICT"], [VERDICT_OK]),
+    ("verdict: a GPU1_IN_VM run, replaced by a planned sixth pair",
+     with_extra(build_pacer_claims, gpu1_vm_marker("repeat/6ms-afr-2-3-ema-r4")), {"repeats": 6}, [], 0,
+     ["- 6ms r4: pair dropped (GPU1 was in a VM (GPU1_IN_VM))", VERDICT_OK], []),
+    ("verdict: run-meta gpu1_in_vm \"false\" (a string) is not false", with_extra(build_split_claims,
+     patch_meta("split/24ms-afr-1-1-r1", gpu1_in_vm="false")), {}, [], 2, ["- 24ms r1: pair dropped (GPU1 was in a VM"], [VERDICT_OK]),
+    ("verdict: run-meta gpu1_in_vm 0 is not false (fail closed)", with_extra(build_pacer_claims,
+     patch_meta("repeat/6ms-afr-2-3-tick-r1", gpu1_in_vm=0)), {}, [], 2, ["- 6ms r1: pair dropped (GPU1 was in a VM"], [VERDICT_OK]),
+    ("verdict: run-meta gpu1_in_vm false keeps the run", with_extra(build_split_claims,
+     patch_meta("split/24ms-afr-1-1-r1", gpu1_in_vm=False)), {}, [], 0, [VERDICT_OK], ["GPU1 was in a VM"]),
+    ("verdict: GPU1 polled by NVML (5 s) makes the run invalid", with_extra(build_pacer_claims,
+     patch_meta("repeat/24ms-afr-2-3-ema-r3", gpu1_interval_ms=5000)), {}, [], 2,
+     ["- 24ms r3: pair dropped (GPU1 polled by NVML or not recorded (gpu1_interval_ms=5000))"], [VERDICT_OK]),
+    ("verdict: GPU1 polling not recorded makes the run invalid", with_extra(build_split_claims,
+     patch_meta("split/12ms-afr-2-3-r2", gpu1_interval_ms=None)), {}, [], 2,
+     ["- 12ms r2: pair dropped (GPU1 polled by NVML or not recorded (gpu1_interval_ms=None))"], [VERDICT_OK]),
+    ("verdict: gpu1_interval_ms \"0\" (a string) is not 0", with_extra(build_pacer_claims,
+     patch_meta("repeat/12ms-afr-2-3-tick-r4", gpu1_interval_ms="0")), {}, [], 2,
+     ["- 12ms r4: pair dropped (GPU1 polled by NVML or not recorded"], [VERDICT_OK]),
+    ("verdict: gpu1_interval_ms false is not 0", with_extra(build_pacer_claims,
+     patch_meta("repeat/12ms-afr-2-3-tick-r4", gpu1_interval_ms=False)), {}, [], 2,
+     ["- 12ms r4: pair dropped (GPU1 polled by NVML or not recorded"], [VERDICT_OK]),
+    ("verdict: a missing run-meta.json makes the run invalid", with_extra(build_pacer_claims,
+     remove_meta("repeat/6ms-afr-2-3-ema-r5")), {}, [], 2,
+     ["- 6ms r5: pair dropped (run-meta.json missing or unreadable (GPU1 polling not recorded))"], [VERDICT_OK]),
+    ("verdict: a broken run-meta.json makes the run invalid", with_extra(build_split_claims,
+     broken_meta("split/6ms-afr-1-1-r2")), {}, [], 2,
+     ["- 6ms r2: pair dropped (run-meta.json missing or unreadable"], [VERDICT_OK]),
     ("verdict: an unreadable guard.rc makes the run invalid", with_extra(build_pacer_claims, bad_guard_rc), {}, [], 2,
      ["- 6ms r3: pair dropped (guard.rc missing or unreadable)"], [VERDICT_OK]),
     ("verdict: bench exit 0 but app exit 137", with_extra(build_pacer_claims, app_exit(137)), {}, [], 2,

@@ -541,6 +541,8 @@ PREREG_RULES = {
     "exit_code_missing": "invalid",            # a run whose exit code is not recorded is invalid
     "exit_codes": "bench and app, any non-zero invalid",  # amendment 2: both are read, either non-zero = invalid
     "guard_rc_missing": "invalid",             # amendment 2: no readable guard.rc = invalid
+    "gpu1_in_vm": "invalid",                   # amendment 2: a run folder holding GPU1_IN_VM (or run-meta gpu1_in_vm) is invalid
+    "gpu1_nvml": "invalid",                    # amendment 2: run-meta.json must record gpu1_interval_ms 0 (no NVML polling of GPU1)
     "fixed_mode": "afr",
     "fixed_gpu_list": "gpu0,gpu1",
     "fixed_inflight": "2",
@@ -594,10 +596,24 @@ def run_invalid(run, want, cost=None):
     if g is not None and g >= 2:
         return f"guard rc={g}"
     try:
-        meta_disturbed = bool(load(os.path.join(run, "run-meta.json")).get("disturbed"))
+        meta = load(os.path.join(run, "run-meta.json"))
+        meta_ok = isinstance(meta, dict)
     except (OSError, BadInput):
-        meta_disturbed = False
-    if os.path.exists(os.path.join(run, "DISTURBED")) or meta_disturbed:
+        meta_ok = False
+    meta = meta if meta_ok else {}
+    # gpu1_in_vm: the runner marks a run during which GPU1 was handed to a virtual machine (fail closed:
+    # any run-meta value but absent or false counts too)
+    if PREREG_RULES["gpu1_in_vm"] == "invalid" and (
+            os.path.lexists(os.path.join(run, "GPU1_IN_VM")) or meta.get("gpu1_in_vm", False) is not False):
+        return "GPU1 was in a VM (GPU1_IN_VM)"
+    # gpu1_nvml: the bench records its NVML period for GPU1; only a recorded 0 (no polling) is valid
+    if PREREG_RULES["gpu1_nvml"] == "invalid":
+        if not meta_ok:
+            return "run-meta.json missing or unreadable (GPU1 polling not recorded)"
+        p = meta.get("gpu1_interval_ms")
+        if not isinstance(p, int) or isinstance(p, bool) or p != 0:
+            return f"GPU1 polled by NVML or not recorded (gpu1_interval_ms={p})"
+    if os.path.exists(os.path.join(run, "DISTURBED")) or bool(meta.get("disturbed")):
         return "marked DISTURBED"
     cfg = a.get("config") or {}
     for k, v in want.items():

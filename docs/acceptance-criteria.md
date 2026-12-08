@@ -58,6 +58,13 @@ Rules for the rules:
      missing or unreadable;
    - its folder is marked `DISTURBED` (someone used the desktop, a note in
      the session log);
+   - its folder holds a `GPU1_IN_VM` file, or its `run-meta.json` has
+     `gpu1_in_vm` set to anything but false: GPU1 was handed to a virtual
+     machine while it ran;
+   - its `run-meta.json` (the bench's record) is missing or unreadable, or
+     does not record `gpu1_interval_ms` as the number 0: GPU1 was polled
+     through NVML during the run, or nobody recorded that it was not (the
+     runners' default `GPU_SAMPLING=none` records 0);
    - its configuration differs from the arm's (pacer, split) or from the
      series' fixed settings (strict check): AFR (`mode` afr) on `gpu0,gpu1`,
      2 frames in flight, the cost's scene steps and frames, no hashing
@@ -177,6 +184,8 @@ Decided before any GPU data, checked against the code by the docs test:
 | `cost_steps_frames` | 6ms 291/900, 12ms 584/600, 24ms 1169/300 |
 | `exit_codes` | bench and app, any non-zero invalid |
 | `guard_rc_missing` | invalid |
+| `gpu1_in_vm` | invalid |
+| `gpu1_nvml` | invalid |
 | `fixed_hash_every` | 0 |
 | `fixed_warmup` | 30 |
 | `fixed_ramp_s` | 1.5 |
@@ -205,7 +214,13 @@ Decided before any GPU data, checked against the code by the docs test:
   split series runs tick in both arms, and the two runs of a pair must agree
   on every configuration key except the arm's own; a counted frame shown at
   or before its submit, or a frame number twice in a frame log, gives no
-  verdict. The numbers did not change.
+  verdict. Folded in before any run, when the second GPU came back to this
+  machine: a run during which GPU1 was handed to a virtual machine is
+  invalid (`gpu1_in_vm`, decided earlier the same day with the system
+  administrator), and a run whose bench record does not show that GPU1 went
+  unpolled by NVML is invalid (`gpu1_nvml`: NVML polling of GPU1 is a
+  suspected crash trigger and is off by default, so a run with it is outside
+  the plan). The numbers did not change.
 
 ## What the report prints
 

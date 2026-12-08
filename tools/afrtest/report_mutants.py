@@ -60,6 +60,14 @@ MUTANTS = [  # name, original (must occur exactly once), replacement
     ("duplicate detail rows accepted", "if fr in seen and PREREG_RULES", "if False and PREREG_RULES"),
     ("counted frames without latency tolerated", "if missing or not counted:", "if not counted:"),
     ("tick runt margin", '(y - x) / 1e6 < per - PREREG_NUMBERS["runt_margin_ms"]', "(y - x) / 1e6 < per"),
+    ("a GPU1_IN_VM run accepted", '"gpu1_in_vm": "invalid",', '"gpu1_in_vm": "ignored",'),
+    ("the GPU1_IN_VM mark ignored", 'os.path.lexists(os.path.join(run, "GPU1_IN_VM"))', "False"),
+    ("run-meta gpu1_in_vm ignored", 'meta.get("gpu1_in_vm", False) is not False', "False"),
+    ("run-meta gpu1_in_vm read as truthy", 'meta.get("gpu1_in_vm", False) is not False', 'bool(meta.get("gpu1_in_vm"))'),
+    ("GPU1 polling accepted", '"gpu1_nvml": "invalid",', '"gpu1_nvml": "ignored",'),
+    ("missing run-meta accepted", '            return "run-meta.json missing or unreadable (GPU1 polling not recorded)"', '            pass'),
+    ("gpu1_interval_ms read as falsy", "if not isinstance(p, int) or isinstance(p, bool) or p != 0:", "if p:"),
+    ("gpu1_interval_ms false taken as 0", "if not isinstance(p, int) or isinstance(p, bool) or p != 0:", "if not isinstance(p, int) or p != 0:"),
 ]
 
 
