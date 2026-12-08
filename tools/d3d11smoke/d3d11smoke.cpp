@@ -7,9 +7,12 @@
 // Two modes:
 //   offscreen (default)  render into a texture, no window, no swap chain;
 //                        read the last frame back and check every pixel.
-//   --swapchain          (Windows/Wine only) render into a DXGI swap chain on a
-//                        window and Present every frame. Meant to run inside a
+//   --swapchain          render into a DXGI swap chain on a window and Present
+//                        every frame. Windows/Wine: meant to run inside a
 //                        headless gamescope, so nothing appears on screen.
+//                        Native (built with SDL3, -DSMOKE_SDL3): an SDL3 window,
+//                        DXVK_WSI_DRIVER=SDL3; with SDL_VIDEO_DRIVER=offscreen
+//                        no window is shown (needs VK_EXT_headless_surface).
 //
 // Every pixel is RGBA = (x & 255, y & 255, frame & 255, 255), so the image of
 // frame f is known in advance; --hash-csv writes the expected FNV-1a hash of
@@ -37,6 +40,8 @@
 
 #ifdef _WIN32
 #include <d3dcompiler.h>
+#elif defined(SMOKE_SDL3)
+#include <SDL3/SDL.h>
 #endif
 
 namespace {
@@ -109,8 +114,8 @@ bool parseArgs(int argc, char** argv, Args& a) {
     else if (s == "--hash-csv" && (v = next())) a.hashCsv = v;
     else return false;
   }
-#ifndef _WIN32
-  if (a.swapchain) { std::printf("error: --swapchain needs the Windows build\n"); return false; }
+#if !defined(_WIN32) && !defined(SMOKE_SDL3)
+  if (a.swapchain) { std::printf("error: --swapchain needs the Windows build or a native build with SDL3\n"); return false; }
 #endif
   return a.width > 0 && a.height > 0 && a.frames > 0 && a.loops >= 0 && a.ramp >= 0 &&
          2 * a.ramp < a.frames;
@@ -246,6 +251,15 @@ int main(int argc, char** argv) {
   Args a;
   if (!parseArgs(argc, argv, a)) { usage(); return 2; }
 
+#if !defined(_WIN32) && defined(SMOKE_SDL3)
+  // DXVK-native's SDL3 WSI uses the app's SDL; video must be up before DXGI.
+  SDL_Window* sdlWindow = nullptr;
+  if (a.swapchain && !SDL_Init(SDL_INIT_VIDEO)) {
+    std::printf("error: SDL_Init: %s\n", SDL_GetError());
+    return 1;
+  }
+#endif
+
   IDXGIFactory1* factory = nullptr;
   if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
     std::printf("error: CreateDXGIFactory1 failed\n");
@@ -309,9 +323,15 @@ int main(int argc, char** argv) {
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
 
     if (a.swapchain) {
+#if defined(_WIN32) || defined(SMOKE_SDL3)
 #ifdef _WIN32
       HWND hwnd = createWindow(a.width, a.height);
       if (!hwnd) { std::printf("error: CreateWindow failed\n"); break; }
+#else
+      sdlWindow = SDL_CreateWindow("d3d11smoke", a.width, a.height, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+      if (!sdlWindow) { std::printf("error: SDL_CreateWindow: %s\n", SDL_GetError()); break; }
+      HWND hwnd = reinterpret_cast<HWND>(sdlWindow);   // DXVK-native: the window handle is the SDL_Window*
+#endif
       DXGI_SWAP_CHAIN_DESC sd = {};
       sd.BufferDesc.Width = a.width;
       sd.BufferDesc.Height = a.height;
@@ -471,5 +491,9 @@ int main(int argc, char** argv) {
   release(swapchain);
   release(cb); release(ps); release(vs); release(ctx); release(dev);
   release(chosen); release(factory);
+#if !defined(_WIN32) && defined(SMOKE_SDL3)
+  if (sdlWindow) SDL_DestroyWindow(sdlWindow);
+  if (a.swapchain) SDL_Quit();
+#endif
   return rc;
 }

@@ -282,6 +282,25 @@ def checks(src):
         w = has(calls, "wine")
         check(rc == 0 and len(w) == 1 and "afr=unset" in w[0] and f"vmonly={e.vmonly} " in w[0],
               f"afr-check off: GPU1_VM_ONLY: runs on one GPU, no O2G_AFR (rc {rc})")
+        e.reset(vmonly=True)
+        rc, out, calls, _ = e.run("afr-check.sh", ["logical", "3"], {"OUT_DIR": od})
+        w = has(calls, "wine")
+        check(len(w) == 1 and " afr=logical " in w[0] and f"vmonly={e.vmonly} " in w[0] and "REFUSED" not in out,
+              f"afr-check logical: GPU1_VM_ONLY: runs on one GPU with O2G_AFR=logical, the fork gets the VM-only place (calls {len(w)})")
+        e.reset(vmonly=True)
+        rc, out, calls, _ = e.run("afr-check.sh", ["logicalx", "3"], {"OUT_DIR": od})
+        check(rc == 2 and not calls and "mode must be" in out, f"afr-check logicalx: unknown mode, exit 2, nothing run (rc {rc})")
+        e.reset(vmonly=True)
+        rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd1, "O2G_AFR": "logical"})
+        w = has(calls, "wine")
+        check(rc == 0 and len(w) == 1 and " afr=logical " in w[0],
+              f"run-wine: GPU1_VM_ONLY, O2G_AFR=logical: runs (one GPU, logical owners) (rc {rc})")
+        for v in ("logical2", "Logical", "afr"):
+            e.reset(vmonly=True)
+            rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd1 + v, "O2G_AFR": v})
+            check(rc == 2 and not calls and not os.path.exists(rd1 + v),
+                  f"run-wine: GPU1_VM_ONLY, O2G_AFR={v}: exit 2, nothing started (only exactly 'logical' is one-GPU) (rc {rc})")
+        e.reset(vmonly=True)
         bd1 = os.path.join(tmp, "bench-one")
         rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "afr"], dict(base, OUT_DIR=bd1))
         check(rc == 2 and not calls and not os.path.exists(bd1) and "bench-afr run 'afr'" in out,
@@ -345,9 +364,15 @@ MUTANTS = [
     ("gpu1-vm.sh", 'if [[ -n $O2G_VMOF ]]; then export O2G_GPU1_VM_ONLY_FILE=$O2G_VMOF; fi', ':'),
     ("gpu1-vm.sh", 'O2G_VMOF="$(dirname "$O2G_STOPF")/GPU1_VM_ONLY"', 'O2G_VMOF="$(dirname "$O2G_STOPF")/GPU1_VM_ONLYX"'),
     ("gpu1-vm.sh", '  exit 2\n}', '  return 0\n}'),
-    ("run-wine.sh", 'if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 ]]', 'if false'),
-    ("run-wine.sh", ' && ${O2G_AFR} != 0 ]]', ' ]]'),
-    ("afr-check.sh", 'if o2g_one_gpu && [[ $mode != off ]]', 'if false'),
+    ("run-wine.sh", 'if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 && ${O2G_AFR} != logical ]]', 'if false'),
+    ("run-wine.sh", ' && ${O2G_AFR} != 0 && ${O2G_AFR} != logical ]]', ' && ${O2G_AFR} != logical ]]'),
+    ("afr-check.sh", 'if o2g_one_gpu && [[ $mode != off && $mode != logical ]]', 'if false'),
+    ("afr-check.sh", 'case $mode in broadcast|afr|logical|off) ;;', 'case $mode in broadcast|afr|off) ;;'),
+    ("afr-check.sh", 'if o2g_one_gpu && [[ $mode != off && $mode != logical ]]', 'if o2g_one_gpu && [[ $mode != off ]]'),
+    ("afr-check.sh", 'case $mode in broadcast|afr|logical|off) ;; *)', 'case $mode in *) ;; x)'),
+    ("run-wine.sh", ' && ${O2G_AFR} != logical ]]', ' ]]'),
+    ("run-wine.sh", ' && ${O2G_AFR} != logical ]]', ' && ${O2G_AFR} != logical* ]]'),
+    ("run-wine.sh", ' && ${O2G_AFR} != logical ]]', ' && ${O2G_AFR,,} != logical ]]'),
     ("bench-afr.sh", '[[ $r == gpu0 || $r == cpu-off ]] ||', 'true ||'),
     ("bench-afr.sh", '  none)  SAMPLING_ARGS=(--no-nvml) ;;', '  none)  SAMPLING_ARGS=() ;;'),
     ("bench-afr.sh", 'if o2g_one_gpu && [[ $GPU_SAMPLING != none ]]; then', 'if false; then'),

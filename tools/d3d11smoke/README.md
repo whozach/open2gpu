@@ -35,8 +35,10 @@ DXVK_WSI_DRIVER=SDL3 SDL_VIDEO_DRIVER=offscreen ./bin/d3d11smoke --dxbc <dir> \
 ```
 
 Options: `--list` (adapters only), `--adapter N`, `--size WxH`, `--frames N`, `--loops N`
-(shader cost), `--swapchain` (Windows build only: window + FLIP_DISCARD swap chain, 2 buffers,
-`Present(0,0)` every frame; run it inside headless gamescope so nothing shows), `--hash-csv FILE`
+(shader cost), `--swapchain` (window + FLIP_DISCARD swap chain, 2 buffers, `Present(0,0)` every frame; Windows build:
+run it inside headless gamescope so nothing shows; native build with SDL3 (`build.sh native` adds it when
+`pkg-config sdl3` finds it): an SDL3 window, `DXVK_WSI_DRIVER=SDL3`, and with `SDL_VIDEO_DRIVER=offscreen` no
+window is shown, which needs a Vulkan driver with `VK_EXT_headless_surface`, e.g. lavapipe), `--hash-csv FILE`
 (expected FNV-1a over RGBA for every frame, `frame,expected_hash`), `--dump-dxbc DIR` (Windows
 only), `--dxbc DIR` (load shaders), `--ramp N` (the shader cost rises from 1/16 to full over
 the first N frames and falls back over the last N, so a GPU sees no sharp load edge at the start
@@ -73,7 +75,8 @@ gamescope, nvidia-smi and bench; `--mutate` checks that every mutant of the runn
 `$O2G_GPU1_VM_ONLY_FILE`, else `GPU1_VM_ONLY` next to the stop file, and it is passed to the fork,
 which then runs in plain one-GPU mode (`O2G_AFR` ignored, GPU1 never enumerated or opened). While it
 exists the runners refuse everything that needs GPU1 with exit 2 before anything starts or any folder
-is made: `run-wine.sh` with `O2G_AFR` set (other than `0`), `afr-check.sh` in any mode but `off`,
+is made: `run-wine.sh` with `O2G_AFR` set (other than `0` or exactly `logical`), `afr-check.sh` in any
+mode but `off` and `logical`,
 `bench-afr.sh` with any run but `gpu0` and `cpu-off`, or with `GPU_SAMPLING` other than `none`.
 
 **GPU samples** (`bench-afr.sh`, [nvml-policy.md](../../docs/nvml-policy.md)): `GPU_SAMPLING=none` (the
@@ -97,8 +100,16 @@ stock run and a fork run are compared only when these lines match; real-game run
 One command per check (runs the above and compares every frame's hash with `check-hashes.py`):
 ```sh
 WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-check \
-./afr-check.sh afr 300 64 1280x720 [-- O2G_SPLIT=2:3]     # or: broadcast | off
+./afr-check.sh afr 300 64 1280x720 [-- O2G_SPLIT=2:3]     # or: broadcast | logical | off
 ```
+`logical` sets `O2G_AFR=logical`, the fork's logical owner mode: frame owners as in AFR, every frame
+rendered and presented by GPU0, no second device; with `O2G_DETECT=1` it logs the reads AFR would make
+of data only the other GPU has. It runs on one GPU, so it is allowed while `GPU1_VM_ONLY` exists.
+`stepf-compare.py AFR_RUN LOGICAL_RUN` checks a logical run against a real AFR run of the same scene and
+split: per-frame owner, cross count and bytes, work counters and first cross position, the crossing
+resources, the summary, the work and first-cross-position lines; PASS, FAIL (what differs, first frames)
+or NO DATA (exit 0/1/2). No GPU needed. Tests: `python3 -I tools/d3d11smoke/test_stepf_compare.py`
+(`--mutate` for the mutants).
 
 ## Results on the project's test PC (2026-12-05, DXVK v3.2 built from source)
 

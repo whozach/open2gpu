@@ -37,9 +37,14 @@ fi
 if [[ "$what" == native || "$what" == all ]]; then
   prefix="${DXVK_NATIVE_PREFIX:-}"
   if [[ -n "$prefix" && -d "$prefix/include/dxvk" ]]; then
+    # With SDL3 (pkg-config sdl3) the native build also has --swapchain (SDL3 window).
+    sdl=()
+    if pkg-config --exists sdl3 2>/dev/null; then
+      read -ra sdl < <(pkg-config --cflags --libs sdl3); sdl=(-DSMOKE_SDL3 "${sdl[@]}")
+    fi
     "${CXX:-g++}" -std=c++17 -O2 -Wall -o "$out/d3d11smoke" "$here/d3d11smoke.cpp" \
       -I"$prefix/include/dxvk" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" \
-      -ldxvk_d3d11 -ldxvk_dxgi
+      -ldxvk_d3d11 -ldxvk_dxgi "${sdl[@]}"
     echo "built $out/d3d11smoke"
   else
     echo "skip native: set DXVK_NATIVE_PREFIX to a DXVK-native install" >&2

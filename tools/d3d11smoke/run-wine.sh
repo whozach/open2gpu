@@ -20,8 +20,10 @@
 # GPU_STOP / GPU1_IN_VM (gpu1-vm.sh): while either exists nothing starts (exit 6). If GPU1_IN_VM
 # appears during the run, the run is stopped (TERM, then timeout's KILL after 5 s, then this prefix's
 # wineserver -k) and $RUN_DIR/GPU1_IN_VM.stopped is written: the run is INVALID.
-# GPU1_VM_ONLY (gpu1-vm.sh): O2G_AFR set (not 0) is refused with exit 2, nothing started; the fork
-# gets O2G_GPU1_VM_ONLY_FILE and runs in plain one-GPU mode.
+# GPU1_VM_ONLY (gpu1-vm.sh): O2G_AFR set (not 0, not exactly logical) is refused with exit 2, nothing
+# started; the fork gets O2G_GPU1_VM_ONLY_FILE and runs in plain one-GPU mode. O2G_AFR=logical (the
+# fork's logical owner mode: frame owners and step F bookkeeping on GPU0 only, GPU1 never enumerated)
+# is allowed.
 # DXVK_CONFIG: default "dxvk.enableDescriptorHeap = False" (heaps off in every run); set it (also to
 # "") to override. After the run: $RUN_DIR/dxvk-info.txt (dxvk-info.sh: DXVK version, descriptor
 # heap/buffer, binding model, DXVK_CONFIG).
@@ -32,7 +34,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 : "${WINE:?set WINE}" "${WINEPREFIX:?set WINEPREFIX}" "${DXVK_DLLS:?set DXVK_DLLS}"
 source "$here/gpu1-vm.sh"
 o2g_refuse_if_stopped            # exit 6, nothing started
-if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 ]]; then o2g_refuse_two_gpu "O2G_AFR=$O2G_AFR"; fi
+if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 && ${O2G_AFR} != logical ]]; then o2g_refuse_two_gpu "O2G_AFR=$O2G_AFR"; fi
 run="${RUN_DIR:-$here/bin/run-wine}"
 mkdir -p "$run"
 rm -f "$run/GPU1_IN_VM.stopped"
