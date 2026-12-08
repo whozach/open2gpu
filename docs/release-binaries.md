@@ -8,10 +8,19 @@ that nothing is missed if it ever is. The components and their licences are in [
 
 - [ ] The decision to release this binary, and where it is published, is written down (who decided, when).
 - [ ] `scripts/release-check.sh` passes on the exact commit: build, tests, app tests, docs, the private-data
-      scan, the SPDX check and the source tarball with `SHA256SUMS`.
+      scan, the SPDX check and the source tarball with `SHA256SUMS`. It checks the source tarball only: no
+      step of it builds, scans or tests a binary, so the binary checks below need their own script.
 - [ ] The binary is built from that commit by a script in this repository, and the build log records the
       commit, the toolchain (name and version) and the build options.
-- [ ] `SHA256SUMS` lists every file of the release.
+- [ ] `SHA256SUMS` lists every file of the release. A 32-bit DLL set is a separate archive with its own
+      hashes and its own (i686) runtime notice files.
+- [ ] Each archive is opened after it is made and really holds `LICENSE`, `NOTICE`, `THIRD-PARTY.md` and the
+      licence files listed below (a script lists the archive and fails on a missing file).
+- [ ] No build path, build user or host name is inside a binary: built with `-ffile-prefix-map` (or the
+      same option of the toolchain), and the binaries are searched for home paths and the build machine's
+      names before release.
+- [ ] Signing is decided and written in the release text: signed, or "not signed" (on Windows an unsigned
+      file brings a SmartScreen warning).
 - [ ] Nothing that may not travel is in it: no game file, no NVIDIA driver file (NVML included), no Wine or
       Proton, no Steam file, nothing from a user's machine (home paths, names, e-mail addresses).
 - [ ] The release text carries the anti-cheat warning and says what Open2GPU is not (the README's sections).
@@ -19,15 +28,19 @@ that nothing is missed if it ever is. The components and their licences are in [
 ## Fork DLLs (DXVK: `d3d11.dll`, `dxgi.dll`; vkd3d-proton: `d3d12.dll`, `d3d12core.dll`)
 
 - [ ] Each fork's `LICENSE`/`COPYING` beside the DLLs, unchanged.
-- [ ] `NOTICE` of this repository.
+- [ ] `NOTICE` of this repository, and this repository's `LICENSE` (MIT): the DXVK `d3d11.dll` contains
+      Open2GPU's own frame-link code (`src/o2g_link`, MIT).
 - [ ] The licence text of every component compiled into the DLLs (THIRD-PARTY.md, "Compiled into the fork
       DLLs"), including a written-out notice file for the code whose notice lives only in source file
       headers (glslang-spirv's `SpvBuilder.*`, bc-decoder).
-- [ ] `COPYING.MinGW-w64-runtime.txt` from mingw-w64 (the runtime is linked statically; the fork checkouts
-      do not carry this file, it has to be added from upstream).
+- [ ] `COPYING.MinGW-w64-runtime.txt` (the runtime is linked statically; the fork checkouts do not carry
+      this file: take it from the toolchain's `share/mingw32/` folder or from upstream).
+- [ ] LLVM's `LICENSE.TXT` (libc++, libc++abi, libunwind and compiler-rt are linked statically; the LLVM
+      exception needs no notice, shipping the text anyway costs nothing).
 - [ ] vkd3d-proton (LGPL-2.1-or-later): the complete corresponding source of exactly this build, from the
       same place as the DLLs (not only a link to upstream); every changed vkd3d-proton file carries a notice
-      that it was changed and when (section 2b of the LGPL 2.1); no terms that forbid changing the DLL or
+      that it was changed and when (section 2b of the LGPL 2.1; not done yet: the changed files have
+      code comments only); no terms that forbid changing the DLL or
       looking into it for debugging.
 - [ ] DXVK (zlib): the DLLs say they are an altered version (the version resource "Open2GPU (DXVK fork)"),
       and the zlib notice stays in the source.

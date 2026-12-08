@@ -15,7 +15,7 @@ repository; they are published, if at all, as fork branches or as a patch series
 | Project | Licence | What Open2GPU does with it |
 |---|---|---|
 | [DXVK](https://github.com/doitsujin/dxvk) | zlib | A fork branch with Open2GPU changes (Direct3D 9/10/11). Changed and new files stay under DXVK's zlib licence; altered files are marked as altered. |
-| [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) | LGPL-2.1-or-later | A fork branch with Open2GPU changes (Direct3D 12). Our changes to it are LGPL-2.1-or-later, like the files they change; every changed file carries a notice that it was changed and the date of the change (section 2b of the LGPL 2.1); the complete corresponding source of any build is offered from the same place as the build. |
+| [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) | LGPL-2.1-or-later | A fork branch with Open2GPU changes (Direct3D 12). Our changes to it are LGPL-2.1-or-later, like the files they change. Section 2b of the LGPL 2.1 asks that every changed file carries a notice that it was changed and the date of the change: the changed files do not carry dated notices yet, and they must before any build is distributed (none is). The complete corresponding source of any build would be offered from the same place as the build. |
 
 A change, and its patch, is under the licence of the file it touches: DXVK's files are zlib, vkd3d-proton's
 own files LGPL-2.1-or-later, and a file of a bundled project keeps that project's licence (for example
@@ -24,27 +24,39 @@ unchanged.
 
 ## Compiled into the fork DLLs
 
-Only relevant if the fork DLLs are ever released (none are; see [docs/release-binaries.md](docs/release-binaries.md)).
-Read from the licence files and build files of the fork checkouts (DXVK 3.2 base, vkd3d-proton base) and
-from strings in locally built DLLs; to be checked again on the exact commit of any release.
+This applies if and when the fork DLLs are distributed; none are (see
+[docs/release-binaries.md](docs/release-binaries.md)). Checked on the build trees with a linker map of each
+DLL (DXVK fork, DXVK 3.2 base: `d3d11.dll`, `dxgi.dll`; vkd3d-proton fork: `d3d12core.dll`, `d3d12.dll`;
+64-bit; the 32-bit link lines were read, no map made). To be checked again on the exact commit of any
+release.
 
 | Component | In | SPDX | Upstream | Notice to ship with a binary |
 |---|---|---|---|---|
-| dxbc-spirv | DXVK DLLs, static | MIT | [github.com/doitsujin/dxbc-spirv](https://github.com/doitsujin/dxbc-spirv) | its `LICENSE` |
-| libdisplay-info | DXVK DLLs, static | MIT | [gitlab.freedesktop.org/emersion/libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info) | its licence file |
-| OpenVR headers (`openvr.h`) | DXVK (`dxvk_openvr.cpp`) | BSD-3-Clause | [github.com/ValveSoftware/openvr](https://github.com/ValveSoftware/openvr) | its notice |
-| mingw-directx-headers | DXVK build (headers) | MinGW-w64 notices | in the DXVK tree, with `COPYING.MinGW-w64.txt` | `COPYING.MinGW-w64.txt` |
-| SPIRV-Headers | both forks (headers) | Khronos MIT-style text | [github.com/KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | its `LICENSE` |
-| Vulkan-Headers | both forks (headers) | Apache-2.0 OR MIT, used under MIT | [github.com/KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | the MIT text |
-| dxil-spirv | vkd3d-proton DLL, static | MIT | [github.com/HansKristian-Work/dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv) | its `LICENSE.MIT` |
-| glslang SPIR-V builder (`SpvBuilder.*`, compiled by dxil-spirv) | vkd3d-proton DLL, static | BSD-3-Clause | [github.com/KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) | the notice from the file headers, written out (no separate file in the tree) |
-| bc-decoder (`llvm_*.h`, in dxil-spirv's `third_party`) | vkd3d-proton DLL, static | MIT | bundled in dxil-spirv | the notice from the file headers, written out |
-| MinGW-w64 runtime (CRT) | all DLLs, linked statically | several permissive notices (see the file) | [mingw-w64.org](https://www.mingw-w64.org/) | `COPYING.MinGW-w64-runtime.txt` from upstream; the fork checkouts do not carry it |
-| llvm-mingw compiler runtime (libc++abi, libunwind) | all DLLs, linked statically | Apache-2.0 WITH LLVM-exception | [github.com/mstorsjo/llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | none required for code embedded in object form (the LLVM exception); listed for completeness |
+| Open2GPU frame link (`src/o2g_link`, this project's code copied into the DXVK fork) | `d3d11.dll`, static | MIT | this repository | this repository's [`LICENSE`](LICENSE) |
+| dxbc-spirv | `d3d11.dll`, `dxgi.dll`; `d3d12core.dll` (through dxil-spirv), static | MIT | [github.com/doitsujin/dxbc-spirv](https://github.com/doitsujin/dxbc-spirv) | its `LICENSE` |
+| libdisplay-info (DXVK's copy; reads the display data, EDID) | `dxgi.dll` only, static | MIT | [github.com/doitsujin/libdisplay-info](https://github.com/doitsujin/libdisplay-info), a fork of [gitlab.freedesktop.org/emersion/libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info) | its `LICENSE` |
+| OpenVR API header (`include/openvr/openvr.hpp`; the runtime is loaded at run time if present, not shipped) | DXVK DLLs | BSD-3-Clause | [github.com/ValveSoftware/openvr](https://github.com/ValveSoftware/openvr) | its `LICENSE` (beside the header) |
+| SHA-1 (Steve Reid, `src/util/sha1`) | DXVK DLLs, static | LicenseRef-PublicDomain | (from OpenBSD's `sha1.c`) | none needed |
+| dxil-spirv | `d3d12core.dll`, static | MIT | [github.com/HansKristian-Work/dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv) | its `LICENSE.MIT` |
+| bc-decoder (LLVM bitcode reader, Baldur Karlsson; in dxil-spirv's `third_party`) | `d3d12core.dll`, static | MIT | bundled in dxil-spirv | the notice from the file header, written out |
+| glslang SPIR-V builder (`SpvBuilder.cpp`, in dxil-spirv's `third_party`) | `d3d12core.dll`, static | BSD-3-Clause | [github.com/KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) | the notice from the file headers, written out (no separate file in the tree) |
+| MD5 (Alexander Peslyak, `libs/vkd3d-shader/3rdparty/md5`) | `d3d12core.dll`, static | LicenseRef-PublicDomain (with permissive fallback terms in the file header) | [openwall.info](http://openwall.info/wiki/people/solar/software/public-domain-source-code/md5) | none needed |
+| LLVM runtimes of the llvm-mingw toolchain: libc++, libc++abi, libunwind, compiler-rt builtins | libc++, libc++abi and libunwind in `d3d11.dll`, `dxgi.dll`, `d3d12core.dll`; compiler-rt builtins in all DLLs; static | Apache-2.0 WITH LLVM-exception | [github.com/llvm/llvm-project](https://github.com/llvm/llvm-project), built by [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | none required: the LLVM exception waives the notice for code embedded in a binary. LLVM's `LICENSE.TXT` may be shipped anyway |
+| MinGW-w64 runtime (CRT startup and helpers: `dllcrt2.o`, `crtbegin.o`/`crtend.o`, `libmingw32.a`, `libmingwex.a`, UCRT stubs) | all DLLs, static | several notices, no single SPDX id (BSD-style mingw-w64 notice, getopt, gdtoa, parts of the math library and others; see the file) | [mingw-w64.org](https://www.mingw-w64.org/) | `COPYING.MinGW-w64-runtime.txt`, from the toolchain's `share/mingw32/` folder or upstream; the fork checkouts do not carry it |
 
-Not compiled into the DLLs: SPIRV-Cross and SPIRV-Tools (bundled in dxil-spirv's tree, used only by its
-command-line and test tools). The Windows DLLs are built with llvm-mingw (clang), not GCC, so no GCC runtime
-is in them. The UCRT is a Windows system library, imported, not shipped.
+Headers only (declarations, constants and inline code compiled in):
+
+| Component | In | SPDX | Upstream | Notice to ship with a binary |
+|---|---|---|---|---|
+| Vulkan-Headers | both forks | Apache-2.0 OR MIT, used under MIT | [github.com/KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | the MIT text |
+| SPIRV-Headers | both forks (and dxil-spirv's own copy) | MIT (Khronos; the exceptions listed in its `LICENSE` are not compiled in) | [github.com/KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | its `LICENSE` |
+| mingw-w64 headers (Windows API, Direct3D) | both forks, Windows builds | mingw-w64 header notices (not checked file by file) | [mingw-w64.org](https://www.mingw-w64.org/) | see "Open points" |
+| mingw-directx-headers (`include/native/directx`) | DXVK native (Linux) builds only; not in the Windows DLLs | as its `COPYING.MinGW-w64.txt` | [github.com/Joshua-Ashton/mingw-directx-headers](https://github.com/Joshua-Ashton/mingw-directx-headers) | its `COPYING.MinGW-w64.txt`, for a native build only |
+
+Not in the DLLs: SPIRV-Cross and SPIRV-Tools (in dxil-spirv's tree, used only by its command-line and test
+tools; no object of theirs is in the linker maps). No GCC runtime (libgcc, libstdc++) and no winpthreads:
+the DLLs are built with llvm-mingw (clang, libc++), not GCC. The UCRT and the Windows system DLLs are
+imported at run time, not shipped.
 
 ## Used at build time or run time (not shipped here)
 
@@ -75,5 +87,8 @@ here).
   DLL would carry are listed above; what each kind of release needs is in
   [docs/release-binaries.md](docs/release-binaries.md).
 - Not checked yet: the licence of every file in vkd3d-proton's own `libs/`, `include/` and `programs/`
-  (some come from Wine or vkd3d), whether its AUTHORS file has to travel with a binary, and which of the Qt
-  modules the app loads are GPL-only.
+  (some come from Wine or vkd3d), whether its AUTHORS file has to travel with a binary, the mingw-w64
+  header files one by one (the runtime notice has a section on headers and IDLs imported from Wine), and
+  which of the Qt modules the app loads are GPL-only.
+- The changed vkd3d-proton files carry `Open2GPU:` code comments but no dated change notice yet; adding
+  them is a step before any build is distributed.
