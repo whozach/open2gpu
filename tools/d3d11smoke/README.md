@@ -57,6 +57,43 @@ WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin \
 ```
 Exit code 0 = PASS, 3 = wrong pixels, 1 = setup error.
 
+**Stop file and GPU1 in a VM** (`gpu1-vm.sh`, used by all three runners): while `GPU_STOP` or
+`GPU1_IN_VM` exists, nothing starts (exit 6: no Wine, no nvidia-smi, no bench call, the output folder
+untouched). `GPU1_IN_VM` means GPU1 belongs to a virtual machine; if it appears during a run,
+`run-wine.sh` stops the run within about a second (TERM, then KILL, then `wineserver -k` for the
+prefix) and writes `GPU1_IN_VM.stopped` into its run folder; `afr-check.sh` and `bench-afr.sh` mark
+the run INVALID and end with exit 6 (`bench-afr.sh` also ends the series when the bench says STOP).
+Places: `$O2G_GPU_STOP_FILE`, else `GPU_STOP` above the guard's folder (`$O2G_GPU_GUARD`);
+`$O2G_GPU1_IN_VM_FILE`, else `GPU1_IN_VM` next to the stop file. With no place known nothing is
+checked and a note says so. The `GPU1_IN_VM` place is passed to the fork as `O2G_GPU1_IN_VM_FILE`, so
+the fork also creates no second device while it exists. Test: `test_gpu1_vm.py` (fake wine,
+gamescope, nvidia-smi and bench; `--mutate` checks that every mutant of the runners fails it).
+
+**One GPU only** (`GPU1_VM_ONLY`: GPU1 is kept for a virtual machine for good): the place is
+`$O2G_GPU1_VM_ONLY_FILE`, else `GPU1_VM_ONLY` next to the stop file, and it is passed to the fork,
+which then runs in plain one-GPU mode (`O2G_AFR` ignored, GPU1 never enumerated or opened). While it
+exists the runners refuse everything that needs GPU1 with exit 2 before anything starts or any folder
+is made: `run-wine.sh` with `O2G_AFR` set (other than `0`), `afr-check.sh` in any mode but `off`,
+`bench-afr.sh` with any run but `gpu0` and `cpu-off`, or with `GPU_SAMPLING` other than `none`.
+
+**GPU samples** (`bench-afr.sh`, [nvml-policy.md](../../docs/nvml-policy.md)): `GPU_SAMPLING=none` (the
+default) gives the bench `--no-nvml` (link and AER from sysfs only); `gpu0` lets the bench ask NVML about
+GPU0 only; `5|2|1` asks GPU1 every N s, 2 and 1 only when `GPU_SAMPLING_CLEARED` next to the stop file
+says that rate is cleared (`tools/afrtest/sampling_gate.sh`, exit 2 otherwise). `nvidia-smi` is never
+called (it asks every GPU); `pre.csv` says "not measured".
+
+**Descriptor heaps off**: `run-wine.sh` sets `DXVK_CONFIG="dxvk.enableDescriptorHeap = False"` unless
+the caller sets `DXVK_CONFIG` (also to an empty value).
+
+**Which DXVK ran** (`dxvk-info.sh`): after every `run-wine.sh` run, `dxvk-info.txt` in the run folder
+holds `dll_version` and `dll_kind` (read from the DLL: `open2gpu-fork` when its version resource says
+so), `log_version` (the `DXVK: v...` log line), `descriptor_heap` and `descriptor_buffer` (the first
+device's `descriptorHeap` / `descriptorBuffer` feature lines in the d3d11 log; `unknown` when missing),
+`binding_model` (the log's `Binding model:` line: what the device really uses) and `dxvk_config` (the
+run's `DXVK_CONFIG`, `<unset>` when not set). Stock DXVK turns descriptor heaps off on some GPUs, so a
+stock run and a fork run are compared only when these lines match; real-game runs set
+`DXVK_CONFIG="dxvk.enableDescriptorHeap = False"` in both.
+
 One command per check (runs the above and compares every frame's hash with `check-hashes.py`):
 ```sh
 WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-check \

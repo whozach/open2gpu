@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # d3d11smoke through the DXVK fork: 1 GPU vs AFR, measured with tools/bench
-# (frame CSV from the fork, NVML samples of both GPUs, METRICS.md summary).
+# (frame CSV from the fork, METRICS.md summary; GPU samples only as GPU_SAMPLING allows).
 #
 #   WINE=<proton>/files/bin/wine WINEPREFIX=<private prefix> \
 #   DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-bench \
@@ -21,6 +21,15 @@
 # start or end of a run. Its `result: ramp ... steady_fps` line leaves the ramp
 # frames out; the tools/bench averages include them. Run one run per call when a
 # GPU guard runs around each run.
+# GPU_SAMPLING (docs/nvml-policy.md: no NVML call to GPU1 unless asked; same words as
+# tools/bench/run-afr-compare.sh): none (default) = the bench gets --no-nvml (sysfs link/AER only);
+# gpu0 = NVML for GPU0 only; 5|2|1 = GPU1 NVML every N s, 2 and 1 only when GPU_SAMPLING_CLEARED next
+# to the stop file says so (tools/afrtest/sampling_gate.sh; anything but none is refused while the stop
+# file exists). nvidia-smi is never called (it asks every GPU). GPU1_VM_ONLY: only none.
+# GPU_STOP / GPU1_IN_VM (gpu1-vm.sh): nothing starts while either exists (exit 6), checked again
+# before each run. GPU1_IN_VM appearing during a run: the bench and run-wine.sh
+# stop it, it is marked INVALID and the series ends (exit 6); so does a guard STOP (bench exit 3).
+# GPU1_VM_ONLY: only gpu0 and cpu-off runs (others need GPU1: exit 2 before anything starts).
 # Headless gamescope presents immediately (no vsync), so frame pacing here is
 # the renderer's own, not a display's.
 # SPDX-License-Identifier: MIT
@@ -28,26 +37,45 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 bench="$here/../bench/o2g-bench"
 : "${WINE:?}" "${WINEPREFIX:?}" "${DXVK_DLLS:?}" "${LOOPS:?set LOOPS}"
+source "$here/gpu1-vm.sh"
+o2g_refuse_if_stopped
 size="${SIZE:-2560x1440}"; frames="${FRAMES:-1500}"; out="${OUT_DIR:-/tmp/o2g-bench}"
-mkdir -p "$out"
 runs=("$@"); [[ ${#runs[@]} -eq 0 ]] && runs=(gpu0 gpu1 afr)
+if o2g_one_gpu; then             # one GPU: only runs on GPU0 without O2G, before anything starts
+  for r in "${runs[@]}"; do [[ $r == gpu0 || $r == cpu-off ]] || o2g_refuse_two_gpu "bench-afr run '$r'"; done
+fi
+GPU_SAMPLING=${GPU_SAMPLING:-none}
+case $GPU_SAMPLING in
+  none)  SAMPLING_ARGS=(--no-nvml) ;;
+  gpu0)  SAMPLING_ARGS=() ;;
+  5|2|1) SAMPLING_ARGS=(--gpu1-interval-ms "$((GPU_SAMPLING * 1000))" --nvml-min-ms "$((GPU_SAMPLING * 1000))") ;;
+  *) echo "GPU_SAMPLING must be none|gpu0|5|2|1 (got '$GPU_SAMPLING'); nothing started" >&2; exit 2 ;;
+esac
+if o2g_one_gpu && [[ $GPU_SAMPLING != none ]]; then
+  echo "REFUSED: GPU_SAMPLING=$GPU_SAMPLING; GPU1_VM_ONLY is set: no NVML query in one-GPU runs. Nothing started." >&2; exit 2
+fi
+source "$here/../afrtest/sampling_gate.sh"
+sampling_gate "$GPU_SAMPLING" "${O2G_STOPF:-}"   # exit 2 before anything starts: rate not cleared, or NVML while stopped
+mkdir -p "$out"
 
 one() {  # label gpu-pin mode loops [env...]
-  local label=$1 pin=$2 mode=$3 loops=$4; shift 4
+  local label=$1 pin=$2 mode=$3 loops=$4 brc=0; shift 4
+  o2g_refuse_if_stopped            # exit 6: before the run starts
   rm -rf "${out:?}/$label"
-  # GPU0 = display GPU: record its desktop load (3 samples, 1 s apart), free
-  # VRAM and PCIe link of both GPUs before launch; the runner's gpu.csv has the
-  # load during the run.
-  for _ in 1 2 3; do
-    timeout 10 nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free,pcie.link.gen.current,pcie.link.width.current \
-      --format=csv,noheader,nounits | sed "s/^/$(date +%s), /"; sleep 1
-  done > "$out/$label.pre.csv"
-  env "$@" "$bench" run --label "$label" --gpu "$pin" --mode "$mode" --scene "d3d11smoke-loops$loops" \
+  # No pre-launch nvidia-smi query any more (it asks every GPU, GPU1 included: docs/nvml-policy.md).
+  echo "not measured: no nvidia-smi query (it asks every GPU); GPU_SAMPLING=$GPU_SAMPLING" > "$out/$label.pre.csv"
+  env "$@" "$bench" run "${SAMPLING_ARGS[@]}" --label "$label" --gpu "$pin" --mode "$mode" --scene "d3d11smoke-loops$loops" \
     --resolution "$size" --frames o2g --skip-seconds 2 --timeout 400 --out "$out/$label" -- \
     env RUN_DIR="{APPDIR}" GS_SIZE="$size" RUN_TIMEOUT=380 \
     "$here/run-wine.sh" --swapchain --size "$size" --frames "$frames" --loops "$loops" ${RAMP:+--ramp "$RAMP"} \
-    > "$out/$label.log" 2>&1 || true
-  echo "== $label: pre-launch GPU0 util $(awk -F', ' '$2==0{s+=$3;n++} END{printf "%.0f%%", s/n}' "$out/$label.pre.csv")"
+    > "$out/$label.log" 2>&1 || brc=$?
+  if o2g_vm_set || [[ -e $out/$label/app/GPU1_IN_VM.stopped ]]; then
+    mkdir -p "$out/$label"
+    echo "INVALID: GPU1_IN_VM appeared during $label ($O2G_VMF)" | tee "$out/$label/INVALID" >&2
+    echo "== $label: run stopped and INVALID; series ended" >&2; exit 6
+  fi
+  if (( ${brc:-0} == 3 )); then echo "== $label: bench says STOP (guard); series ended" >&2; exit 6; fi
+  echo "== $label: pre-launch GPU0 util not measured (GPU_SAMPLING=$GPU_SAMPLING, no nvidia-smi)"
   echo "   $(grep -h -E '^result: (wall|ramp)|d3d11smoke exit=' "$out/$label/stdout.log" 2>/dev/null | tr '\n' ' ')"
   grep -h -E 'summary|frame link' "$out/$label"/app/*.log 2>/dev/null | sed 's/^.*O2G:/   O2G:/' || true
 }
@@ -69,4 +97,4 @@ for r in "${runs[@]}"; do
   done_runs+=("$out/$r")
 done
 "$bench" table "${done_runs[@]}" | tee "$out/table.md"
-[[ ${#done_runs[@]} -ge 2 ]] && "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"
+if [[ ${#done_runs[@]} -ge 2 ]]; then "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"; fi   # (one run: exit 0, not 1)

@@ -17,13 +17,25 @@
 #                                   unix paths (Wine reaches them through drive Z:)
 #   ./run-wine.sh [d3d11smoke args...]
 # DXVK's logs go to $RUN_DIR (default: ./bin/run-wine).
+# GPU_STOP / GPU1_IN_VM (gpu1-vm.sh): while either exists nothing starts (exit 6). If GPU1_IN_VM
+# appears during the run, the run is stopped (TERM, then timeout's KILL after 5 s, then this prefix's
+# wineserver -k) and $RUN_DIR/GPU1_IN_VM.stopped is written: the run is INVALID.
+# GPU1_VM_ONLY (gpu1-vm.sh): O2G_AFR set (not 0) is refused with exit 2, nothing started; the fork
+# gets O2G_GPU1_VM_ONLY_FILE and runs in plain one-GPU mode.
+# DXVK_CONFIG: default "dxvk.enableDescriptorHeap = False" (heaps off in every run); set it (also to
+# "") to override. After the run: $RUN_DIR/dxvk-info.txt (dxvk-info.sh: DXVK version, descriptor
+# heap/buffer, binding model, DXVK_CONFIG).
 # Why gamescope: with no display at all, Wine (Proton 11) stalls during DXVK's
 # Vulkan/DXGI start-up, even with Wine's null graphics driver.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${WINE:?set WINE}" "${WINEPREFIX:?set WINEPREFIX}" "${DXVK_DLLS:?set DXVK_DLLS}"
+source "$here/gpu1-vm.sh"
+o2g_refuse_if_stopped            # exit 6, nothing started
+if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 ]]; then o2g_refuse_two_gpu "O2G_AFR=$O2G_AFR"; fi
 run="${RUN_DIR:-$here/bin/run-wine}"
 mkdir -p "$run"
+rm -f "$run/GPU1_IN_VM.stopped"
 # SMOKE_ARCH=win32: the 32-bit exe (bin/d3d11smoke32.exe) with 32-bit DLLs.
 if [[ "${SMOKE_ARCH:-win64}" == win32 ]]; then
   cp "$here/bin/d3d11smoke32.exe" "$run/d3d11smoke.exe"; vkarch=i386-windows
@@ -43,6 +55,9 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEDLLOVERRIDES="d3d11,dxgi=n;mscoree=d;mshtml=d;winemenubuilder.exe=d"
 export DXVK_LOG_PATH="$run"   # Wine maps unix paths through drive Z:
 export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"
+# Descriptor heaps off unless the caller sets DXVK_CONFIG (also to ""): stock DXVK and the fork then
+# use the same descriptor model on every GPU (team rule 2026-12-07; recorded in dxvk-info.txt).
+export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"
 if [[ -n "${GPU_PCI:-}" ]]; then
   export DRI_PRIME="$GPU_PCI" MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1
 fi
@@ -55,11 +70,32 @@ fi
 gs="${GS_SIZE:-640x360}"
 wineserver="${WINESERVER:-$(dirname "$WINE")/wineserver}"
 cd "$run"
+o2g_refuse_if_stopped            # again, right before the run
+# GPU1_IN_VM watcher, in its own session (timeout's signals to its group do not reach it) and off
+# the caller's output: stops the run below if the file appears, then ends this prefix's wineserver.
+# It exits with the run ("alive" = /proc/<pid>/stat exists and is not a zombie).
+if [[ -n $O2G_VMF ]]; then
+  setsid bash -c '
+    main=$1 vmf=$2 run=$3 ws=$4
+    alive() { local s; s=$(< "/proc/$main/stat") 2>/dev/null || return 1; s=${s##*) }; [[ ${s%% *} != Z ]]; }
+    while alive; do
+      if [[ -e $vmf ]]; then
+        echo "STOPPED: GPU1_IN_VM appeared ($vmf): run stopped, INVALID" > "$run/GPU1_IN_VM.stopped"
+        kill -TERM "$main" 2>/dev/null
+        for _ in $(seq 40); do alive || break; sleep 0.25; done
+        kill -KILL "$main" 2>/dev/null
+        "$ws" -k 2>/dev/null
+        exit 0
+      fi
+      sleep 0.25
+    done' o2g-vm-watch "$$" "$O2G_VMF" "$run" "$wineserver" </dev/null >/dev/null 2>&1 &
+fi
 # Inside gamescope: run the test, then stop this prefix's wineserver so its
 # background services (winedevice.exe) exit and gamescope can quit too.
 # The outer timeout is a hard stop in case anything hangs.
 exec env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 "${RUN_TIMEOUT:-90}" nice -n 10 \
   gamescope --backend headless -W "${gs%x*}" -H "${gs#*x}" -- \
-  sh -c '"$0" ./d3d11smoke.exe "$@"; rc=$?; echo "d3d11smoke exit=$rc"; "'"$wineserver"'" -k; exit $rc' "$WINE" "$@"
+  sh -c '"$0" ./d3d11smoke.exe "$@"; rc=$?; echo "d3d11smoke exit=$rc"; "'"$wineserver"'" -k
+    bash "'"$here"'/dxvk-info.sh" . > dxvk-info.txt 2>&1; exit $rc' "$WINE" "$@"
 # Note: gamescope 3.17 can segfault while shutting down the headless session;
 # trust the "d3d11smoke exit=N" line, not the script's exit code.

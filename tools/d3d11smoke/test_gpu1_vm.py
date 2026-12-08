@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Open2GPU: GPU_STOP / GPU1_IN_VM in the d3d11smoke runners (run-wine.sh, afr-check.sh, bench-afr.sh).
+
+CPU only: the runners are copied into a temporary folder and run with a fake wine, wineserver,
+gamescope, nvidia-smi and o2g-bench (every call is logged; nothing reaches a GPU or a driver).
+Checks: nothing starts while either file exists (exit 6, no wine, no nvidia-smi, no bench, the
+output folder untouched); the GPU1_IN_VM place is handed to the fork; a run during which
+GPU1_IN_VM appears is stopped within seconds, marked INVALID, and the series ends (exit 6).
+GPU1_VM_ONLY: the fork gets its place (plain one-GPU mode); O2G_AFR, the afr/broadcast checks and
+bench runs other than gpu0/cpu-off are refused with exit 2 before anything starts. bench-afr: GPU_SAMPLING
+(none default: --no-nvml; gpu0; 5|2|1 through sampling_gate), never nvidia-smi.
+dxvk-info.sh: dxvk-info.txt after every run-wine.sh run (DXVK version, fork marker, descriptor heap/buffer, binding model, DXVK_CONFIG).
+
+  tools/d3d11smoke/test_gpu1_vm.py            the checks
+  tools/d3d11smoke/test_gpu1_vm.py --mutate   each mutant of the runners must fail the checks
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILES = ("run-wine.sh", "afr-check.sh", "bench-afr.sh", "gpu1-vm.sh", "check-hashes.py", "dxvk-info.sh")
+
+WINE = r'''#!/usr/bin/env bash
+# fake wine: "$0 ./d3d11smoke.exe args..."
+echo "$(date +%s.%N) wine vmfile=${O2G_GPU1_IN_VM_FILE:-unset} vmonly=${O2G_GPU1_VM_ONLY_FILE:-unset} afr=${O2G_AFR:-unset} $*" >> "$T_LOG"
+echo $$ > "$T_DIR/wine.pid"
+[[ -n ${O2G_FRAMES_CSV:-} ]] && printf 'frame,present_ns,gpu\n0,1,0\n' > "$O2G_FRAMES_CSV"
+if [[ ${T_TOUCH_VM:-} == 1 ]]; then : > "$T_VM"; sleep 30; fi
+echo "result: fake ok"
+'''
+WINESERVER = '''#!/usr/bin/env bash
+echo "$(date +%s.%N) wineserver $*" >> "$T_LOG"
+'''
+GAMESCOPE = '''#!/usr/bin/env bash
+echo "$(date +%s.%N) gamescope $*" >> "$T_LOG"
+while [[ $# -gt 0 && $1 != -- ]]; do shift; done
+shift
+exec "$@"
+'''
+SMI = '''#!/usr/bin/env bash
+echo "$(date +%s.%N) nvidia-smi $*" >> "$T_LOG"
+echo "0, 1, 100, 15000, 4, 16"; echo "1, 0, 100, 15000, 4, 4"
+'''
+BENCH = r'''#!/usr/bin/env python3
+import os, subprocess, sys, time
+a = sys.argv[1:]
+with open(os.environ["T_LOG"], "a") as f:
+    f.write(f"{time.time():.3f} bench {' '.join(a)}\n")
+if not a or a[0] != "run":
+    sys.exit(0)
+out = a[a.index("--out") + 1]
+cmd = a[a.index("--") + 1:]
+app = os.path.join(out, "app")
+os.makedirs(app, exist_ok=True)
+cmd = [c.replace("{APPDIR}", app) for c in cmd]
+with open(os.path.join(out, "stdout.log"), "w") as log:
+    rc = subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT)
+sys.exit(int(os.environ.get("T_BENCH_RC", "0")) or rc)
+'''
+
+FAIL = 0
+CHECKS = 0
+QUIET = False
+
+
+def check(cond, what):
+    global FAIL, CHECKS
+    CHECKS += 1
+    if not cond:
+        FAIL += 1
+    if not QUIET:
+        print(("ok   " if cond else "FAIL ") + what)
+
+
+def write(path, text, mode=0o755):
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, mode)
+
+
+class Env:
+    def __init__(self, base, src):
+        self.base = base
+        self.smoke = os.path.join(base, "d3d11smoke")
+        os.makedirs(os.path.join(self.smoke, "bin"))
+        for f in FILES:
+            shutil.copy2(os.path.join(src, f), self.smoke)
+        write(os.path.join(self.smoke, "bin", "d3d11smoke.exe"), "fake exe\n", 0o644)
+        os.makedirs(os.path.join(base, "bench"))
+        os.makedirs(os.path.join(base, "afrtest"))
+        shutil.copy2(os.path.join(HERE, "..", "afrtest", "sampling_gate.sh"), os.path.join(base, "afrtest"))
+        write(os.path.join(base, "bench", "o2g-bench"), BENCH)
+        self.winebin = os.path.join(base, "proton", "files", "bin")
+        os.makedirs(self.winebin)
+        write(os.path.join(self.winebin, "wine"), WINE)
+        write(os.path.join(self.winebin, "wineserver"), WINESERVER)
+        self.path = os.path.join(base, "path")
+        os.makedirs(self.path)
+        write(os.path.join(self.path, "gamescope"), GAMESCOPE)
+        write(os.path.join(self.path, "nvidia-smi"), SMI)
+        self.dlls = os.path.join(base, "dlls")
+        os.makedirs(self.dlls)
+        for d in ("d3d11.dll", "dxgi.dll"):
+            write(os.path.join(self.dlls, d), "x", 0o644)
+        self.testing = os.path.join(base, "testing")
+        os.makedirs(os.path.join(self.testing, "tools"))
+        self.stop = os.path.join(self.testing, "GPU_STOP")
+        self.vm = os.path.join(self.testing, "GPU1_IN_VM")
+        self.vmonly = os.path.join(self.testing, "GPU1_VM_ONLY")
+        self.n = 0
+
+    def reset(self, stop=False, vm=False, vmonly=False):
+        for p in (self.stop, self.vm, self.vmonly, os.path.join(self.base, "wine.pid")):
+            if os.path.exists(p):
+                os.remove(p)
+        if stop:
+            write(self.stop, "test\n", 0o644)
+        if vm:
+            write(self.vm, "test\n", 0o644)
+        if vmonly:
+            write(self.vmonly, "test\n", 0o644)
+
+    def run(self, script, args=(), extra=None, places=True, timeout=120):
+        self.n += 1
+        log = os.path.join(self.base, f"calls-{self.n}.log")
+        open(log, "w").close()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("O2G_", "VK_", "DXVK_", "WINE", "GPU_SAMPLING"))}
+        env.update({"PATH": self.path + os.pathsep + env.get("PATH", ""), "T_LOG": log, "T_DIR": self.base,
+                    "T_VM": self.vm, "WINE": os.path.join(self.winebin, "wine"),
+                    "WINEPREFIX": os.path.join(self.base, "prefix"), "DXVK_DLLS": self.dlls,
+                    "VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json"})
+        if places:
+            env["O2G_GPU_STOP_FILE"] = self.stop
+        env.update(extra or {})
+        t = time.time()
+        p = subprocess.run(["bash", os.path.join(self.smoke, script)] + list(args), env=env, cwd=self.base,
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        time.sleep(0.6)                      # the watcher ends within 0.25 s of the run
+        calls = open(log).read().splitlines()
+        return p.returncode, p.stdout + p.stderr, calls, time.time() - t
+
+    def wine_alive(self):
+        f = os.path.join(self.base, "wine.pid")
+        if not os.path.exists(f):
+            return False
+        try:
+            os.kill(int(open(f).read()), 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+
+def has(calls, word):
+    return [c for c in calls if c.split()[1] == word]
+
+
+def checks(src):
+    tmp = tempfile.mkdtemp(prefix="o2g-smoke-vm-")
+    try:
+        e = Env(tmp, src)
+        rd = os.path.join(tmp, "rw")
+
+        # run-wine.sh
+        for what, kw in (("GPU1_IN_VM", {"vm": True}), ("GPU_STOP", {"stop": True})):
+            e.reset(**kw)
+            rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd})
+            check(rc == 6 and not calls and not os.path.exists(rd) and f"NOT STARTED: {what}" in out,
+                  f"run-wine: {what} exists: exit 6, no wine/gamescope, no run folder (rc {rc}, calls {len(calls)})")
+        e.reset(vm=True)
+        os.remove(e.vm)
+        alt = os.path.join(tmp, "vm-elsewhere")
+        write(alt, "x", 0o644)
+        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd, "O2G_GPU1_IN_VM_FILE": alt})
+        check(rc == 6 and not calls, f"run-wine: O2G_GPU1_IN_VM_FILE present: exit 6 (rc {rc})")
+        os.remove(alt)
+        e.reset()
+        rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd})
+        w = has(calls, "wine")
+        check(rc == 0 and len(w) == 1 and f"vmfile={e.vm} " in w[0] and not os.path.exists(os.path.join(rd, "GPU1_IN_VM.stopped")),
+              f"run-wine: no file: runs, the fork gets O2G_GPU1_IN_VM_FILE (rc {rc})")
+        info = open(os.path.join(rd, "dxvk-info.txt")).read() if os.path.exists(os.path.join(rd, "dxvk-info.txt")) else ""
+        check("dll_version=" in info and "descriptor_heap=unknown" in info,
+              "run-wine: dxvk-info.txt written after the run (fake DLL: values unknown)")
+        check("dxvk_config=dxvk.enableDescriptorHeap = False" in info.splitlines(),
+              "run-wine: descriptor heaps off by default (DXVK_CONFIG recorded in dxvk-info.txt)")
+        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd, "DXVK_CONFIG": "dxvk.enableDescriptorHeap = True"})
+        info = open(os.path.join(rd, "dxvk-info.txt")).read() if os.path.exists(os.path.join(rd, "dxvk-info.txt")) else ""
+        check(rc == 0 and "dxvk_config=dxvk.enableDescriptorHeap = True" in info.splitlines(),
+              f"run-wine: an explicit DXVK_CONFIG wins and is recorded (rc {rc})")
+        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd}, places=False)
+        check(rc == 0 and len(has(calls, "wine")) == 1 and "GPU1_IN_VM not checked" in out,
+              f"run-wine: no place known: runs with a note (rc {rc})")
+        e.reset()
+        rc, out, calls, secs = e.run("run-wine.sh", [], {"RUN_DIR": rd, "T_TOUCH_VM": "1"})
+        ws = has(calls, "wineserver")
+        check(secs < 8 and os.path.exists(os.path.join(rd, "GPU1_IN_VM.stopped")) and not e.wine_alive()
+              and len(ws) == 1 and ws[0].split()[2:] == ["-k"],
+              f"run-wine: GPU1_IN_VM appears mid-run: stopped in {secs:.1f} s, marked, wineserver -k (rc {rc})")
+
+        # afr-check.sh (mode off: no verify CSV needed)
+        od = os.path.join(tmp, "check")
+        for what, kw in (("GPU1_IN_VM", {"vm": True}), ("GPU_STOP", {"stop": True})):
+            e.reset(**kw)
+            os.makedirs(os.path.join(od, "off"), exist_ok=True)
+            write(os.path.join(od, "off", "keep"), "x", 0o644)
+            rc, out, calls, _ = e.run("afr-check.sh", ["off", "3"], {"OUT_DIR": od})
+            check(rc == 6 and not calls and os.path.exists(os.path.join(od, "off", "keep")),
+                  f"afr-check: {what} exists: exit 6, nothing run, output folder untouched (rc {rc})")
+        e.reset()
+        rc, out, calls, _ = e.run("afr-check.sh", ["off", "3"], {"OUT_DIR": od})
+        check(rc == 0 and "result: fake ok" in out and not os.path.exists(os.path.join(od, "off", "INVALID")),
+              f"afr-check: no file: runs (rc {rc})")
+        rc, out, calls, secs = e.run("afr-check.sh", ["off", "3"], {"OUT_DIR": od, "T_TOUCH_VM": "1"})
+        check(rc == 6 and secs < 10 and os.path.exists(os.path.join(od, "off", "INVALID")) and "INVALID" in out,
+              f"afr-check: GPU1_IN_VM appears mid-run: INVALID, exit 6, {secs:.1f} s (rc {rc})")
+
+        # bench-afr.sh
+        bd = os.path.join(tmp, "bench-out")
+        base = {"OUT_DIR": bd, "LOOPS": "1", "FRAMES": "3"}
+        for what, kw in (("GPU1_IN_VM", {"vm": True}), ("GPU_STOP", {"stop": True})):
+            e.reset(**kw)
+            rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "gpu1"], base)
+            check(rc == 6 and not calls and not os.path.exists(bd),
+                  f"bench-afr: {what} exists: exit 6, no nvidia-smi, no bench, no output folder (rc {rc}, calls {len(calls)})")
+        e.reset()
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "gpu1"], base)
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 0 and len(runs) == 2 and not has(calls, "nvidia-smi")
+              and all(" --no-nvml " in c for c in runs)
+              and any(c.split()[2] == "table" for c in has(calls, "bench")),
+              f"bench-afr: no file: 2 runs, table, default GPU_SAMPLING=none: bench --no-nvml, no nvidia-smi (rc {rc})")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0"], dict(base, GPU_SAMPLING="gpu0"))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 0 and len(runs) == 1 and "--no-nvml" not in runs[0] and "--gpu1-interval-ms" not in runs[0]
+              and not has(calls, "nvidia-smi"), f"bench-afr: GPU_SAMPLING=gpu0: NVML for GPU0 only, no nvidia-smi (rc {rc})")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0"], dict(base, GPU_SAMPLING="5"))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 0 and len(runs) == 1 and "--gpu1-interval-ms 5000 --nvml-min-ms 5000" in runs[0]
+              and not has(calls, "nvidia-smi"), f"bench-afr: GPU_SAMPLING=5: GPU1 every 5 s (rc {rc})")
+        for val, why in (("2", "rate not cleared"), ("7", "bad value")):
+            rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0"], dict(base, GPU_SAMPLING=val))
+            check(rc == 2 and not calls, f"bench-afr: GPU_SAMPLING={val} ({why}): exit 2, nothing started (rc {rc})")
+        clr = os.path.join(e.testing, "GPU_SAMPLING_CLEARED")
+        write(clr, "2\n", 0o644)
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0"], dict(base, GPU_SAMPLING="2"))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        os.remove(clr)
+        check(rc == 0 and len(runs) == 1 and "--gpu1-interval-ms 2000 --nvml-min-ms 2000" in runs[0],
+              f"bench-afr: GPU_SAMPLING=2 cleared next to the stop file: runs (rc {rc})")
+        rc, out, calls, secs = e.run("bench-afr.sh", ["gpu0", "gpu1"], dict(base, T_TOUCH_VM="1"))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 6 and len(runs) == 1 and not has(calls, "nvidia-smi") and secs < 15
+              and os.path.exists(os.path.join(bd, "gpu0", "INVALID")) and not has(calls, "bench")[-1].split()[2] == "table",
+              f"bench-afr: GPU1_IN_VM during run 1: INVALID, no run 2, exit 6, {secs:.1f} s (rc {rc})")
+        e.reset()
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "gpu1"], dict(base, T_BENCH_RC="3"))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 6 and len(runs) == 1, f"bench-afr: bench says STOP (exit 3): series ended, exit 6 (rc {rc})")
+
+        # GPU1_VM_ONLY (GPU1 kept for a VM): one GPU, fork in plain mode, steps that need GPU1 refused
+        e.reset(vmonly=True)
+        rd1 = os.path.join(tmp, "rw-one")
+        rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd1, "O2G_AFR": "afr"})
+        check(rc == 2 and not calls and not os.path.exists(rd1) and "REFUSED" in out and "GPU1_VM_ONLY" in out,
+              f"run-wine: GPU1_VM_ONLY + O2G_AFR=afr: exit 2, nothing started (rc {rc}, calls {len(calls)})")
+        rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd1, "O2G_AFR": "0"})
+        w = has(calls, "wine")
+        check(rc == 0 and len(w) == 1 and f"vmonly={e.vmonly} " in w[0],
+              f"run-wine: GPU1_VM_ONLY, O2G_AFR=0: runs, the fork gets O2G_GPU1_VM_ONLY_FILE (rc {rc})")
+        for mode in ("afr", "broadcast"):
+            os.makedirs(os.path.join(od, mode), exist_ok=True)
+            write(os.path.join(od, mode, "keep"), "x", 0o644)
+            rc, out, calls, _ = e.run("afr-check.sh", [mode, "3"], {"OUT_DIR": od})
+            check(rc == 2 and not calls and os.path.exists(os.path.join(od, mode, "keep")) and "REFUSED" in out,
+                  f"afr-check {mode}: GPU1_VM_ONLY: exit 2, nothing run, output folder untouched (rc {rc})")
+        rc, out, calls, _ = e.run("afr-check.sh", ["off", "3"], {"OUT_DIR": od})
+        w = has(calls, "wine")
+        check(rc == 0 and len(w) == 1 and "afr=unset" in w[0] and f"vmonly={e.vmonly} " in w[0],
+              f"afr-check off: GPU1_VM_ONLY: runs on one GPU, no O2G_AFR (rc {rc})")
+        bd1 = os.path.join(tmp, "bench-one")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "afr"], dict(base, OUT_DIR=bd1))
+        check(rc == 2 and not calls and not os.path.exists(bd1) and "bench-afr run 'afr'" in out,
+              f"bench-afr gpu0 afr: GPU1_VM_ONLY: exit 2 before run 1, no output folder (rc {rc}, calls {len(calls)})")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu1"], dict(base, OUT_DIR=bd1))
+        check(rc == 2 and not calls, f"bench-afr gpu1: GPU1_VM_ONLY: exit 2 (rc {rc})")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0", "cpu-off"], dict(base, OUT_DIR=bd1))
+        runs = [c for c in has(calls, "bench") if c.split()[2] == "run"]
+        check(rc == 0 and len(runs) == 2 and not has(calls, "nvidia-smi"),
+              f"bench-afr gpu0 cpu-off: GPU1_VM_ONLY: 2 runs, no nvidia-smi (rc {rc})")
+        rc, out, calls, _ = e.run("bench-afr.sh", ["gpu0"], dict(base, GPU_SAMPLING="gpu0"))
+        check(rc == 2 and not calls, f"bench-afr: GPU1_VM_ONLY with GPU_SAMPLING=gpu0: exit 2, nothing started (rc {rc})")
+        e.reset()
+
+        # dxvk-info.sh on a DXVK log (CRLF line ends, as Wine writes them) and a DLL with markers
+        ld = os.path.join(tmp, "logs")
+        os.makedirs(ld)
+        with open(os.path.join(ld, "x_dxgi.log"), "w", newline="") as f:
+            f.write("info:  DXVK: v3.2-15-gabc1234+\r\ninfo:  Build: x86_64\r\n")
+        with open(os.path.join(ld, "x_d3d11.log"), "w", newline="") as f:
+            f.write("info:  VK_EXT_descriptor_buffer:\r\ninfo:    descriptorBuffer               : 0\r\n"
+                    "info:  VK_EXT_descriptor_heap:\r\ninfo:    descriptorHeap                 : 1\r\n"
+                    "info:    descriptorHeap                 : 0\r\n"
+                    "info:  Binding model: Descriptor heap\r\ninfo:  Binding model: Legacy\r\n")
+        with open(os.path.join(ld, "d3d11.dll"), "wb") as f:
+            f.write(b"\0junk\0v3.2-15-gabc1234+\0" + "Open2GPU (DXVK fork)".encode("utf-16-le") + b"\0\0")
+        env = dict(os.environ, DXVK_CONFIG="dxvk.enableDescriptorHeap = False")
+        p = subprocess.run(["bash", os.path.join(e.smoke, "dxvk-info.sh"), ld], capture_output=True, text=True, env=env)
+        want = ["dll_version=v3.2-15-gabc1234+", "dll_kind=open2gpu-fork", "log_version=v3.2-15-gabc1234+",
+                "descriptor_heap=1", "descriptor_buffer=0", "binding_model=Descriptor heap",
+                "dxvk_config=dxvk.enableDescriptorHeap = False"]
+        check(p.stdout.splitlines() == want,
+              f"dxvk-info: version, fork marker, first device's heap/buffer, binding model, DXVK_CONFIG ({p.stdout.splitlines()})")
+        with open(os.path.join(ld, "d3d11.dll"), "wb") as f:
+            f.write(b"\0v3.1.1-240-g9e57fa0b\0")
+        env = {k: v for k, v in os.environ.items() if k != "DXVK_CONFIG"}
+        p = subprocess.run(["bash", os.path.join(e.smoke, "dxvk-info.sh"), ld], capture_output=True, text=True, env=env)
+        check("dll_kind=no-open2gpu-marker" in p.stdout and "dll_version=v3.1.1-240-g9e57fa0b" in p.stdout,
+              "dxvk-info: a stock DLL has no fork marker")
+        check("dxvk_config=<unset>" in p.stdout.splitlines(), "dxvk-info: DXVK_CONFIG not set is written as <unset>")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+MUTANTS = [
+    ("gpu1-vm.sh", 'o2g_vm_set() { [[ -n $O2G_VMF && -e $O2G_VMF ]]; }', 'o2g_vm_set() { false; }'),
+    ("gpu1-vm.sh", 'O2G_VMF="$(dirname "$O2G_STOPF")/GPU1_IN_VM"', 'O2G_VMF="$(dirname "$O2G_STOPF")/GPU1_IN_VMX"'),
+    ("gpu1-vm.sh", 'if [[ -n $O2G_VMF ]]; then export O2G_GPU1_IN_VM_FILE=$O2G_VMF; fi', ':'),
+    ("gpu1-vm.sh", 'if [[ -n $O2G_STOPF && -e $O2G_STOPF ]]; then', 'if false; then'),
+    ("gpu1-vm.sh", 'O2G_GPU1_IN_VM_FILE:-}', 'O2G_GPU1_IN_VM_FILE_X:-}'),
+    ("run-wine.sh", 'o2g_refuse_if_stopped            # exit 6, nothing started', ':'),
+    ("run-wine.sh", '      if [[ -e $vmf ]]; then', '      if false; then'),
+    ("run-wine.sh", '        kill -TERM "$main" 2>/dev/null\n', ''),
+    ("run-wine.sh", '        "$ws" -k 2>/dev/null\n', ''),
+    ("afr-check.sh", 'o2g_refuse_if_stopped            # exit 6 before the output folder is touched', ':'),
+    ("afr-check.sh", 'if o2g_vm_set || [[ -e $out/run/GPU1_IN_VM.stopped ]]; then', 'if false; then'),
+    ("bench-afr.sh", 'if o2g_vm_set || [[ -e $out/$label/app/GPU1_IN_VM.stopped ]]; then', 'if false; then'),
+    ("bench-afr.sh", 'if (( ${brc:-0} == 3 )); then', 'if false; then'),
+    ("bench-afr.sh", 'source "$here/gpu1-vm.sh"\no2g_refuse_if_stopped\n', 'source "$here/gpu1-vm.sh"\n'),
+    ("gpu1-vm.sh", 'o2g_one_gpu() { [[ -n $O2G_VMOF && -e $O2G_VMOF ]]; }', 'o2g_one_gpu() { false; }'),
+    ("gpu1-vm.sh", 'if [[ -n $O2G_VMOF ]]; then export O2G_GPU1_VM_ONLY_FILE=$O2G_VMOF; fi', ':'),
+    ("gpu1-vm.sh", 'O2G_VMOF="$(dirname "$O2G_STOPF")/GPU1_VM_ONLY"', 'O2G_VMOF="$(dirname "$O2G_STOPF")/GPU1_VM_ONLYX"'),
+    ("gpu1-vm.sh", '  exit 2\n}', '  return 0\n}'),
+    ("run-wine.sh", 'if o2g_one_gpu && [[ -n ${O2G_AFR:-} && ${O2G_AFR} != 0 ]]', 'if false'),
+    ("run-wine.sh", ' && ${O2G_AFR} != 0 ]]', ' ]]'),
+    ("afr-check.sh", 'if o2g_one_gpu && [[ $mode != off ]]', 'if false'),
+    ("bench-afr.sh", '[[ $r == gpu0 || $r == cpu-off ]] ||', 'true ||'),
+    ("bench-afr.sh", '  none)  SAMPLING_ARGS=(--no-nvml) ;;', '  none)  SAMPLING_ARGS=() ;;'),
+    ("bench-afr.sh", 'if o2g_one_gpu && [[ $GPU_SAMPLING != none ]]; then', 'if false; then'),
+    ("bench-afr.sh", 'sampling_gate "$GPU_SAMPLING" "${O2G_STOPF:-}"', ':'),
+    ("bench-afr.sh", '  *) echo "GPU_SAMPLING must be', '  7) SAMPLING_ARGS=() ;;\n  *) echo "GPU_SAMPLING must be'),
+    ("bench-afr.sh", 'env "$@" "$bench" run "${SAMPLING_ARGS[@]}" --label', 'env "$@" "$bench" run --label'),
+    ("bench-afr.sh", 'if [[ ${#done_runs[@]} -ge 2 ]]; then "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"; fi',
+     '[[ ${#done_runs[@]} -ge 2 ]] && "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"'),
+    ("run-wine.sh", 'bash "\'"$here"\'/dxvk-info.sh" . > dxvk-info.txt 2>&1;', ':;'),
+    ("dxvk-info.sh", "| tr -d '\\r' ", ""),
+    ("run-wine.sh", 'export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"', 'export DXVK_CONFIG="${DXVK_CONFIG-}"'),
+    ("run-wine.sh", 'export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"', 'export DXVK_CONFIG="dxvk.enableDescriptorHeap = False"'),
+    ("dxvk-info.sh", 'echo "dxvk_config=${DXVK_CONFIG-<unset>}"', 'echo "dxvk_config=<unset>"'),
+    ("dxvk-info.sh", "-m1 -E '^info: +Binding model: ' \"$dir\"/*d3d11.log 2>/dev/null | head -1",
+     "-E '^info: +Binding model: ' \"$dir\"/*d3d11.log 2>/dev/null | tail -1"),
+    ("dxvk-info.sh", 'bm=${bm#*Binding model: }', 'bm=${bm#*Binding }'),
+    ("dxvk-info.sh", "k=open2gpu-fork; else", "k=no-open2gpu-marker; else"),
+    ("dxvk-info.sh", '-m1 -E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log 2>/dev/null | head -1',
+     '-E "^info: +$1 +: [0-9]+" "$dir"/*d3d11.log 2>/dev/null | tail -1'),
+]
+
+
+def mutate():
+    global QUIET, FAIL, CHECKS
+    QUIET = True
+    caught = 0
+    only = os.environ.get("MUTANT_ONLY", "")   # debugging: run only the mutants whose text contains this
+    todo = [m for m in MUTANTS if only in m[1]]
+    for f, old, new in todo:
+        tmp = tempfile.mkdtemp(prefix="o2g-smoke-mut-")
+        try:
+            for g in FILES:
+                shutil.copy2(os.path.join(HERE, g), tmp)
+            p = os.path.join(tmp, f)
+            s = open(p).read()
+            if s.count(old) != 1:
+                print(f"MUTANT NOT APPLIED {f}: {old[:60]!r}")
+                FAIL, CHECKS = 0, 0
+                return 1
+            open(p, "w").write(s.replace(old, new))
+            FAIL, CHECKS = 0, 0
+            checks(tmp)
+            ok = FAIL > 0
+            caught += ok
+            print(("caught   " if ok else "SURVIVED ") + f"{f}: {old.strip()[:70]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print(f"mutants: {caught}/{len(todo)} caught" + (f" (only '{only}')" if only else ""))
+    return 0 if caught == len(todo) else 1
+
+
+if __name__ == "__main__":
+    if "--mutate" in sys.argv:
+        sys.exit(mutate())
+    checks(HERE)
+    print(f"d3d11smoke GPU1_IN_VM: {CHECKS} checks, {FAIL} failed")
+    sys.exit(1 if FAIL else 0)

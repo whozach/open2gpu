@@ -12,14 +12,20 @@
 #            (set CHECK_COLUMN=gpu0 to require GPU0's presented image instead).
 # SMOKE_ARGS: extra d3d11smoke arguments, e.g. "--history" (with O2G_DETECT=1
 # for the step F detection log; the summary line is printed at the end).
+# GPU_STOP / GPU1_IN_VM (gpu1-vm.sh): exit 6, nothing started; GPU1_IN_VM appearing during the
+# run: stopped, INVALID, exit 6 (no hash verdict). GPU1_VM_ONLY: only mode off runs (afr and
+# broadcast need GPU1: exit 2, nothing started).
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/gpu1-vm.sh"
 mode="${1:?mode: broadcast|afr|off}"; shift
 frames="${1:-300}"; loops="${2:-64}"; size="${3:-1280x720}"
 shift $(( $# < 3 ? $# : 3 ))
 [[ "${1:-}" == "--" ]] && shift
 out="${OUT_DIR:-/tmp/o2g-check}/$mode"
+o2g_refuse_if_stopped            # exit 6 before the output folder is touched
+if o2g_one_gpu && [[ $mode != off ]]; then o2g_refuse_two_gpu "afr-check $mode"; fi
 rm -rf "$out"; mkdir -p "$out"
 
 envs=(O2G_VERIFY_CSV="$out/verify.csv" O2G_FRAMES_CSV="$out/frames.csv")
@@ -29,6 +35,10 @@ envs+=("$@")
 env "${envs[@]}" RUN_DIR="$out/run" GS_SIZE="$size" RUN_TIMEOUT="${RUN_TIMEOUT:-180}" \
   "$here/run-wine.sh" --swapchain --size "$size" --frames "$frames" --loops "$loops" \
   --hash-csv "Z:$out/expected.csv" ${SMOKE_ARGS:-} >"$out/smoke.out" 2>&1 || true
+if o2g_vm_set || [[ -e $out/run/GPU1_IN_VM.stopped ]]; then
+  echo "INVALID: GPU1_IN_VM appeared during the run ($O2G_VMF); run stopped, no verdict" | tee "$out/INVALID" >&2
+  exit 6
+fi
 
 grep -E '^result:|d3d11smoke exit=' "$out/smoke.out" || { echo "no result, see $out/smoke.out"; exit 1; }
 grep -h 'O2G:' "$out"/run/*.log 2>/dev/null | sed 's/^.*O2G:/  dxvk O2G:/' | head -6 || true
