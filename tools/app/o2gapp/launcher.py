@@ -30,6 +30,8 @@ REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs
 GUARD_TIMEOUT_S = 120        # a guard call that takes longer counts as failed (post: STOP)
+GROUP_WAIT_S = 10            # before the post check: longest wait for the run's other processes to end
+GROUP_LEFT_TAG = "open2gpu: processes of the run still there at the post check: "
 
 
 @dataclass
@@ -304,6 +306,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
                 f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     out += [" ".join(q(c) for c in wrapped), "rc=$?"]
     if guard:
+        out += _group_wait_lines()
         out += [f"timeout -k 5 {GUARD_TIMEOUT_S} {q(guard)} post {q(str(run_dir))}; g=$?",
                 f'echo "{GUARD_TAG}$g"',
                 f'[ $g -ge 3 ] && echo "open2gpu: GPU guard says STOP all GPU work and report (rc $g)"']
@@ -311,6 +314,22 @@ def plan(p, s, now=None, check=True, display_hz=0):
     script = "\n".join(out) + "\n"
     return Plan(run_id, run_dir, procs.current().script_argv(run_dir / "run.sh"), env, shown, script, frames_csv, prefix,
                 wineserver, inner=inner, guard=guard)
+
+
+def _group_wait_lines():
+    """run.sh lines before the guard's post check: wait (at most GROUP_WAIT_S) until no other live process of the
+    run's process group is left. run.sh starts its own session, so the group id is its own pid. When the program
+    ends (or is stopped), its children may still be ending, and the post check must not run while they could still
+    hold a GPU. Reads only /proc/<pid>/stat (state and group); zombies count as gone. No command substitution, so
+    the loop never counts a subshell of its own. Skipped where /proc does not exist."""
+    steps = GROUP_WAIT_S * 5
+    return ["# wait (bounded) until the program's other processes are gone, then run the post check",
+            f'w=0; left=0; while [ -r /proc/$$/stat ] && [ $w -lt {steps} ]; do left=0; '
+            'for f in /proc/[0-9]*/stat; do [ "$f" = "/proc/$$/stat" ] && continue; '
+            'l=""; read -r l 2>/dev/null < "$f" || [ -n "$l" ] || continue; '
+            'set -- ${l##*) }; [ "${3-}" = "$$" ] && [ "${1-}" != Z ] && left=$((left + 1)); done; '
+            '[ $left -eq 0 ] && break; sleep 0.2; w=$((w + 1)); done',
+            f'[ $left -gt 0 ] && echo "{GROUP_LEFT_TAG}$left"']
 
 
 # ---------- run records ----------

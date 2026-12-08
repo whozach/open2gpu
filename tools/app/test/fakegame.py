@@ -6,11 +6,13 @@ Writes the frame CSV the render build would write ($O2G_FRAMES_CSV: frame,presen
 60 frames a second, alternating GPUs by $O2G_SPLIT (default 2:3), for the given number of seconds,
 then exits with the given code.
 
-    fakegame.py [seconds=5] [exit_code=0|segv|hang]
+    fakegame.py [seconds=5] [exit_code=0|segv|hang|leave]
 
 segv: after the frames it crashes (SIGSEGV, as a game that segfaults). hang: after the frames it stops
 writing, ignores SIGTERM and waits forever with one child of its own that ignores SIGTERM too: a stuck game
-that only SIGKILL ends. The pids of both go to $FAKEGAME_PIDS when set.
+that only SIGKILL ends. leave: after the frames it exits (code 0) and leaves one child of its own behind
+that ends 2 s later, as a launcher that returns before its helpers have finished. The pids of both go to
+$FAKEGAME_PIDS when set.
 """
 import signal
 import os
@@ -44,14 +46,20 @@ def main():
         import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))     # no core file for a made-up crash
         os.kill(os.getpid(), signal.SIGSEGV)
-    if mode == "hang":
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if mode in ("hang", "leave"):
         import subprocess
-        child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, "
-                                  "signal.SIG_IGN); time.sleep(600)"])
+        if mode == "hang":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, "
+                                      "signal.SIG_IGN); time.sleep(600)"])
+        else:
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
         if os.environ.get("FAKEGAME_PIDS"):
             with open(os.environ["FAKEGAME_PIDS"], "w") as p:
                 p.write(f"{os.getpid()} {child.pid}\n")
+        if mode == "leave":
+            print("fakegame: leaving a child behind", flush=True)
+            os._exit(0)                                  # no wait for the child
         print("fakegame: hanging", flush=True)
         while True:
             time.sleep(1)

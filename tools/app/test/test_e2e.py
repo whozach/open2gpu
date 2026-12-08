@@ -60,10 +60,15 @@ exec "$@"
 """
 FAKE_GUARD = """#!/bin/sh
 # stand-in GPU guard: logs each call in the run folder; never touches a GPU. With $FAKEGAME_PIDS it also notes
-# which of the game's processes still exist when it is called.
+# which of the game's processes are still alive when it is called (a zombie has ended: it only waits to be
+# collected by its parent, which can take a moment on a busy machine).
 echo "$1" >> "$2/guard.calls"
 if [ -n "${FAKEGAME_PIDS:-}" ] && [ -f "$FAKEGAME_PIDS" ]; then
-    for p in $(cat "$FAKEGAME_PIDS"); do [ -d "/proc/$p" ] && echo "$1: $p alive" >> "$2/guard.calls"; done
+    for p in $(cat "$FAKEGAME_PIDS"); do
+        l=""; read -r l 2>/dev/null < "/proc/$p/stat" || [ -n "$l" ] || continue
+        set -- "$1" "$2" ${l##*) }
+        [ "$3" != Z ] && echo "$1: $p alive" >> "$2/guard.calls"
+    done
 fi
 exit 0
 """
@@ -369,6 +374,24 @@ class TestEndToEnd(Base):
                 except ProcessLookupError:
                     pass
             bystander.wait(10)
+
+    def test_post_check_waits_for_left_children(self):
+        """The game exits but leaves a child that ends 2 s later: the guard's post check waits for it (bounded),
+        so it never runs while a process of the run could still hold a GPU."""
+        pids = self.root / "game.pids"
+        os.environ["FAKEGAME_PIDS"] = str(pids)     # the child ends by itself: nothing to clean up
+        self.profile(id="leave", name="Leaving game", kind="native", command=self.native_cmd(0.5, "leave"))
+        run_id = self.launch("leave")
+        rec = self.wait_end(run_id, 30)
+        self.assertEqual((rec["state"], rec["exit_code"]), ("ended", 0))
+        self.assertTrue(pids.exists(), "the game never left its child")
+        d = Path(rec["dir"])
+        self.assertEqual((d / "guard.calls").read_text(encoding="utf-8").split("\n"), ["pre", "post", ""])
+        from o2gapp import launcher
+        log = (d / "log.txt").read_text(encoding="utf-8")
+        self.assertIn("fakegame: leaving a child behind", log)
+        self.assertNotIn(launcher.GROUP_LEFT_TAG, log)              # ended within the bound
+        self.assertEqual(launcher_group(rec["pid"]), [])
 
     # ---------- GPU_STOP appears during a run ----------
     def test_gpu_stop_mid_run(self):
