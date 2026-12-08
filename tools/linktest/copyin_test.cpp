@@ -143,6 +143,14 @@ int main(int argc, char** argv) {
             CHECK(!parseCopyInSizes(t, 1, sz).empty());
     }
 
+// GCC 16 at -O2 warns -Wfree-nonheap-object ("operator delete called on pointer with nonzero offset")
+// inside libstdc++'s vector destructor for the brace-list temporaries below. The code is correct: an
+// ASan+UBSan build at the same -O2 runs these checks with no report. A compiler false positive, silenced
+// for this block only (clang does not have this warning, hence the GCC guard).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfree-nonheap-object"
+#endif
     // stop files (--stop-file=a,b) and the one-GPU refusal (no Vulkan)
     {
         using V = std::vector<std::string>;
@@ -175,6 +183,9 @@ int main(int argc, char** argv) {
         CHECK(!copyInRunOk(one));
         CHECK(has(copyInJson(one), "\"safety\": {\"ok\": false, \"refusal\": \"refused: copyin copies into the second GPU"));
     }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
     Loader L;
     L.lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);

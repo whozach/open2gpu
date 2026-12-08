@@ -32,6 +32,14 @@ bool parse(std::vector<std::string> v, Args& a, std::string* why = nullptr) {
     return ok;
 }
 
+// GCC 16 at -O2 warns -Wfree-nonheap-object ("operator delete called on pointer with nonzero offset")
+// inside libstdc++'s vector destructor for the brace-list temporaries below. The code is correct: an
+// ASan+UBSan build at the same -O2 runs these checks with no report. A compiler false positive, silenced
+// for this block only (clang does not have this warning, hence the GCC guard).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfree-nonheap-object"
+#endif
 void testArgs() {
     gTest = "args";
     Args a;
@@ -73,6 +81,9 @@ void testArgs() {
     }
     CHECK(validPci("0000:01:00.0") && validPci("abcd:ff:1f.7") && !validPci("0000:01:00.0 ") && !validPci("ABCD:01:00.0"));
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 // A fake world for decide(): environment, files, the parent's maps.
 struct World {
