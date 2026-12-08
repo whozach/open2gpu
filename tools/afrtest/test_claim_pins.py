@@ -174,7 +174,10 @@ def main(argv):
         # the same runners with the environment a user might have set: a pin that moves must show (fail closed), a pin that does not move is a risk-free default
         for script, kind, env, refused in (("run_split_claim.sh", "split", {"PACER": "ema"}, False), ("run_pacer_compare.sh", "pacer", {"TICK_HZ": "144"}, True), ("run_pacer_compare.sh", "pacer", {"RAMP_S": "0.2"}, True),
                                            ("run_split_claim.sh", "split", {"RAMP_S": "0.2"}, True), ("run_split_claim.sh", "split", {"TICK_HZ": "144"}, True), ("run_split_claim.sh", "split", {"O2G_PACER_DIV": "2"}, True),
-                                           ("run_pacer_compare.sh", "pacer", {"O2G_PACER_DIV": "2"}, True), ("run_split_claim.sh", "split", {"O2G_PACER_HZ": "144"}, False)):
+                                           ("run_pacer_compare.sh", "pacer", {"O2G_PACER_DIV": "2"}, True), ("run_split_claim.sh", "split", {"O2G_PACER_HZ": "144"}, False),
+                                           ("run_split_claim.sh", "split", {"RAMP_S": "1.5.0"}, True), ("run_pacer_compare.sh", "pacer", {"RAMP_S": "1.50"}, True),
+                                           ("run_split_claim.sh", "split", {"GPU_SAMPLING": "5"}, True), ("run_pacer_compare.sh", "pacer", {"GPU_SAMPLING": "1"}, True),
+                                           ("run_split_claim.sh", "split", {"GPU_SAMPLING": "none", "RAMP_S": "1.5"}, False)):
             recs, r = run_runner(repo, script, tmp, env, afr)
             wrong = 0
             for rec in recs:
