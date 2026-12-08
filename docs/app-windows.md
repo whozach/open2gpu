@@ -73,6 +73,15 @@ not part of this plan unless that is decided separately. Recommended path: a one
 PyInstaller or Nuitka, then an Inno Setup installer around it. Both are free, and both can be
 built from Linux in a Windows VM or CI later. Nothing is built for Windows yet.
 
+**Dry run.** `tools/app/packaging/windows-dryrun.py --out <new folder outside the checkout>` lists what the
+one-folder build would hold from this repository (the app, its QML, the bench reader it imports, the icon,
+`LICENSE`, `NOTICE`, `THIRD-PARTY.md`), checks it (notices present, `SPDX-License-Identifier: MIT` on every
+code file, text only, nothing over 1 MiB, no home path or e-mail address) and writes `MANIFEST.json`
+(`"built": false`, `"published": false`), `FILES.txt`, `SHA256SUMS` and `LICENSES.md`. The parts a real
+build adds from outside (Python, the C runtime, PySide6 and Qt, the freezer's start program, the installer)
+are listed with their licences as their projects state them, marked not checked until the exact versions
+are. It runs, fetches and builds nothing. Whether a Windows binary is ever released is still open.
+
 ## 4. What the Windows render work must provide
 
 The app needs these answers or files before it can start games on Windows:

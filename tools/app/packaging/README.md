@@ -8,6 +8,7 @@ Nothing here is published. The files make a local package or a per-user install 
 | `open2gpu.desktop.in` | Menu entry template; `@EXEC@` is replaced by the command that starts the app. |
 | `PKGBUILD` | Draft Arch Linux package, built from this checkout (no download). |
 | `appimage.sh` | Builds an AppDir from this checkout, and an AppImage when appimagetool and a runtime file are on the machine (`docs/packaging.md`, AppImage recipe). |
+| `windows-dryrun.py` | Windows packaging dry run: lists the files a one-folder Windows build would hold, checks them (notices present, SPDX on every code file, text only, no home path or e-mail) and writes `MANIFEST.json`, `FILES.txt`, `SHA256SUMS` and `LICENSES.md` to a new folder outside the checkout. Builds, downloads and publishes nothing (`docs/app-windows.md` section 3). |
 
 ## Per-user install (no package, no root)
 
