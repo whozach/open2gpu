@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The unlock of the second GPU, for the bench's Python side (CPU only, made-up sysfs tree, no NVML):
 removing the GPU1_IN_VM / GPU1_VM_ONLY marker brings the two-GPU mode back, its presence refuses it,
-and the one-GPU mode keeps working. Also lists, as a fact for the impact list, which files of GPU1 the
-bench's sysfs reader reads once the markers are gone (docs/gpu1-unlock-impact.md, "bench and app").
+and the one-GPU mode keeps working. Also checks which files the bench's and the app's sysfs reader reads
+of GPU1 once the markers are gone: its port's only, GPU1's own only with O2G_GPU1_DEV_FILES=1
+(docs/gpu1-unlock-impact.md, section 2).
 
 The shell runners have their own flip tests (tools/layerprobe/run_stage_test.sh,
 tools/linktest/run_copyin_test.sh, tools/afrtest/test_runners.py), the layer gate its own
@@ -116,28 +117,47 @@ class TestBenchSysfsFlip(Base):
         self.assertEqual(s.count(), 2)
         self.assertEqual([s.pci(0), s.pci(1)], [GPU0, GPU1])
 
-    def test_what_the_reader_reads_of_gpu1_after_the_unlock(self):
-        """A fact for the impact list (not a rule this test sets): with the markers gone the bench's and the
-        app's sysfs reader reads GPU1's own max_link_* once, its AER counter, and its port's link and AER
-        files at every sample (the link at most once per LINK_EVERY_S)."""
-        s = sysfs.SysfsGpus(self.sys_pci)
+    def _gpu1_reads(self, **kw):
+        s = sysfs.SysfsGpus(self.sys_pci, **kw)
         with opened_files() as seen:
             s.link_max(1)
             s.sample(1)
         names = {(os.path.basename(os.path.dirname(p)), os.path.basename(p)) for p in of_gpu1(seen)}
         if os.environ.get("O2G_UNLOCK_SHOW"):
             for n in sorted(names):
-                print("reads", "/".join(n))
-        self.assertIn((GPU1, "max_link_speed"), names)
-        self.assertIn((GPU1, "max_link_width"), names)
+                print("reads", "/".join(n), kw)
+        return names
+
+    def test_what_the_reader_reads_of_gpu1_after_the_unlock(self):
+        """With the markers gone the bench's and the app's sysfs reader reads the files of GPU1's PORT only
+        (its link at most once per LINK_EVERY_S, its AER counters): no file of GPU1 itself."""
+        os.environ.pop("O2G_GPU1_DEV_FILES", None)
+        names = self._gpu1_reads()
+        self.assertTrue(names, "nothing of GPU1's port was read")
+        self.assertEqual({d for d, _ in names}, {GPU1_PORT}, f"a file of GPU1 itself was read: {sorted(names)}")
         self.assertIn((GPU1_PORT, "current_link_speed"), names)
         self.assertIn((GPU1_PORT, "current_link_width"), names)
+        self.assertIn((GPU1_PORT, "aer_dev_fatal"), names)
+        # O2G_GPU1_DEV_FILES=0 or any value but 1: the same
+        os.environ["O2G_GPU1_DEV_FILES"] = "0"
+        self.addCleanup(os.environ.pop, "O2G_GPU1_DEV_FILES", None)
+        self.assertEqual({d for d, _ in self._gpu1_reads()}, {GPU1_PORT})
         # the GPU0-only reader of the same tree reads none of them
         with opened_files() as seen0:
             s0 = sysfs.SysfsGpus(self.sys_pci, first_only=True)
             s0.sample(0)
         self.assertEqual(of_gpu1(seen0), [])
 
+    def test_gpu1_own_files_only_when_asked(self):
+        """O2G_GPU1_DEV_FILES=1 (or gpu1_dev=True) brings back GPU1's own max_link_* and aer_dev_correctable."""
+        os.environ["O2G_GPU1_DEV_FILES"] = "1"
+        self.addCleanup(os.environ.pop, "O2G_GPU1_DEV_FILES", None)
+        names = self._gpu1_reads()
+        for f in ("max_link_speed", "max_link_width", "aer_dev_correctable"):
+            self.assertIn((GPU1, f), names)
+        os.environ.pop("O2G_GPU1_DEV_FILES")
+        self.assertIn((GPU1, "max_link_speed"), self._gpu1_reads(gpu1_dev=True))
+        self.assertNotIn(GPU1, {d for d, _ in self._gpu1_reads(gpu1_dev=False)})
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

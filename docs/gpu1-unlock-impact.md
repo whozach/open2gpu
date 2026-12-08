@@ -29,11 +29,8 @@ between runs, and one-GPU runs work either way.
 | `layer/src/real_twin_gate.h` (real-GPU twin, checked at every `vkCreateDevice`) | `GPU_STOP`, both markers next to `$O2G_LAYER_REAL_OK_FILE` | no twin. The game's own device is unchanged | twin made at the next device creation, **only if** the OK file exists too (a second, separate key) | `layer_logic_test` (gate verdicts). `layer_steps_realtwin_test`: `... before the unlock`, `... removed`, `both markers`, `both markers removed` |
 | D3D12 fork (vkd3d-proton, `libs/vkd3d/vkd3d_o2g_twin_device.h`, `o2g.c`) | the file named by `O2G_GPU1_IN_VM_FILE` (at twin creation, then every N presents). The file named by `O2G_GPU1_VM_ONLY_FILE` (at device creation). Only when the runner names them | `GPU1_IN_VM`: no twin. If it appears mid-run, the twin is destroyed and is not made again in that process. `GPU1_VM_ONLY`: plain one-GPU mode (`O2G_AFR` ignored, GPU1 never enumerated). Unreadable counts as present | AFR and the twin as asked, from the next process | `tests/o2g/o2g_twin_device_test.c` (created when absent, refused when present or unknown, watch). `o2g_hooks_test.c` `test_plain_one_gpu` (absent: AFR plus twin. Present or unreadable: off) |
 | D3D11 fork (DXVK, `src/dxvk/dxvk_o2g_vm.h`) | the same two variables | the same: no second device. Plain one-GPU mode | as asked | `tests/o2g/vm_test.cpp`, `tests/o2g/run.sh` (`[afr]` without the file, `[]` with it) |
-| Bench (`tools/bench/o2gbench/guard.py` `check_stop`: `o2g-bench run`, `selftest`, and `run-afr-compare.sh`) | `GPU1_IN_VM` (next to the stop file, or `$O2G_GPU1_IN_VM_FILE`). **`GPU1_VM_ONLY` is not read on main** | nothing starts. GPU list = GPU0 alone (sysfs scan stops at GPU0, NVML asked about GPU0 only) | both GPUs listed. NVML for GPU1 only with an explicit GPU1 interval of at least 5000 ms (default: none). GPU1's sysfs files are read (section 2) | `tools/ci/test_gpu1_unlock.py` (**new**: guard flip, one-GPU reader reads nothing of GPU1, the files read after the unlock). The `GPU1_VM_ONLY` case is skipped until the bench knows that file. `tools/bench/tests/test_bench.py` |
-| App (`tools/app/o2gapp`: `launcher.py`, `live.py`, `checks.py`, `doctor.py`, `guide.py`, `diagnostics.py`) | `GPU1_IN_VM` (same place as the bench). **`GPU1_VM_ONLY` is not read on main** | every launch refused at planning, `run.sh` refuses if it appears later. Sampler opens for GPU0 alone. Banner "GPU1 is in a VM" | the running sampler opens both GPUs again **without a restart** and reads GPU1's sysfs files at every sample. NVML for GPU1 only if its interval setting is above 0 | `tools/app/test/test_gpu1_vm.py` (`test_sampler_never_asks_about_gpu1` covers set, gone, set again; `test_no_false_alert_when_the_file_goes`) |
-
-The app and the bench count `GPU1_VM_ONLY` like `GPU1_IN_VM` on a separate change that is not on main.
-With it, `test_gpu1_unlock.py` runs its `GPU1_VM_ONLY` case too, and it passes.
+| Bench (`tools/bench/o2gbench/guard.py` `check_stop`: `o2g-bench run`, `selftest`, and `run-afr-compare.sh`) | `GPU1_IN_VM` (next to the stop file, or `$O2G_GPU1_IN_VM_FILE`) and `GPU1_VM_ONLY` next to it | nothing starts. GPU list = GPU0 alone (sysfs scan stops at GPU0, NVML asked about GPU0 only) | both GPUs listed. NVML for GPU1 only with an explicit GPU1 interval of at least 5000 ms (default: none). Of GPU1, only its port's files are read (section 2) | `tools/ci/test_gpu1_unlock.py` (**new**: guard flip for both markers, one-GPU reader reads nothing of GPU1, port-only reads after the unlock, GPU1's own files only with `O2G_GPU1_DEV_FILES=1`). `tools/bench/tests/test_bench.py` |
+| App (`tools/app/o2gapp`: `launcher.py`, `live.py`, `checks.py`, `doctor.py`, `guide.py`, `diagnostics.py`) | `GPU1_IN_VM` (same place as the bench) and `GPU1_VM_ONLY` next to it | every launch refused at planning, `run.sh` refuses if it appears later. Sampler opens for GPU0 alone. Banner "GPU1 is in a VM" | the running sampler opens both GPUs again **without a restart**. GPU1 is listed (its class and vendor files, once per open) and then not read again: no link, AER or other file of it, unless `O2G_GPU1_SYSFS=1` (port link once per round). NVML for GPU1 only if its interval setting is above 0 | `tools/app/test/test_gpu1_vm.py` (`test_sampler_never_asks_about_gpu1` covers set, gone, set again; `test_no_false_alert_when_the_file_goes`) |
 
 ### Tools in the testing folder (not in this repository; listed because removing a marker changes them)
 
@@ -48,22 +45,26 @@ With it, `test_gpu1_unlock.py` runs its `GPU1_VM_ONLY` case too, and it passes.
 
 ## 2. What changes at the reboot, before any marker is removed
 
-- **On main, the app and the bench ignore `GPU1_VM_ONLY`.** From the first boot with GPU1 on nvidia,
-  they list GPU1 and read its sysfs files while that marker still exists. They make no NVML call to GPU1
-  by default. Land the change that makes them read `GPU1_VM_ONLY` before that boot, or keep the app
-  closed until the markers are removed.
-- **What the sysfs reader reads of GPU1** (bench and app, both GPUs listed; from
-  `test_gpu1_unlock.py`): GPU1's own `max_link_speed`/`max_link_width` once per session, its
-  `aer_dev_correctable`, and its port's `current_link_speed`/`current_link_width` (at most once a second)
-  and `aer_dev_*` at every sample. By the Linux PCI sysfs code (not re-checked here), the link files are
-  read from config space each time: the `max_link_*` reads touch GPU1 itself, the `current_link_*` reads
-  its port. The AER files are kernel counters. If GPU1 is to get no sysfs polling beyond the guard, the
-  reader has to skip GPU1's own files after the unlock too.
+- **The app and the bench read `GPU1_VM_ONLY` as well as `GPU1_IN_VM`** (from the app/bench marker fix
+  on). While that marker exists after the reboot, they list GPU0 alone and read no file of GPU1. That fix
+  has to be on the code that runs at the first boot with GPU1 on nvidia.
+- **What the bench's sysfs reader reads of GPU1** after the markers are gone (from
+  `test_gpu1_unlock.py`): only its port's files (`0000:00:02.2` in the test tree): `max_link_*` once,
+  `current_link_*` at most once a second, `aer_dev_*` at every sample. No file of GPU1 itself.
+  `O2G_GPU1_DEV_FILES=1` adds GPU1's own `max_link_*` (a config-space read of GPU1, going by the Linux
+  PCI sysfs code; not re-checked here) and `aer_dev_correctable`. The app's sampler reads less: GPU1 is
+  listed and then not read at all unless `O2G_GPU1_SYSFS=1`.
 - **Every Vulkan program sees two identical GPUs.** The Vulkan loader's device-ID filter cannot tell
   them apart (same device ID). Our runners pin GPU0 by PCI address (`--pci=0000:01:00.0`). A game
   through the forks uses the device the translation layer picks. Which one is first is not checked here.
 - **`nvidia-smi --query-gpu=...` without `-i`** asks both GPUs. Use `-i 0000:01:00.0` until NVML on
   GPU1 is cleared.
+
+- **`run-stage.sh` asks `<testing-dir>/tools/single-gpu-refuse.sh` before every stage** (with
+  `RUN_KIND=correctness`, and the stage's arguments plus `--pci`), and keeps its refusal. That tool
+  refuses GPU1 names today. Until it allows GPU1 in pair mode (both markers gone), S2 and S3 stay
+  refused after the unlock even with a valid two-GPU idle flag. `run_stage_test.sh` checks that its no
+  is kept (`single-GPU script`).
 
 ## 3. New on this branch: the two-GPU idle flag
 
