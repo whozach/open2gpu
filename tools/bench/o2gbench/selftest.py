@@ -4,7 +4,7 @@
 1. unit tests in tools/bench/tests (fixed inputs, exact expected numbers)
 2. synthetic 1-GPU run, 100 FPS, 3 s   -> checks avg FPS, 10 Hz sampling of every GPU, files
 3. synthetic AFR run, 2 GPUs, 180 FPS   -> checks frames per GPU, alternation, compare speedup ~1.8x
-4. optional: a real headless GPU run with afrtest (if built), to see real load in the samples
+4. optional, only when asked (--afrtest PATH --gpu N): a real headless GPU run with afrtest, to see real load
 The synthetic load uses no GPU; it proves the measurement path, not GPU behaviour.
 """
 import argparse
@@ -38,19 +38,36 @@ def _run(rundir, label, extra, cmd):
     return rundir, s
 
 
-def find_afrtest():
-    root = os.path.dirname(os.path.dirname(HERE))  # repo root (tools/bench -> repo)
-    for p in ("build/afrtest/afrtest", "build/tools/afrtest/afrtest"):
-        q = os.path.join(root, p)
-        if os.path.isfile(q) and os.access(q, os.X_OK):
-            return q
-    return None
+def check_gpu_run(a, count=None):
+    """The real GPU run (step 4) happens only when asked: --afrtest PATH and --gpu N, both given. A built
+    afrtest is never picked up by itself, and there is no default GPU. Refused (SystemExit, before anything
+    starts) when only one of the two is given or GPU N is not on this PC. count: number of NVIDIA GPUs
+    (default: from sysfs, vendor and class only)."""
+    afr, gpu = getattr(a, "afrtest", None), getattr(a, "gpu", None)
+    if not afr and gpu is None:
+        return None
+    if not afr:
+        raise SystemExit("selftest: --gpu needs --afrtest PATH (the real GPU run is made only when asked)")
+    if gpu is None:
+        raise SystemExit("selftest: name the GPU for the real run: --gpu 0 or --gpu 1 (there is no default)")
+    if str(gpu) not in ("0", "1"):
+        raise SystemExit(f"selftest: --gpu must be 0 or 1, not {gpu}")
+    if count is None:
+        from . import sysfs
+        count = sum(1 for d in sorted(os.listdir(sysfs.default_root()))
+                    if sysfs.is_nvidia_display(os.path.join(sysfs.default_root(), d))) \
+            if os.path.isdir(sysfs.default_root()) else 0
+    if int(gpu) >= count:
+        raise SystemExit(f"selftest: there is no GPU{gpu} on this PC ({count} NVIDIA GPU(s) found); "
+                         "on a PC with one card use --gpu 0")
+    return afr
 
 
 def run(a):
     global GUARD_ARGS
     g = guard.resolve(a.guard, a.no_guard)      # checked before anything starts
     guard.check_stop(g)
+    exe = check_gpu_run(a)                      # the optional real GPU run: refused before anything starts
     GUARD_ARGS = ["--guard", g] if g else ["--no-guard"]
     results = []
     print("1. unit tests")
@@ -96,7 +113,6 @@ def run(a):
         print(cli.report.compare_text(s1, s2, c))
         print()
 
-        exe = a.afrtest or find_afrtest()
         if exe:
             print(f"4. real GPU run: afrtest on GPU{a.gpu}, 300 frames, headless")
             _, s3 = _run(os.path.join(base, "afrtest"), "afrtest", ["--scene", "afrtest", "--resolution", "1280x720"],
@@ -111,7 +127,7 @@ def run(a):
             print(cli.report.summary_text(s3))
             print()
         else:
-            print("4. real GPU run skipped (no afrtest binary; pass --afrtest PATH)")
+            print("4. real GPU run skipped (only when asked: --afrtest PATH --gpu N)")
     finally:
         if not a.keep:
             shutil.rmtree(base, ignore_errors=True)

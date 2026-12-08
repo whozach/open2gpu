@@ -40,6 +40,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Use it:** [using Open2GPU](docs/using-open2gpu.md), [troubleshooting](docs/troubleshooting.md),
   [app messages](docs/app-faq.md)
+- **Test it with one card:** [your first 30 minutes as a tester](docs/tester-quickstart.md)
 - **Words:** [glossary](docs/glossary.md)
 - **Understand it:** [architecture](docs/architecture.md), [AFR in the render core](docs/afr-design.md)
 - **Measurements:** [P1 results](docs/P1-RESULTS.md), [P1b results](docs/P1b-RESULTS.md),

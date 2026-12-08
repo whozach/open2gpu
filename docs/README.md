@@ -6,6 +6,7 @@ Every document in this folder, by what you want to do. Words and labels are expl
 ## Use it
 
 - [using-open2gpu.md](using-open2gpu.md): what you can try today and how
+- [tester-quickstart.md](tester-quickstart.md): your first 30 minutes as a tester with one card
 - [troubleshooting.md](troubleshooting.md): when something does not work
 - [app-faq.md](app-faq.md): the desktop app's messages and what to do
 - [glossary.md](glossary.md): words and labels used in these documents
