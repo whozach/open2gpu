@@ -1,6 +1,8 @@
 #!/bin/bash
 # CPU-only check of the AFR-off layer on lavapipe (no GPU touched).
 #   run.sh check            pointer identity A (no layer) / B (layer, gate off) / C (test hooks, control)
+#                           / D (gate off, OPEN2GPU_LOG=1: as A) / E (gate off, OPEN2GPU_LOG=2: as A but
+#                           vkQueuePresentKHR)
 #   run.sh bench [N]        loader cost: no manifest / manifest present / layer loaded gate-off
 # Env: LAYER_BUILD_DIR (an existing layer build with manifest/: ctest uses this, no rebuild), else LAYER_SRC
 #      (default: this repo's layer folder, built out of tree); WORK (default mktemp -d); LVP_SO (lavapipe);
@@ -42,22 +44,39 @@ sb() {   # sb [--setenv K V ...] -- cmd
   bwrap "${a[@]}" "$@"
 }
 LP="--setenv VK_ADD_IMPLICIT_LAYER_PATH $WORK/build/manifest"
-armenv() { case $1 in N0|A) echo "";; M) echo "$LP";; L|B) echo "$LP --setenv OPEN2GPU_AFR 1";; C) echo "$LP --setenv OPEN2GPU_AFR 1 --setenv OPEN2GPU_AFR_TEST_HOOKS 1";; esac; }
+armenv() { case $1 in N0|A) echo "";; M) echo "$LP";; L|B) echo "$LP --setenv OPEN2GPU_AFR 1";; C) echo "$LP --setenv OPEN2GPU_AFR 1 --setenv OPEN2GPU_AFR_TEST_HOOKS 1";;
+  D) echo "$LP --setenv OPEN2GPU_AFR 1 --setenv OPEN2GPU_LOG 1";; E) echo "$LP --setenv OPEN2GPU_AFR 1 --setenv OPEN2GPU_LOG 2";; esac; }
 case "${1:-}" in
 check)
   build
   # guard: the layer must really be inserted in B and C, and absent in A (else A==B is meaningless)
-  for arm in A B C; do
+  for arm in A B C D E; do
     n=$(sb $(armenv $arm) --setenv VK_LOADER_DEBUG layer -- "$WORK/ptrcheck" create 2>&1 | grep -c 'Insert instance layer "VK_LAYER_OPEN2GPU_afr"' || true)
     case $arm in A) [ "$n" = 0 ] || { echo "FAIL guard: layer inserted in A"; exit 1; };; *) [ "$n" -ge 1 ] || { echo "FAIL guard: layer NOT inserted in $arm"; exit 1; };; esac
-  done; echo "guard ok: layer absent in A, inserted in B and C"
-  for arm in A B C; do sb $(armenv $arm) -- "$WORK/ptrcheck" ptrs "$WORK/names.txt" > "$WORK/$arm.txt"; done
-  echo "counts (eq/ne/none):"; for arm in A B C; do echo "  $arm: $(awk '{print $2}' "$WORK/$arm.txt" | sort | uniq -c | tr '\n' ' ')"; done
+  done; echo "guard ok: layer absent in A, inserted in B to E"
+  # guard: the log arms really log (start and end lines on stderr), the others write no O2G: line
+  for arm in A B C D E; do
+    sb $(armenv $arm) -- "$WORK/ptrcheck" ptrs "$WORK/names.txt" > "$WORK/$arm.txt" 2> "$WORK/$arm.err" ||
+      { echo "FAIL ptrcheck in arm $arm:"; cat "$WORK/$arm.err"; exit 1; }
+    s=$(grep -c '^O2G: start ' "$WORK/$arm.err" || true); e=$(grep -c '^O2G: end ' "$WORK/$arm.err" || true)
+    a=$(grep -c '^O2G:' "$WORK/$arm.err" || true)
+    case $arm in D|E) { [ "$s" -ge 1 ] && [ "$e" -ge 1 ]; } || { echo "FAIL guard: no O2G: start/end line in $arm"; exit 1; };;
+                 *) [ "$a" = 0 ] || { echo "FAIL guard: O2G: lines in $arm without OPEN2GPU_LOG"; exit 1; };; esac
+  done; echo "guard ok: O2G: start and end lines in D and E, none in A to C"
+  echo "counts (eq/ne/none):"; for arm in A B C D E; do echo "  $arm: $(awk '{print $2}' "$WORK/$arm.txt" | sort | uniq -c | tr '\n' ' ')"; done
   rc=0
   if diff -q "$WORK/A.txt" "$WORK/B.txt" >/dev/null; then echo "PASS  A==B: layer loaded with gate off changes no entry point"; else echo "FAIL  A!=B:"; diff "$WORK/A.txt" "$WORK/B.txt"; rc=1; fi
   n=$(diff "$WORK/A.txt" "$WORK/C.txt" | grep -c '^>' || true)
   if [ "$n" -gt 0 ]; then echo "PASS  control: test-hooks arm differs from A at $n entry points (check is sensitive)"; else echo "FAIL  control shows no difference: check is blind"; rc=1; fi
-  for f in vkQueueSubmit vkQueuePresentKHR vkQueueSubmit2 vkCmdDraw vkBeginCommandBuffer; do echo "  A:$(grep "^$f " "$WORK/A.txt" | cut -d' ' -f2) B:$(grep "^$f " "$WORK/B.txt" | cut -d' ' -f2) C:$(grep "^$f " "$WORK/C.txt" | cut -d' ' -f2)  $f"; done
+  if diff -q "$WORK/A.txt" "$WORK/D.txt" >/dev/null; then echo "PASS  A==D: OPEN2GPU_LOG=1 changes no entry point"; else echo "FAIL  A!=D:"; diff "$WORK/A.txt" "$WORK/D.txt"; rc=1; fi
+  # E: entry points whose line differs from A (name in either file); only vkQueuePresentKHR may
+  other=$(diff <(sort "$WORK/A.txt") <(sort "$WORK/E.txt") | sed -n 's/^[<>] //p' | cut -d' ' -f1 | sort -u | grep -vx vkQueuePresentKHR || true)
+  pres=$(cmp -s <(grep '^vkQueuePresentKHR ' "$WORK/A.txt") <(grep '^vkQueuePresentKHR ' "$WORK/E.txt") && echo "same as A" || echo "differs from A")
+  if [ -z "$other" ]; then echo "PASS  A~E: OPEN2GPU_LOG=2 changes no entry point but vkQueuePresentKHR (which $pres)"
+  else echo "FAIL  A~E: OPEN2GPU_LOG=2 changes more than vkQueuePresentKHR: $(echo $other)"; rc=1; fi
+  for f in vkQueueSubmit vkQueuePresentKHR vkQueueSubmit2 vkCmdDraw vkBeginCommandBuffer; do
+    echo "  A:$(grep "^$f " "$WORK/A.txt" | cut -d' ' -f2) B:$(grep "^$f " "$WORK/B.txt" | cut -d' ' -f2) C:$(grep "^$f " "$WORK/C.txt" | cut -d' ' -f2) D:$(grep "^$f " "$WORK/D.txt" | cut -d' ' -f2) E:$(grep "^$f " "$WORK/E.txt" | cut -d' ' -f2)  $f"
+  done
   echo "work dir: $WORK"; exit $rc ;;
 bench)
   build; N=${2:-20}
