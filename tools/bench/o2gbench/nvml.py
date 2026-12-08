@@ -199,7 +199,7 @@ class Nvml:
             return ""
 
     def pci(self, i):
-        """PCI address like 0000:07:00.0, from sysfs (the GPU list's own order)."""
+        """PCI address like 0000:0b:00.0, from sysfs (the GPU list's own order)."""
         return self.sys.pci(i)
 
     def mem(self, i):
@@ -263,7 +263,7 @@ class Nvml:
 
 
 def normalize_pci(bus_id):
-    """'00000000:07:00.0' -> '0000:07:00.0' (lower case)."""
+    """'00000000:0b:00.0' -> '0000:0b:00.0' (lower case)."""
     s = bus_id.strip().lower()
     if ":" not in s:
         return s
@@ -272,7 +272,7 @@ def normalize_pci(bus_id):
 
 
 def dri_prime_value(pci):
-    """'0000:07:00.0' -> 'pci-0000_07_00_0' (format Mesa's device-select layer expects)."""
+    """'0000:0b:00.0' -> 'pci-0000_0b_00_0' (format Mesa's device-select layer expects)."""
     return "pci-" + pci.replace(":", "_").replace(".", "_")
 
 

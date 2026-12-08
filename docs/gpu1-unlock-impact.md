@@ -1,10 +1,10 @@
 # The second GPU's unlock: what each marker file switches
 
-The second GPU (GPU1, `0000:07:00.0` on the test PC) was held for a virtual machine. Two marker files in
+The second GPU (GPU1) was held back for a virtual machine on the test PC. Two marker files in
 the testing folder (`<testing-dir>`, the folder above the GPU guard's own folder) say so:
 
 - `GPU1_IN_VM`: a VM has GPU1 now. Nothing of ours touches GPU1.
-- `GPU1_VM_ONLY`: GPU1 is kept for a VM on this machine. Two-GPU work is refused the same way.
+- `GPU1_VM_ONLY`: GPU1 is kept for a VM for good. Two-GPU work is refused the same way.
 
 The unlock goes in this order. First GPU1 is bound to the nvidia driver at a boot. Then read-only
 checks of that boot pass. Only then is each marker removed, by whoever runs the machine. The tools never
@@ -55,9 +55,9 @@ between runs, and one-GPU runs work either way.
   PCI sysfs code; not re-checked here) and `aer_dev_correctable`. The app's sampler reads less: GPU1 is
   listed and then not read at all unless `O2G_GPU1_SYSFS=1`.
 - **Every Vulkan program sees two identical GPUs.** The Vulkan loader's device-ID filter cannot tell
-  them apart (same device ID). Our runners pin GPU0 by PCI address (`--pci=0000:01:00.0`). A game
+  them apart (same device ID). Our runners pin GPU0 by its PCI address (`--pci=<GPU0's address>`). A game
   through the forks uses the device the translation layer picks. Which one is first is not checked here.
-- **`nvidia-smi --query-gpu=...` without `-i`** asks both GPUs. Use `-i 0000:01:00.0` until NVML on
+- **`nvidia-smi --query-gpu=...` without `-i`** asks both GPUs. Use `-i <GPU0's address>` until NVML on
   GPU1 is cleared.
 
 - **Which refusal script decides.** `single-gpu-refuse.sh` stays the gate of the GPU0-only series and

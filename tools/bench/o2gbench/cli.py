@@ -471,7 +471,7 @@ def add_run_opts(ap):
     ap.add_argument("--gpu", default="all", help="all (no pin) | GPU index | PCI address; pins Vulkan via Mesa device-select")
     ap.add_argument("--frames", default="auto", choices=["auto", "o2g", "gpuload", "mangohud", "plain", "none"],
                     help="frame-time source format (auto detects from the header)")
-    ap.add_argument("--mangohud-config", help="extra MangoHud settings appended to MANGOHUD_CONFIG, e.g. pci_dev=0000:07:00.0")
+    ap.add_argument("--mangohud-config", help="extra MangoHud settings appended to MANGOHUD_CONFIG, e.g. pci_dev=0000:0X:00.0")
     ap.add_argument("--frames-file", help="frame file the command writes (default {APPDIR}/frames.csv = {FRAMES})")
     ap.add_argument("--skip-seconds", type=float, default=0.0, help="drop frames and GPU samples of the first N s (warm-up)")
     ap.add_argument("--duration", type=float, help="stop the command after N s (SIGINT, then TERM, then KILL)")

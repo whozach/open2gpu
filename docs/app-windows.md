@@ -83,7 +83,7 @@ The app needs these answers or files before it can start games on Windows:
 2. **The variables.** Confirm that the render build reads the same `O2G_*` variables on Windows
    (`O2G_AFR`, `O2G_SPLIT`, `O2G_CROSS`, `O2G_GPU1`, `O2G_FRAMES_CSV`, `O2G_PACER`, `O2G_PACER_HZ`)
    and `DXVK_CONFIG`, from the process environment.
-3. **Which GPU is GPU1.** On Linux `O2G_GPU1` is a PCI address (`0000:07:00.0`). On Windows: the
+3. **Which GPU is GPU1.** On Linux `O2G_GPU1` is a PCI address (`0000:0X:00.0`). On Windows: the
    same address, an adapter LUID, or an index. The app's Settings field and its check follow
    that format.
 4. **The frame feed.** The render build writes `frames.csv` at `O2G_FRAMES_CSV` (a Windows path),

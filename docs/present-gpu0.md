@@ -3,13 +3,13 @@
 Status: design and test plan. Nothing has been shown on a screen. The facts
 below were read on the test PC (vulkaninfo, hyprctl, sysfs); nothing was changed.
 
-## Facts on this PC
+## Facts on the test PC
 
-- **Both screens are on GPU0** (`0000:01:00.0`, two DisplayPort outputs). Each is
-  2560x1440 at 165 Hz and VRR-capable. Hyprland 0.57.2 runs on GPU0 only
+- **The screens are on GPU0.** They run at 2560x1440 and 165 Hz and are
+  VRR-capable. Hyprland 0.57.2 runs on GPU0 only
   (`AQ_DRM_DEVICES` = the NVIDIA primary node).
 - Current desktop settings (we leave them alone):
-  - Adaptive sync off (`misc:vrr = 0`, both screens `vrr: false`).
+  - Adaptive sync off (`misc:vrr = 0`, every screen `vrr: false`).
   - Tearing off (`general:allow_tearing = false`).
 - GPU0 queue families (driver 620.85.02):
 
@@ -127,7 +127,7 @@ Only worth it if T1/T3 show the blit matters.
     that GPU and makes pacing look worse. Not recommended.
   - **IMMEDIATE** tears only if the user enables tearing in Hyprland. It is off
     now, so it acts like a latest-frame mode.
-- **VRR** (both screens can do it; it is off now): the screen refreshes when a
+- **VRR** (the screens can do it; it is off now): the screen refreshes when a
   frame arrives, so evenly paced presents become evenly spaced refreshes with
   no vsync rounding. This is the best case for AFR, but uneven pacing also
   shows directly. Turning VRR on is a desktop setting (`misc:vrr`), not
@@ -144,7 +144,7 @@ Only worth it if T1/T3 show the blit matters.
 |---|---|---|---|
 | T1 | Does the present queue wait behind rendering? | Headless, GPU0 only, no surface. Queue 0 runs 3/6/10 ms compute bursts. A copy-engine "landing" signal triggers a 1440p blit on (a) queue 0 after the burst, (b) family 0 queue 1, (c) queue 1 with global priority HIGH if allowed, (d) family 2 compute conversion. Measure landing→blit-done with GPU timestamps. | (b) or (c) p95 < 1 ms with 6 ms bursts; (a) shows the serialisation |
 | T2 | Which families can present to Wayland / X11 | `vkGetPhysicalDeviceWaylandPresentationSupportKHR` / `XcbPresentationSupport` per family. Needs a display connection only, no surface or window (vulkaninfo already gives the table above). | matches the table |
-| T3 | Full AFR present path in a hidden compositor | `gamescope --backend headless -r 165` (no output), pinned to GPU0 with `DRI_PRIME=pci-0000_01_00_0 MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1` (both cards have the same PCI ID; see `tools/bench/README.md`). afrtest + FrameLink + present queue, FIFO vs MAILBOX vs IMMEDIATE, `present_wait` times. | shown-interval CV ≤ 0.05, 0 runts, 0 out-of-order presents |
+| T3 | Full AFR present path in a hidden compositor | `gamescope --backend headless -r 165` (no output), pinned to GPU0 with `DRI_PRIME=pci-<GPU0's address, as 0000_0X_00_0> MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1` (both cards have the same PCI ID; see `tools/bench/README.md`). afrtest + FrameLink + present queue, FIFO vs MAILBOX vs IMMEDIATE, `present_wait` times. | shown-interval CV ≤ 0.05, 0 runts, 0 out-of-order presents |
 | T4 | On screen (needs someone at the screen) | Fullscreen on one screen in Hyprland, VRR off, then on (the user switches it), same metrics plus `present_timing` feedback. | same as T3; no visible stutter |
 
 T1 and T3 can run now (headless, short). T4 needs someone at the screen.
