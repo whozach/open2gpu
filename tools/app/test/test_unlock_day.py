@@ -55,6 +55,7 @@ class TestUnlockDay(Base):
 
     def no_claims(self, g, rows):
         texts = [x["text"] for x in g["steps"]] + [x["fix"] for x in g["steps"]] + [r["text"] for r in rows.values()]
+        texts = [x.replace(str(self.root), "<tmp>") for x in texts]     # a random temp folder name ("tmp3r7x") is no claim
         self.assertEqual([x for x in texts if CLAIM.search(x)], [])
         self.assertIn("unknown", {x["id"] for x in g["steps"]})            # "Not measured here" stays
         self.assertIn("not measured", {x["id"]: x for x in g["steps"]}["unknown"]["text"])
