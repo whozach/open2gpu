@@ -644,9 +644,9 @@ int main(int argc, char** argv) {
             char buf[256];
             std::snprintf(buf, sizeof buf,
                           "%s{\"index\": %d, \"name\": \"%s\", \"frames\": %llu, \"render_ms_median\": %.4f, "
-                          "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null}",
+                          "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null, \"pci\": \"%s\"}",
                           i ? ", " : "", gpus[i].info->ordinal, jsonEscape(gpus[i].info->name).c_str(),
-                          (unsigned long long)perGpu[i], renderMs[i].pct(50));
+                          (unsigned long long)perGpu[i], renderMs[i].pct(50), gpus[i].info->pci.str().c_str());
             gpusJson += buf;
         }
         gpusJson += "]";

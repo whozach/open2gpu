@@ -61,7 +61,7 @@ Outputs in `--out`:
 |---|---|
 | `frames.csv` | `frame,present_ns,gpu` (METRICS.md), measured frames only |
 | `frames-detail.csv` | adds GPU begin/end (rendering GPU), GPU ms, submit time, `done_ns` (complete on the display GPU), hash |
-| `summary.json` | avg_fps, p50/p95/p99, 1%/0.1% lows, stutter_ratio, interval_cv, runts, frames and render ms per GPU, copy and pacer-hold times, config, driver |
+| `summary.json` | avg_fps, p50/p95/p99, 1%/0.1% lows, stutter_ratio, interval_cv, runts, frames, render ms and PCI address per GPU (`gpus[].pci`, e.g. `0000:01:00.0`: two cards of one model have the same name; `simulated` in o2g_simrun), copy and pacer-hold times, config, driver |
 
 Per-GPU load and PCIe columns are left `null`; run under the bench runner
 (`tools/bench`) or the baseline harness to sample them.

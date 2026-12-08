@@ -95,6 +95,7 @@ def simrun_checks(sim, tmp):
     s = json.load(open(os.path.join(d, "summary.json"))) if "summary.json" in files else {}
     check(rc == 0 and files == ["SIMULATED", "frames-detail.csv", "frames.csv", "submit-trace.csv", "summary.json"]
           and s.get("simulated") is True and s["config"].get("simulated") is True and s["frames"] == 300
+          and [g.get("pci") for g in s.get("gpus", [])] == ["simulated", "simulated"]
           and s["driver"].startswith("SIMULATED") and "SIMULATED" in out,
           f"o2g_simrun writes afrtest's files, each run marked: {files}, {s.get('frames')} frames, {s.get('avg_fps', 0):.1f} fps")
     detail = list(csv.DictReader(open(os.path.join(d, "frames-detail.csv"))))

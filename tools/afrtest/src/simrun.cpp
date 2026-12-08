@@ -467,7 +467,7 @@ int main(int argc, char** argv) {
             char buf[256];
             std::snprintf(buf, sizeof buf,
                           "%s{\"index\": %d, \"name\": \"SIMULATED gpu%d\", \"frames\": %llu, \"render_ms_median\": %.4f, "
-                          "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null}",
+                          "\"util_avg\": null, \"pcie_tx_avg_mbs\": null, \"pcie_rx_avg_mbs\": null, \"pci\": \"simulated\"}",
                           i ? ", " : "", ord[i], ord[i], (unsigned long long)perGpu[i], renderD[i].pct(50));
             gpusJson += buf;
         }
