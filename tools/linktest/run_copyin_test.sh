@@ -9,7 +9,9 @@
 # a run gives linktest its arguments and none of the layer's variables, and
 # records run.log; the guard's pre check can stop the start, its post check
 # writes STOP in the run folder (never the testing folder's GPU_STOP); a
-# failed copy check fails the run; the timeout fires one TERM and a linktest
+# failed copy check fails the run; IDLE_PAIR_READY must be a two-GPU flag of
+# this boot (the single-GPU copy, no or another boot_id, too old: refused);
+# removing GPU1_IN_VM or GPU1_VM_ONLY runs the copy again; the timeout fires one TERM and a linktest
 # that ignores it is reported, not signalled again; GPU1_IN_VM, GPU1_VM_ONLY
 # or fewer than two GPUs on the nvidia driver refuse the run (exit 2, nothing
 # started, no run folder), and GPU1_IN_VM appearing during the guard's pre
@@ -30,7 +32,14 @@ lacks() { ! grep -q -E -- "$2" "$1"; }
 
 T=$W/testing
 mkdir -p "$T/tools" "$W/bin"
-touch "$T/IDLE_PAIR_READY"
+# the two-GPU idle flag: pair_flag [kind] [boot_id, - = none] [age s] [max_age_s] (defaults: a valid one)
+echo test-boot-1 >"$W/boot_id"
+export O2G_BOOT_ID_FILE=$W/boot_id O2G_NOW_EPOCH=2000000000
+pair_flag() {
+    { echo "kind=${1:-pair-idle}"; [ "${2-}" = - ] || echo "boot_id=${2:-test-boot-1}"
+      echo "created_epoch=$((O2G_NOW_EPOCH - ${3:-60}))"; echo "max_age_s=${4:-3600}"; } >"$T/IDLE_PAIR_READY"
+}
+pair_flag
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
 # watch <dir> <pid>: STUB_GAME_AFTER=<s> plays a game starting that long after the run did
@@ -166,6 +175,29 @@ DRVDIR=$W/no-such-driver "$script" "${base[@]}" --out="$out" >"$W/v4.txt" 2>&1
 check "no nvidia driver folder: refused (2)" [ $? = 2 ]
 check "no nvidia driver folder: says 0" has "$W/v4.txt" "copyin needs two GPUs; 0 bound"
 mv "$W/drv-gpu1" "$DRVDIR/0000:07:00.0"
+# the two-GPU idle flag: present but not one of this boot for both GPUs
+pr() {  # pr <case> <why> <pair_flag args...>
+    local c=$1 why=$2; shift 2
+    pair_flag "$@"
+    "$script" "${base[@]}" --out="$out" >"$W/p.txt" 2>&1
+    check "pair flag $c: refused (2)" [ $? = 2 ]
+    check "pair flag $c: says why" grep -qF "refused: $T/IDLE_PAIR_READY $why" "$W/p.txt"
+    "$script" "${base[@]}" --out="$out" --dry-run >"$W/pd.txt" 2>&1
+    check "pair flag $c: dry run says a run is refused" grep -qF "now: $T/IDLE_PAIR_READY $why: a real run would be refused" "$W/pd.txt"
+}
+pr single "is the single-GPU idle flag's copy (kind=single-gpu-idle), not a two-GPU one" single-gpu-idle
+pr noboot "names no boot_id (an old two-GPU flag)" pair-idle -
+pr otherboot "is from another boot (boot_id=test-boot-0)" pair-idle test-boot-0
+pr old "is 3601 s old (more than its max_age_s 3600)" pair-idle "" 3601
+pr oldshort "is 61 s old (more than its max_age_s 60)" pair-idle "" 61 60
+printf '2026-12-06T00:59:10\n' >"$T/IDLE_PAIR_READY"   # the old idle-watch flag: a timestamp only
+"$script" "${base[@]}" --out="$out" >"$W/p.txt" 2>&1
+check "pair flag timestamp only: refused (2)" [ $? = 2 ]
+check "pair flag timestamp only: says why" grep -qF "names no boot_id" "$W/p.txt"
+{ echo kind=pair-idle; echo boot_id=test-boot-1; } >"$T/IDLE_PAIR_READY"
+"$script" "${base[@]}" --out="$out" >"$W/p.txt" 2>&1
+check "pair flag without created_epoch: refused" grep -qF "refused: $T/IDLE_PAIR_READY has no created_epoch" "$W/p.txt"
+pair_flag
 check "refusals start nothing" [ ! -e "$W/linktest.args" ]
 check "refusals run no guard" [ ! -e "$T/guard.log" ]
 check "refusals write no run folder" [ ! -e "$out" ]
@@ -197,6 +229,28 @@ check "guard.txt has both" has "$out/guard.txt" "post: clean (stand-in)"
 check "copyin.log has linktest's output" has "$out/copyin.log" "copyin stand-in ok=true"
 check "no STOP" [ ! -e "$out/STOP" ]
 check "GPU_STOP never written" [ ! -e "$T/GPU_STOP" ]
+
+# 3b. the unlock: each marker refuses, removing it runs the copy again (same folder, nothing remembered)
+for m in GPU1_IN_VM GPU1_VM_ONLY; do
+    touch "$T/$m"
+    rm -f "$W/linktest.args" "$T/guard.log"
+    "$script" "${base[@]}" --out="$W/flip-$m-on" >"$W/f.txt" 2>&1
+    check "flip $m present: refused (2)" [ $? = 2 ]
+    check "flip $m present: says why" has "$W/f.txt" "refused: $T/$m exists"
+    check "flip $m present: nothing started" test ! -e "$W/linktest.args" -a ! -e "$T/guard.log" -a ! -e "$W/flip-$m-on"
+    rm -f "$T/$m"
+    "$script" "${base[@]}" --out="$W/flip-$m-off" --seconds=1 >"$W/f.txt" 2>&1
+    check "flip $m removed: runs (0)" [ $? = 0 ]
+    check "flip $m removed: linktest ran copyin" has "$W/linktest.args" "^copyin$"
+    check "flip $m removed: guard pre then post" [ "$(cut -d' ' -f1 "$T/guard.log" | tr '\n' ' ')" = "pre post " ]
+done
+# the pair flag of the other kind: the single-GPU copy refuses even with both markers gone
+pair_flag single-gpu-idle
+rm -f "$W/linktest.args"
+"$script" "${base[@]}" --out="$W/flip-single" >"$W/f.txt" 2>&1
+check "flip markers gone, single-GPU flag copy: refused (2)" [ $? = 2 ]
+check "flip markers gone, single-GPU flag copy: nothing started" test ! -e "$W/linktest.args"
+pair_flag
 
 # 4. a failed copy check fails the run
 out=$W/run-bad

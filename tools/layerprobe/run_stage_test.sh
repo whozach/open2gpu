@@ -21,7 +21,9 @@
 # check returns; a timeout's record (rc 124 and the probe's own exit); one
 # GPU (GPU1_IN_VM, GPU1_VM_ONLY, fewer than two GPUs on the nvidia driver):
 # S2, S3, --watch-port and --pci=<the second GPU> refused (exit 2, nothing
-# started, no run folder), S0 and S1 still run; the single-GPU refusal
+# started, no run folder), S0 and S1 still run; removing GPU1_IN_VM or
+# GPU1_VM_ONLY brings S2/S3 back; S2/S3 need the two-GPU idle flag of this
+# boot (missing, the single-GPU copy, no or another boot_id, too old: refused); the single-GPU refusal
 # script asked first, with RUN_KIND=correctness, and its refusal kept.
 set -u
 script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -41,6 +43,14 @@ lacks() { ! grep -q -E -- "$2" "$1"; }
 T=$W/testing
 mkdir -p "$T/tools" "$W/bin" "$W/implicit"
 touch "$T/IDLE_GPU0_READY"
+# the two-GPU idle flag S2/S3 need: pair_flag [kind] [boot_id, - = none] [age s] [max_age_s] (defaults: a valid one)
+echo test-boot-1 >"$W/boot_id"
+export O2G_BOOT_ID_FILE=$W/boot_id O2G_NOW_EPOCH=2000000000
+pair_flag() {
+    { echo "kind=${1:-pair-idle}"; [ "${2-}" = - ] || echo "boot_id=${2:-test-boot-1}"; echo "created_epoch=$((O2G_NOW_EPOCH - ${3:-60}))"
+      echo "max_age_s=${4:-3600}"; } >"$T/IDLE_PAIR_READY"
+}
+pair_flag
 cat >"$T/tools/gpu-guard.sh" <<'EOF'
 #!/bin/sh
 # watch <dir> <pid>: STUB_GAME_AFTER=<s> plays a game starting that long after the run did
@@ -345,7 +355,7 @@ run --stage=S0 "${common[@]}" --out="$W/idle"
 check "no IDLE_GPU0_READY refused" test $? = 2
 check "no IDLE_GPU0_READY says so" has "$W/run.txt" "refused: $T/IDLE_GPU0_READY does not exist (IDLE_PAIR_READY does not count)"
 check "no IDLE_GPU0_READY: no run folder" test ! -e "$W/idle"
-rm -f "$T/IDLE_PAIR_READY"
+pair_flag
 touch "$T/IDLE_GPU0_READY"
 # the idle-flag tool, when the testing folder has it, decides (not the file alone)
 printf '%s\n' '#!/bin/sh' '[ "$1" = check ] || exit 64' \
@@ -572,6 +582,63 @@ mv "$W/drv-gpu1" "$DRVDIR/0000:07:00.0"
 # two GPUs back: S2 runs again (the rule follows the files; nothing is remembered)
 touch "$T/LAYER_REAL_OK"
 ran two-S2 --stage=S2 "${common[@]}" "${xcb[@]}"
+rm -f "$T/LAYER_REAL_OK"
+
+# ---- the unlock: removing a marker brings the two-GPU stages back, its presence refuses them;
+# the one-GPU stages run either way (each marker on its own, in the same folder, nothing remembered)
+touch "$T/LAYER_REAL_OK"
+for m in GPU1_IN_VM GPU1_VM_ONLY; do
+    touch "$T/$m"
+    for s in S2 S3; do
+        refused "flip-$m-on-$s" "refused: $s needs two GPUs (its twin is on the second): $T/$m exists" --stage=$s "${common[@]}" "${xcb[@]}"
+    done
+    ran "flip-$m-on-S0" --stage=S0 "${common[@]}"
+    ran "flip-$m-on-S1" --stage=S1 "${common[@]}" "${xcb[@]}"
+    rm -f "$T/$m"
+    for s in S2 S3; do
+        ran "flip-$m-off-$s" --stage=$s "${common[@]}" "${xcb[@]}"
+        check "one GPU flip-$m-off-$s: the probe has the real-twin switch" has "$STUB_OUT/probe.env" "^O2G_LAYER_REAL_OK_FILE=$T/LAYER_REAL_OK$"
+    done
+    ran "flip-$m-off-S1" --stage=S1 "${common[@]}" "${xcb[@]}"
+    check "one GPU flip-$m-off-S1: the probe still on GPU0" has "$STUB_OUT/probe.args" "^--pci=0000:01:00.0$"
+done
+# both markers: the first one named
+touch "$T/GPU1_IN_VM" "$T/GPU1_VM_ONLY"
+refused flip-both-S3 "refused: S3 needs two GPUs (its twin is on the second): $T/GPU1_IN_VM exists" --stage=S3 "${common[@]}" "${xcb[@]}"
+rm -f "$T/GPU1_IN_VM"
+refused flip-left-S3 "refused: S3 needs two GPUs (its twin is on the second): $T/GPU1_VM_ONLY exists" --stage=S3 "${common[@]}" "${xcb[@]}"
+rm -f "$T/GPU1_VM_ONLY"
+
+# ---- the two-GPU idle flag: S2/S3 need IDLE_PAIR_READY of this boot; S0/S1 do not look at it
+pf() {  # pf <case> <why> <pair_flag args...>: S2 and S3 refused, S1 runs
+    local c=$1 why=$2; shift 2
+    if [ "$c" = missing ]; then rm -f "$T/IDLE_PAIR_READY"; else pair_flag "$@"; fi
+    refused "pair-$c-S2" "refused: S2 needs the two-GPU idle flag: $T/IDLE_PAIR_READY $why" --stage=S2 "${common[@]}" "${xcb[@]}"
+    refused "pair-$c-S3" "refused: S3 needs the two-GPU idle flag: $T/IDLE_PAIR_READY $why" --stage=S3 "${common[@]}" "${xcb[@]}"
+    ran "pair-$c-S1" --stage=S1 "${common[@]}" "${xcb[@]}"
+}
+pf missing "does not exist"
+pf single "is the single-GPU idle flag's copy (kind=single-gpu-idle), not a two-GPU one" single-gpu-idle
+pf noboot "names no boot_id (an old two-GPU flag)" pair-idle -
+printf '2026-12-06T00:59:10\n' >"$T/IDLE_PAIR_READY"   # the old idle-watch flag: a timestamp only
+refused pair-oldwatch-S2 "refused: S2 needs the two-GPU idle flag: $T/IDLE_PAIR_READY names no boot_id" --stage=S2 "${common[@]}" "${xcb[@]}"
+pf otherboot "is from another boot (boot_id=test-boot-0)" pair-idle test-boot-0
+pf old "is 3601 s old (more than its max_age_s 3600)" pair-idle "" 3601
+pf oldshort "is 61 s old (more than its max_age_s 60)" pair-idle "" 61 60
+{ echo kind=pair-idle; echo boot_id=test-boot-1; echo max_age_s=3600; } >"$T/IDLE_PAIR_READY"
+refused pair-nocreated-S2 "refused: S2 needs the two-GPU idle flag: $T/IDLE_PAIR_READY has no created_epoch" --stage=S2 "${common[@]}" "${xcb[@]}"
+pair_flag pair-idle "" 3600
+ran pair-edge-S2 --stage=S2 "${common[@]}" "${xcb[@]}"
+pair_flag
+ran pair-ok-S3 --stage=S3 "${common[@]}" "${xcb[@]}"
+"${clean_env[@]}" "$script" --stage=S3 "${common[@]}" "${xcb[@]}" --out="$W/pair-dry" --dry-run >"$W/pair-dry.txt" 2>&1
+check "pair dry S3: names the flag" grep -qF "two-GPU idle flag (S3): $T/IDLE_PAIR_READY a two-GPU flag of this boot" "$W/pair-dry.txt"
+check "pair dry S3: valid, nothing refused" lacks "$W/pair-dry.txt" "a real run would be refused"
+pair_flag single-gpu-idle
+"${clean_env[@]}" "$script" --stage=S3 "${common[@]}" "${xcb[@]}" --out="$W/pair-dry" --dry-run >"$W/pair-dry.txt" 2>&1
+check "pair dry S3 single flag: says a run is refused" grep -qF "now: S3: $T/IDLE_PAIR_READY is the single-GPU idle flag's copy" "$W/pair-dry.txt"
+check "pair dry S3: writes nothing" test ! -e "$W/pair-dry"
+pair_flag
 rm -f "$T/LAYER_REAL_OK"
 
 # ---- the single-GPU refusal script, when the testing folder has one: asked first, its no kept

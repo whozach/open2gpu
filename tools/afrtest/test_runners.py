@@ -300,6 +300,22 @@ run probe single --gpu gpu1 --steps 10 --frames 20 --warmup 2
         e.reset()
         r = e.run(P1 + [out("p1-after-vm")])
         check(r.rc == 0 and len(r.bench_runs) == 1, f"run_p1b_common after the file is gone: runs, {r.describe()}")
+        # the unlock: each marker refuses both runners; removing it (same folder, nothing remembered) runs them again
+        for name, path in (("GPU1_IN_VM", e.in_vm), ("GPU1_VM_ONLY", e.vm_only)):
+            e.reset(vm=path)
+            r = e.run(P1 + [out(f"p1-flip-{name}")])
+            refused(e, r, f"run_p1b_common while {name} exists (flip)")
+            r = e.run(F5 + [out(f"f5-flip-{name}")], {"SPLITS": "1:1"})
+            refused(e, r, f"run_f5.sh while {name} exists (flip)")
+            check(f"{name} exists" in r.out and not os.path.exists(out(f"f5-flip-{name}")),
+                  f"run_f5.sh while {name} exists (flip): names it, no run folder")
+            os.remove(path)
+            r = e.run(P1 + [out(f"p1-flip-{name}-off")])
+            check(r.rc == 0 and len(r.bench_runs) == 1 and r.nvml_total() == 0,
+                  f"run_p1b_common after {name} is removed: runs, still no NVML (GPU_SAMPLING none), {r.describe()}")
+            r = e.run(F5 + [out(f"f5-flip-{name}-off")], {"SPLITS": "1:1"})
+            check(r.rc == 0 and len(r.bench_runs) >= 1 and len(r.guard) >= 2 and r.nvml_total() == 0,
+                  f"run_f5.sh after {name} is removed: runs with the guard, no NVML, {r.describe()}")
 
         # --- run-afr-compare.sh
         e.reset()

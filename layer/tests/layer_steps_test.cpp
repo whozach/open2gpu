@@ -2042,6 +2042,33 @@ void testFormats() {
     expectNoTwin("real build, GPU1_VM_ONLY after a run", "GPU1_VM_ONLY exists next to the OK file");
     unlink((okd.dir + "/GPU1_VM_ONLY").c_str());
 
+    // the unlock: once a marker is removed the next vkCreateDevice makes the
+    // twin again (nothing remembered); both markers: the first one is named,
+    // and the twin waits for the second to go too
+    for (const char* m : {"GPU1_IN_VM", "GPU1_VM_ONLY"}) {
+        OkDir::touch(okd.dir + "/" + m);
+        expectNoTwin((std::string("real build, ") + m + " before the unlock").c_str(),
+                     (std::string(m) + " exists next to the OK file").c_str());
+        unlink((okd.dir + "/" + m).c_str());
+        gTest = std::string("twin: real build, ") + m + " removed";
+        setEnv("1", "1");
+        info = {};
+        v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+        CHECK(v.createDevice == VK_SUCCESS && info.twinCreated == 1 && info.twinLive == 1);
+        CHECK(contains(info.twinNote, "twin created on GPU index 1"));
+    }
+    OkDir::touch(okd.dir + "/GPU1_IN_VM");
+    OkDir::touch(okd.dir + "/GPU1_VM_ONLY");
+    expectNoTwin("real build, both markers", "GPU1_IN_VM exists next to the OK file");
+    unlink((okd.dir + "/GPU1_IN_VM").c_str());
+    expectNoTwin("real build, GPU1_VM_ONLY left", "GPU1_VM_ONLY exists next to the OK file");
+    unlink((okd.dir + "/GPU1_VM_ONLY").c_str());
+    gTest = "twin: real build, both markers removed";
+    setEnv("1", "1");
+    info = {};
+    v = play(true, "Game", 4, [&](VkInstance, VkDevice d, VkQueue) { info = infoOf(d); });
+    CHECK(info.twinCreated == 1 && info.twinLive == 1);
+
     // the test driver: no switch needed
     E.vendor = fake::kTestVendor;
     setRealEnv(nullptr, nullptr);

@@ -58,7 +58,9 @@ the copies end if one appears), `--csv` (default `copyin.csv` next to `--out`). 
 `copyin.csv` (`rep,size_bytes,copy_ms,cpu_ms,gen_at_submit,gen_after_copy,checked,bad_bytes`;
 `copy_ms` from GPU timestamps, the copy alone). No NVML call. Run it on the
 real GPU only through `run-copyin.sh` (guard before and after, refuses
-while `GPU_STOP` exists or without `IDLE_PAIR_READY`; `--dry-run` prints
+while `GPU_STOP` exists or without a two-GPU idle flag `IDLE_PAIR_READY` of
+this boot (not the single-GPU flag's copy, at most `max_age_s` old;
+`docs/gpu1-unlock-impact.md`); `--dry-run` prints
 what it would do). Fewer than two GPUs visible is a refusal (exit 2).
 `run-copyin.sh` also refuses (exit 2, nothing started, no run folder) while
 `GPU1_IN_VM` or `GPU1_VM_ONLY` exists in the testing folder or fewer than

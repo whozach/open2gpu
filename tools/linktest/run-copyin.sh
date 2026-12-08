@@ -26,8 +26,11 @@
 #   folder: <testing-dir>/GPU_STOP is never written.
 #
 # Rules this script keeps:
-# - Nothing starts while <testing-dir>/GPU_STOP exists or without
-#   <testing-dir>/IDLE_PAIR_READY; linktest also gets
+# - Nothing starts while <testing-dir>/GPU_STOP exists or without a
+#   two-GPU idle flag <testing-dir>/IDLE_PAIR_READY of this boot: not the
+#   single-GPU flag's copy (kind=single-gpu-idle), its boot_id this boot's
+#   (/proc/sys/kernel/random/boot_id), no older than its max_age_s (default
+#   3600) by its created_epoch; linktest also gets
 #   --stop-file=<testing-dir>/GPU_STOP,<testing-dir>/GPU1_IN_VM (it refuses
 #   before opening Vulkan, and ends the copies if either file appears).
 # - GPU1 only: the run copies into the second GPU, so nothing starts (exit 2,
@@ -103,6 +106,25 @@ nvidia_gpus() {
     done
     echo "$n"
 }
+# Why <testing-dir>/IDLE_PAIR_READY does not show both GPUs idle in this boot ("" when it does).
+# It must exist, not be the single-GPU flag's copy (kind=single-gpu-idle), name this boot's
+# boot_id and be younger than its max_age_s (default 3600 s) by its created_epoch. Reads files only.
+pair_flag_why() {
+    local f=$T/IDLE_PAIR_READY kind boot now created max
+    [ -e "$f" ] || { echo "$f does not exist"; return; }
+    kind=$(sed -n 's/^kind=//p' "$f" | head -n 1)
+    [ "$kind" != single-gpu-idle ] || { echo "$f is the single-GPU idle flag's copy (kind=single-gpu-idle), not a two-GPU one"; return; }
+    boot=$(sed -n 's/^boot_id=//p' "$f" | head -n 1)
+    [ -n "$boot" ] || { echo "$f names no boot_id (an old two-GPU flag)"; return; }
+    [ "$boot" = "$(cat "${O2G_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)" ] \
+        || { echo "$f is from another boot (boot_id=$boot)"; return; }
+    created=$(sed -n 's/^created_epoch=//p' "$f" | head -n 1)
+    max=$(sed -n 's/^max_age_s=//p' "$f" | head -n 1)
+    case $created in ''|*[!0-9]*) echo "$f has no created_epoch"; return ;; esac
+    case $max in ''|*[!0-9]*) max=3600 ;; esac
+    now=${O2G_NOW_EPOCH:-$(date +%s)}
+    [ $((now - created)) -le "$max" ] || echo "$f is $((now - created)) s old (more than its max_age_s $max)"
+}
 # Why the second GPU cannot be used now ("" when it can).
 no_gpu1() {
     if [ -e "$T/GPU1_IN_VM" ]; then echo "$T/GPU1_IN_VM exists (the second GPU is in a virtual machine)"; return; fi
@@ -137,11 +159,12 @@ if [ "$dry" = 1 ]; then
     echo "# run-copyin (dry run: nothing is started or written)"
     echo "run folder: $out"
     echo "testing dir: $T"
-    echo "preconditions: $T/IDLE_PAIR_READY exists, $T/GPU_STOP absent, $T/GPU1_IN_VM and $T/GPU1_VM_ONLY absent, two GPUs on the nvidia driver"
+    echo "preconditions: $T/IDLE_PAIR_READY a two-GPU flag of this boot within its max_age_s, $T/GPU_STOP absent, $T/GPU1_IN_VM and $T/GPU1_VM_ONLY absent, two GPUs on the nvidia driver"
     if [ -e "$T/GPU_STOP" ]; then echo "now: $T/GPU_STOP exists: a real run would be refused"; fi
     why=$(no_gpu1)
     if [ -n "$why" ]; then echo "now: $why: a real run would be refused"; fi
-    if [ ! -e "$T/IDLE_PAIR_READY" ]; then echo "now: $T/IDLE_PAIR_READY missing: a real run would be refused"; fi
+    why=$(pair_flag_why)
+    if [ -n "$why" ]; then echo "now: $why: a real run would be refused"; fi
     echo "guard env: GPUS=${GPUS-<unset>} PORTS=${PORTS-<unset>} MAX_COR=${MAX_COR-<unset>} GUARD_NVML=${GUARD_NVML-<unset>} GUARD_NVML_GAP=${GUARD_NVML_GAP-<unset>}"
     echo "linktest: $lt sha256 ${lt_sha:-(no file)}"
     echo "guard pre: $T/tools/gpu-guard.sh pre $out (printed text also -> $out/guard.txt)"
@@ -154,7 +177,8 @@ if [ "$dry" = 1 ]; then
     exit 0
 fi
 
-[ -e "$T/IDLE_PAIR_READY" ] || die "refused: $T/IDLE_PAIR_READY does not exist"
+why=$(pair_flag_why)
+[ -z "$why" ] || die "refused: $why"
 [ ! -e "$T/GPU_STOP" ] || die "refused: $T/GPU_STOP exists"
 why=$(no_gpu1)
 [ -z "$why" ] || die "refused: $why"

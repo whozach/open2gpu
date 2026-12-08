@@ -131,7 +131,9 @@ run-stage.sh --stage=S0|S1|S2|S3 --testing-dir=<dir> --probe=<o2g_layer_probe>
   without a valid single-GPU idle flag (`<testing dir>/tools/idle-flag.sh
   check` when that tool is there, else `<testing dir>/IDLE_GPU0_READY`; the
   old two-GPU `IDLE_PAIR_READY` does not count), or for S2/S3 without the OK
-  file. A run the guard marks invalid (`guard.invalid`) ends with exit 1 and
+  file or without a two-GPU idle flag of this boot (`IDLE_PAIR_READY`: not
+  the single-GPU flag's copy, its `boot_id` this boot's, at most `max_age_s`
+  old; `docs/gpu1-unlock-impact.md`). A run the guard marks invalid (`guard.invalid`) ends with exit 1 and
   `invalid=` in `run.log`.
 - One GPU: while `<testing dir>/GPU1_IN_VM` (the second GPU handed to a
   virtual machine) or `<testing dir>/GPU1_VM_ONLY` exists, or when fewer

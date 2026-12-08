@@ -75,7 +75,10 @@
 # - Nothing starts while <testing-dir>/GPU_STOP exists or without a valid
 #   single-GPU idle flag: <testing-dir>/tools/idle-flag.sh check (exit 0)
 #   when that tool is there, else <testing-dir>/IDLE_GPU0_READY must exist
-#   (the old two-GPU IDLE_PAIR_READY does not count). The guard
+#   (the old two-GPU IDLE_PAIR_READY does not count). S2 and S3 (the twin
+#   is on GPU1) also need the two-GPU idle flag <testing-dir>/IDLE_PAIR_READY
+#   of this boot: not the single-GPU flag's copy (kind=single-gpu-idle), its
+#   boot_id this boot's, no older than its max_age_s (default 3600). The guard
 #   (<testing-dir>/tools/gpu-guard.sh) runs before and after, with the
 #   caller's GPUS/PORTS/MAX_COR/GUARD_NVML.
 # - A run the guard marks invalid (guard.invalid in the run folder: a game,
@@ -106,6 +109,25 @@ nvidia_gpus() {
         [ -e "$e" ] && n=$((n + 1))
     done
     echo "$n"
+}
+# Why <testing-dir>/IDLE_PAIR_READY does not show both GPUs idle in this boot ("" when it does).
+# It must exist, not be the single-GPU flag's copy (kind=single-gpu-idle), name this boot's
+# boot_id and be younger than its max_age_s (default 3600 s) by its created_epoch. Reads files only.
+pair_flag_why() {
+    local f=$T/IDLE_PAIR_READY kind boot now created max
+    [ -e "$f" ] || { echo "$f does not exist"; return; }
+    kind=$(sed -n 's/^kind=//p' "$f" | head -n 1)
+    [ "$kind" != single-gpu-idle ] || { echo "$f is the single-GPU idle flag's copy (kind=single-gpu-idle), not a two-GPU one"; return; }
+    boot=$(sed -n 's/^boot_id=//p' "$f" | head -n 1)
+    [ -n "$boot" ] || { echo "$f names no boot_id (an old two-GPU flag)"; return; }
+    [ "$boot" = "$(cat "${O2G_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)" ] \
+        || { echo "$f is from another boot (boot_id=$boot)"; return; }
+    created=$(sed -n 's/^created_epoch=//p' "$f" | head -n 1)
+    max=$(sed -n 's/^max_age_s=//p' "$f" | head -n 1)
+    case $created in ''|*[!0-9]*) echo "$f has no created_epoch"; return ;; esac
+    case $max in ''|*[!0-9]*) max=3600 ;; esac
+    now=${O2G_NOW_EPOCH:-$(date +%s)}
+    [ $((now - created)) -le "$max" ] || echo "$f is $((now - created)) s old (more than its max_age_s $max)"
 }
 # Why the second GPU cannot be used now ("" when it can).
 no_gpu1() {
@@ -310,6 +332,10 @@ if [ "$dry" = 1 ]; then
     echo "run folder: $out"
     echo "testing dir: $T"
     echo "preconditions: $T/GPU_STOP absent; idle flag: $T/tools/idle-flag.sh check (else $T/IDLE_GPU0_READY exists; IDLE_PAIR_READY does not count)"
+    case $stage in S2|S3)
+        echo "two-GPU idle flag ($stage): $T/IDLE_PAIR_READY a two-GPU flag of this boot within its max_age_s"
+        why=$(pair_flag_why); [ -z "$why" ] || echo "now: $stage: $why: a real run would be refused" ;;
+    esac
     echo "second GPU ($G1ADDR): $(why=$(no_gpu1); echo "${why:-usable (two GPUs on the nvidia driver, no GPU1_IN_VM or GPU1_VM_ONLY)}")"
     why=$(single_gpu_refusal)
     [ -z "$why" ] || echo "now: $why: a real run would be refused"
@@ -363,7 +389,9 @@ else
     [ -e "$T/IDLE_GPU0_READY" ] || die "refused: $T/IDLE_GPU0_READY does not exist (IDLE_PAIR_READY does not count)"
 fi
 case $stage in
-    S2|S3) [ -f "$okfile" ] || die "refused: $stage needs the real-twin OK file $okfile" ;;
+    S2|S3) [ -f "$okfile" ] || die "refused: $stage needs the real-twin OK file $okfile"
+           why=$(pair_flag_why)   # its twin is on GPU1: both GPUs idle in this boot, not GPU0 alone
+           [ -z "$why" ] || die "refused: $stage needs the two-GPU idle flag: $why" ;;
 esac
 if [ "$surface" = xcb ]; then command -v "$gamescope" >/dev/null || die "gamescope not found: $gamescope"; fi
 [ -x "$probe" ] || die "probe not executable: $probe"
