@@ -56,6 +56,11 @@ add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_re
 add_test(NAME afrtest_report_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
   python3 ${CMAKE_CURRENT_SOURCE_DIR}/report_mutants.py)
 set_tests_properties(afrtest_report_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 1800)
+# D3D12 runs: VKD3D_CONFIG=no_descriptor_heap in both arms and the descriptor path each arm used (tools/d3d12run).
+add_test(NAME d3d12run_vkd3d_info COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d12run/test_vkd3d_info.py)
+add_test(NAME d3d12run_vkd3d_info_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
+  python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d12run/test_vkd3d_info.py --mutants-only)
+set_tests_properties(d3d12run_vkd3d_info_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 600)
 add_test(NAME afrtest_docs COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_docs.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_frame_columns COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_frame_columns.py)
 add_test(NAME afrtest_reader_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_reader_fuzz.py --cases 120)
