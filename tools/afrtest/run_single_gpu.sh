@@ -23,7 +23,9 @@
 # GPU1 mode (runbook v8 A2): "single" while T/GPU1_VM_ONLY or T/GPU1_IN_VM exists, else "pair" (the guard's own
 #   rule). At the start (before the slot) the idle flag of that mode must pass: idle-flag.sh check (single,
 #   IDLE_GPU0_READY) or check-pair (pair, IDLE_PAIR_READY); a series folder whose runs carry another GPU1 tag is
-#   refused (exit 3: a new tag is a new series). After each guard pre, its guard.gpu_mode must name the same mode
+#   refused (exit 3: a new tag is a new series). In pair mode T/GPU1_TOUCH_OK must also hold the line
+#   boot_id=<this boot> (the first light GPU1 touch passed in this boot; boot id from O2G_BOOT_ID_FILE, default
+#   /proc/sys/kernel/random/boot_id; unreadable or not of this boot: exit 2, nothing started). After each guard pre, its guard.gpu_mode must name the same mode
 #   (missing, unknown or changed: the series stops, exit 3). run-meta.json records gpu1_present (pair = yes) and
 #   gpu1_state (idle-unpolled | vm-only-vfio), and after the run device_pci and device_name, read from the run's
 #   app/summary.json (gpus[0]) and its "device 0:" line; a device other than O2G_GPU0_PCI, the two disagreeing,
@@ -96,6 +98,13 @@ MODE=pair; [ ! -e "$T/GPU1_VM_ONLY" ] && [ ! -e "$T/GPU1_IN_VM" ] || MODE=single
 tag_of() { [ "$1" = pair ] && echo "yes idle-unpolled" || echo "no vm-only-vfio"; }   # mode -> gpu1_present gpu1_state
 read -r GPU1_PRESENT GPU1_STATE <<<"$(tag_of "$MODE")"
 IDLE_CMD=$([ "$MODE" = pair ] && echo check-pair || echo check)
+touch_why() {   # pair mode: why GPU1_TOUCH_OK does not count for this boot ('' = it does)
+  [ "$MODE" = pair ] || return 0
+  local cur; cur=$(head -c 100 "${O2G_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null | head -1)
+  [[ $cur =~ ^[0-9a-f-]{8,64}$ ]] || { echo "the boot id is unreadable (fail closed)"; return 0; }
+  [ -f "$T/GPU1_TOUCH_OK" ] || { echo "no $T/GPU1_TOUCH_OK (the first light GPU1 touch has not passed)"; return 0; }
+  grep -qx "boot_id=$cur" "$T/GPU1_TOUCH_OK" || echo "$T/GPU1_TOUCH_OK is not of this boot (boot_id=$cur)"
+}
 series_tag() {   # the GPU1 tags of the runs already in SERIES (any cost and stage), one per line
   python3 -I - "$OUT" <<'PYEOF'
 import glob, json, os, sys
@@ -140,6 +149,7 @@ if [ "$DRY" = 1 ]; then
   [ "$prerun_missing" = 0 ] || echo "WOULD REFUSE (exit 2): a timing stage needs O2G_PRERUN (the quiet gate before every run)"
   echo "GPU1 mode $MODE (gpu1_present $GPU1_PRESENT, gpu1_state $GPU1_STATE); device pin $GPU0_PCI"
   echo "idle flag: $T/tools/idle-flag.sh $IDLE_CMD (not called in a dry run; a refusal is exit 2)"
+  tw=$(touch_why); [ -z "$tw" ] || echo "WOULD REFUSE (exit 2): GPU1 touch: $tw"
   for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do [ -n "${!v:-}" ] || echo "WOULD STOP (exit 3): $v is not set"; done
   [ -x "$B" ] || echo "WOULD STOP (exit 3): $B is not executable"
   for s in $STAGES; do
@@ -200,6 +210,7 @@ print(h.hexdigest())
 EOF
 )
 
+tw=$(touch_why); [ -z "$tw" ] || { echo "REFUSED: GPU1 mode pair needs GPU1_TOUCH_OK of this boot: $tw; nothing started"; exit 2; }
 irc=0; iout=$("$T/tools/idle-flag.sh" "$IDLE_CMD" 2>&1) || irc=$?
 [ "$irc" = 0 ] || { echo "REFUSED: idle flag ($IDLE_CMD, GPU1 mode $MODE, rc $irc): $iout; nothing started"; exit 2; }
 

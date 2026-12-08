@@ -21,6 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FAKES = os.path.join(HERE, "single_fakes")
 
 
+FAKE_BOOT = "0f0f0f0f-1111-2222-3333-444444444444"
+
+
 def fake_testing(tmp):
     """A testing folder with the fake team tools and a layer folder with one manifest."""
     t = os.path.join(tmp, "testing")
@@ -32,13 +35,18 @@ def fake_testing(tmp):
                 '"library_path": "./libVkLayer_open2gpu_afr.so"}}\n')
     with open(os.path.join(layer, "libVkLayer_open2gpu_afr.so"), "w") as f:
         f.write("SIMULATED layer library stand-in\n")
+    with open(os.path.join(tmp, "boot_id"), "w") as f:   # a fake boot id (O2G_BOOT_ID_FILE) and its first-touch file
+        f.write(FAKE_BOOT + "\n")
+    with open(os.path.join(t, "GPU1_TOUCH_OK"), "w") as f:
+        f.write(f"boot_id={FAKE_BOOT}\n")
     return t, layer
 
 
 def runner_env(t, layer, sim, **extra):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("O2G_", "VK_", "OPEN2GPU_", "DISABLE_OPEN2GPU", "GPU_SAMPLING", "GUARD_"))}
-    env.update({"O2G_TESTING": t, "O2G_SLOT_OWNER": "rehearsal", "O2G_LAYER_PATH": layer,
+    env.update({"O2G_BOOT_ID_FILE": os.path.join(os.path.dirname(t), "boot_id"),
+                "O2G_TESTING": t, "O2G_SLOT_OWNER": "rehearsal", "O2G_LAYER_PATH": layer,
                 "O2G_AFRTEST": os.path.join(FAKES, "afrtest"), "O2G_FAKE_SIMRUN": sim, "O2G_FAKE_T": t,
                 "IDLE_GAP": "0", "O2G_PRERUN": "true",   # stands for the quiet gate (run-queue.sh --quiet)
                 "VK_DRIVER_FILES": "/nonexistent/none.json", "VK_ICD_FILENAMES": "/nonexistent/none.json"})

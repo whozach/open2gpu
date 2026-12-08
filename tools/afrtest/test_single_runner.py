@@ -243,6 +243,31 @@ def tests(sim):
         check(rc == 0 and b.calls[0] == "idle check" and m["gpu1_present"] == "no" and m["gpu1_state"] == "vm-only-vfio"
               and m["gpu_mode"] == "single", f"single mode: idle check, run-meta gpu1_present no, vm-only-vfio (exit {rc})")
 
+        # --- runbook v8: pair mode needs the first GPU1 touch of this boot (GPU1_TOUCH_OK boot_id=<this boot>)
+        for what, change in (("no GPU1_TOUCH_OK", lambda b: os.remove(os.path.join(b.t, "GPU1_TOUCH_OK"))),
+                             ("GPU1_TOUCH_OK of another boot", lambda b: b.touch("GPU1_TOUCH_OK", "boot_id=OTHER\n")),
+                             ("GPU1_TOUCH_OK naming this boot only in a longer line",
+                              lambda b: b.touch("GPU1_TOUCH_OK", f"boot_id={single_rehearsal.FAKE_BOOT} not\n")),
+                             ("an unreadable boot id (and a touch file with an empty boot_id line)",
+                              lambda b: (open(os.path.join(b.dir, "boot_id"), "w").close(),
+                                         b.touch("GPU1_TOUCH_OK", "boot_id=\n")))):
+            b = box()
+            change(b)
+            rc = b.run("--cost", "12ms", "--stage", "g3")
+            why = "the boot id is unreadable" if "unreadable" in what else "needs GPU1_TOUCH_OK of this boot"
+            check(rc == 2 and not b.calls and "needs GPU1_TOUCH_OK of this boot" in b.out and why in b.out,
+                  f"pair mode, {what}: refused, nothing called (exit {rc})")
+        b = box()
+        os.remove(os.path.join(b.t, "GPU1_TOUCH_OK"))
+        b.touch("GPU1_VM_ONLY")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 0, f"single mode needs no GPU1_TOUCH_OK (exit {rc})")
+        b = box()
+        os.remove(os.path.join(b.t, "GPU1_TOUCH_OK"))
+        rc = b.run("--cost", "12ms", "--stage", "g3", "--dry-run")
+        check(rc == 0 and not b.calls and "WOULD REFUSE (exit 2): GPU1 touch: no " in b.out,
+              "dry run names the missing GPU1_TOUCH_OK")
+
         # --- runbook v8: the GPU1 tag (guard.gpu_mode) and the device pin
         b = box()
         rc = b.run("--cost", "12ms", "--stage", "g3")
@@ -491,6 +516,11 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ('O2G_GPU0_PCI ignored', 'GPU0_PCI=${O2G_GPU0_PCI:-0000:01:00.0}', 'GPU0_PCI=0000:01:00.0'),
     ('pin format unchecked', '[[ $GPU0_PCI =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]$ ]] ||', 'true ||'),
     ('pin on GPU1 accepted', 'case $GPU0_PCI in 0000:07:00.*) echo "REFUSED', 'case $GPU0_PCI in 0000:99:00.*) echo "REFUSED'),
+    ('GPU1_TOUCH_OK not required', 'tw=$(touch_why); [ -z "$tw" ] || { echo "REFUSED: GPU1 mode pair needs', 'tw=; [ -z "$tw" ] || { echo "REFUSED: GPU1 mode pair needs'),
+    ('GPU1_TOUCH_OK of any boot', 'grep -qx "boot_id=$cur" "$T/GPU1_TOUCH_OK" ||', 'grep -q "boot_id=" "$T/GPU1_TOUCH_OK" ||'),
+    ('GPU1_TOUCH_OK matched inside a line', 'grep -qx "boot_id=$cur" "$T/GPU1_TOUCH_OK" ||', 'grep -q "boot_id=$cur" "$T/GPU1_TOUCH_OK" ||'),
+    ('an unreadable boot id accepted', '[[ $cur =~ ^[0-9a-f-]{8,64}$ ]] || { echo "the boot id is unreadable (fail closed)"; return 0; }', ':'),
+    ('GPU1_TOUCH_OK required in single mode too', '  [ "$MODE" = pair ] || return 0\n  local cur;', '  local cur;'),
 ]
 
 
