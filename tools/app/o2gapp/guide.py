@@ -11,7 +11,6 @@ Read-only and GPU-free: files and sysfs only, no program started, no NVML, no GP
   - render build, Wine, guard: the Settings checks.
 What it cannot know without running something on the GPUs says "not measured".
 """
-import os
 from pathlib import Path
 
 from . import checks, doctor, fileio, profiles
@@ -47,9 +46,9 @@ def _width(w):
 def link_of(sys_pci, addr):
     """The link a card hangs on, read from its upstream port (the parent bridge in sysfs).
     {port, now_gen, now_width, max_gen, max_width}; None values when sysfs has no such file."""
-    dev = Path(os.path.realpath(Path(sys_pci, addr)))
+    dev = fileio.resolve(Path(sys_pci, addr))
     port = dev.parent
-    if not (port / "class").exists():            # no PCI bridge above it (or not a sysfs tree)
+    if not fileio.exists(port / "class"):            # no PCI bridge above it (or not a sysfs tree)
         return {"port": "", "now_gen": None, "now_width": None, "max_gen": None, "max_width": None}
     return {"port": port.name,
             "now_gen": _gen(_rd(port / "current_link_speed")), "now_width": _width(_rd(port / "current_link_width")),

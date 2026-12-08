@@ -3,7 +3,6 @@
 (no program is started, no GPU or driver call: the second GPU is looked up in sysfs)."""
 import os
 import re
-import shutil
 from pathlib import Path
 
 from . import fileio, launcher, profiles
@@ -14,8 +13,7 @@ PCI_RX = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
 
 
 def _exe(path):
-    p = Path(path).expanduser()
-    return p.is_file() and os.access(p, os.X_OK)
+    return fileio.can_run(fileio.expand(path))
 
 
 def check_settings(s, sys_pci=None):
@@ -26,7 +24,7 @@ def check_settings(s, sys_pci=None):
     if not d:
         out["dxvk_dlls"] = (INFO, t("check.dlls_unset"))
     else:
-        miss = [n for n in ("d3d11.dll", "dxgi.dll") if not (Path(d).expanduser() / n).is_file()]
+        miss = [n for n in ("d3d11.dll", "dxgi.dll") if not fileio.is_file(fileio.expand(d) / n)]
         out["dxvk_dlls"] = (ERROR, t("check.dlls_missing", files=", ".join(miss))) if miss else (OK, t("check.dlls_ok"))
     w = (s.wine or "").strip()
     if not w:
@@ -37,9 +35,9 @@ def check_settings(s, sys_pci=None):
     if not x:
         out["smoke_exe"] = (INFO, t("check.smoke_unset"))
     else:
-        out["smoke_exe"] = (OK, t("check.found")) if Path(x).expanduser().is_file() else (ERROR, t("check.file_missing"))
+        out["smoke_exe"] = (OK, t("check.found")) if fileio.is_file(fileio.expand(x)) else (ERROR, t("check.file_missing"))
     g = (s.gamescope or "").strip() or "gamescope"
-    found = shutil.which(g) if "/" not in g else (str(Path(g).expanduser()) if _exe(g) else None)
+    found = fileio.which(g) if "/" not in g else (str(fileio.expand(g)) if _exe(g) else None)
     out["gamescope"] = (OK, t("check.gamescope_found", path=found)) if found else (WARN, t("check.gamescope_missing"))
     mode = (s.gpu_mode or "two").strip()
     if mode not in profiles.GPU_MODES:
@@ -55,7 +53,7 @@ def check_settings(s, sys_pci=None):
         out["gpu1_pci"] = (INFO, t("check.gpu1_auto"))
     elif not PCI_RX.match(pci):
         out["gpu1_pci"] = (ERROR, t("check.gpu1_form"))
-    elif not Path(sys_pci, pci.lower()).exists():
+    elif not fileio.exists(Path(sys_pci, pci.lower())):
         out["gpu1_pci"] = (ERROR, t("check.gpu1_absent"))
     else:
         out["gpu1_pci"] = (OK, t("check.gpu1_ok"))

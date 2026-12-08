@@ -10,8 +10,15 @@ read_text_safe() reads a small text file and says why it could not (missing, not
 open_regular(), read_head() and read_tail() read only regular files and never wait: a pipe, a device or a socket
 put where a file should be (by mistake, or as a link) is refused at once instead of hanging the app.
 marker_set() says whether a marker (GPU_STOP, GPU1_IN_VM, GPU1_VM_ONLY) is set, failing closed.
+
+The path probes (stat_of, exists, is_file, is_dir, is_link, can_run, listdir, glob, resolve, expand, which,
+free_bytes) never raise: a name that is too long, a link loop, a folder that may not be read, a file where a
+folder should be, a NUL in the name or a home folder that cannot be found all answer "not there" (None, False,
+[]). Path.is_file() and friends do not do that on every Python version (3.12 raises for a name over 255 bytes
+or a folder that may not be read), so the app's own code uses these instead.
 """
 import os
+import shutil
 import stat
 import tempfile
 import time
@@ -147,10 +154,99 @@ def marker_set(path):
         return True
 
 
+PROBE_ERRORS = (OSError, ValueError)          # ValueError: a NUL in the name
+
+
+def stat_of(path, follow=True):
+    """os.stat (os.lstat with follow=False) of `path`, or None when it cannot be looked at for any reason."""
+    try:
+        return os.stat(path) if follow else os.lstat(path)
+    except PROBE_ERRORS:
+        return None
+
+
+def exists(path):
+    return stat_of(path) is not None
+
+
+def is_file(path):
+    st = stat_of(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def is_dir(path):
+    st = stat_of(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def is_link(path):
+    st = stat_of(path, follow=False)
+    return st is not None and stat.S_ISLNK(st.st_mode)
+
+
+def can_run(path):
+    """A regular file this user may run."""
+    try:
+        return is_file(path) and os.access(path, os.X_OK)
+    except PROBE_ERRORS:
+        return False
+
+
+def listdir(path):
+    """The names in a folder; [] when it cannot be listed."""
+    try:
+        return os.listdir(path)
+    except PROBE_ERRORS:
+        return []
+
+
+def glob(folder, pattern):
+    """Sorted matches of `pattern` in `folder`; [] when the folder cannot be listed."""
+    try:
+        return sorted(Path(folder).glob(pattern))
+    except PROBE_ERRORS:
+        return []
+
+
+def resolve(path):
+    """The absolute path with links followed as far as they go (a loop or an unreadable part stops there)."""
+    try:
+        return Path(os.path.realpath(path))
+    except PROBE_ERRORS:
+        return Path(os.path.abspath(path))
+
+
+def expand(path):
+    """`path` with a leading ~ or ~user replaced; unchanged when that home folder cannot be found."""
+    try:
+        return Path(os.path.expanduser(path))
+    except (RuntimeError, KeyError, *PROBE_ERRORS):
+        return Path(path)
+
+
+def which(name):
+    """shutil.which(name), or None for a name it cannot look up."""
+    try:
+        return shutil.which(name)
+    except PROBE_ERRORS:
+        return None
+
+
+def free_bytes(path):
+    """Free bytes on the disk that holds `path` (or its nearest existing parent), or None."""
+    p = resolve(path)
+    while not exists(p) and p.parent != p:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free
+    except PROBE_ERRORS:
+        return None
+
+
 def read_text_safe(path, limit=1 << 20):
     p = Path(path)
     try:
-        if p.is_dir():
+        if is_dir(p):
             raise Unreadable(t("file.folder"))
         data = read_head(p, limit + 1)
     except Unreadable:

@@ -33,10 +33,11 @@ def log(kind, details):
     f = log_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        if f.exists() and not stat.S_ISREG(f.stat().st_mode):
+        st = fileio.stat_of(f)
+        if st and not stat.S_ISREG(st.st_mode):
             return              # not a file (a pipe, a folder): writing could wait for ever; the log is skipped
-        if f.exists() and f.stat().st_size > LOG_MAX:
-            data = f.read_bytes()[-LOG_MAX // 2:]
+        if st and st.st_size > LOG_MAX:
+            data = fileio.read_tail(f, LOG_MAX // 2)
             cut = data.find(b"\n=== ")
             f.write_bytes(data[cut + 1:] if cut >= 0 else data)
         with open(f, "a", encoding="utf-8") as out:

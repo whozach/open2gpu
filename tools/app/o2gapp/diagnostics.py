@@ -21,6 +21,7 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import sys
 import time
 import zipfile
@@ -181,14 +182,15 @@ class Bundle:
 
     def _guard_files(self, rd):
         lines = []
-        for f in sorted(rd.iterdir()):
-            if not (f.is_file() and f.name.startswith("guard")):
+        for f in sorted(rd / n for n in fileio.listdir(rd)):
+            st = fileio.stat_of(f)
+            if not (st and stat.S_ISREG(st.st_mode) and f.name.startswith("guard")):
                 continue
-            size = f.stat().st_size
+            size = st.st_size
             copied = False
             if size <= GUARD_COPY_MAX:
                 try:
-                    text = f.read_bytes().decode("utf-8")
+                    text = fileio.read_head(f, GUARD_COPY_MAX + 1).decode("utf-8")
                     self.write(f"guard/{f.name}", text)
                     copied = True
                 except (OSError, UnicodeDecodeError):
@@ -208,9 +210,14 @@ def leaks(folder, home=None, user=None, host=None):
     words += [(t("diag.leak_mail"), report.EMAIL_RX), (t("diag.leak_steam"), report.STEAMID_RX)]
     out = []
     for f in sorted(Path(folder).rglob("*")):
-        if not f.is_file():
+        if not fileio.is_file(f):
             continue
-        text = f.read_text(encoding="utf-8", errors="replace")
+        try:
+            with fileio.open_regular(f) as fh:
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            out.append((str(f.relative_to(folder)), t("diag.leak_unreadable")))
+            continue
         for label, rx in words:
             if rx.search(text):
                 out.append((str(f.relative_to(folder)), label))
@@ -226,7 +233,7 @@ def make(out_root=None, zip_it=True, home=None, user=None, host=None,
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = root / f"{brand.APP_ID}-diagnostics-{stamp}"
     n = 2
-    while folder.exists() or folder.with_suffix(".zip").exists():
+    while fileio.stat_of(folder, follow=False) or fileio.stat_of(folder.with_suffix(".zip"), follow=False):
         folder = root / f"{brand.APP_ID}-diagnostics-{stamp}-{n}"
         n += 1
     folder.mkdir(parents=True)
@@ -253,7 +260,7 @@ def make(out_root=None, zip_it=True, home=None, user=None, host=None,
     z = folder.with_suffix(".zip")
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(folder.rglob("*")):
-            if f.is_file():
+            if fileio.is_file(f):
                 zf.write(f, f"{folder.name}/{f.relative_to(folder)}")
     return z
 

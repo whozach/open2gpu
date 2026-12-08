@@ -433,7 +433,7 @@ def load():
     list with the reason (the app keeps running; importing a good file replaces it)."""
     f = file_path()
     out = {"titles": [], "error": "", "file": str(f)}
-    if not f.exists():
+    if not fileio.exists(f):
         return out
     try:
         out["titles"] = read(f)
@@ -490,7 +490,7 @@ def for_profile(p, titles=None):
 def env_for(p):
     """{O2G_TITLE_PROFILES: path} for a two-GPU launch when the app has a valid copy, else {}. Only the path:
     the render build reads the file itself."""
-    if p.enabled and current() and file_path().is_file():
+    if p.enabled and current() and fileio.is_file(file_path()):
         return {ENV: str(file_path())}
     return {}
 
@@ -506,7 +506,7 @@ def summary(titles):
 def preview(path):
     """What importing `path` would do, without writing anything:
     {ok, errors, count, allowed, refused, untested, current}. `current` = how many titles it replaces."""
-    cur = len(load()["titles"]) if file_path().exists() else 0
+    cur = len(load()["titles"]) if fileio.exists(file_path()) else 0
     try:
         got = read(path)
     except ImportError_ as e:
@@ -528,7 +528,7 @@ def import_file(path):
 
 def export_file(dest):
     """Write the app's copy to `dest` (SUFFIX added when it has no .json). Returns the path."""
-    dest = Path(dest).expanduser()
+    dest = fileio.expand(dest)
     if not dest.name.endswith(".json"):
         dest = dest.with_name(dest.name + SUFFIX)
     fileio.atomic_write(dest, text(load()["titles"]))

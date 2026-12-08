@@ -4,12 +4,11 @@
 It needs only Qt and this module, not the Backend (which may be what failed). Save diagnostics works
 here too: the bundle reads files only, and each of its parts is made on its own.
 """
-from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import paths
+from . import fileio, paths
 
 
 class ErrorHelper(QObject):
@@ -30,7 +29,7 @@ class ErrorHelper(QObject):
 
     @Slot(str)
     def openFolder(self, folder):
-        if folder and Path(folder).is_dir():
+        if folder and fileio.is_dir(folder):
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
 

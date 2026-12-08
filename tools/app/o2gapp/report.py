@@ -129,7 +129,7 @@ def _guard_text(rec):
 def _simulated(rec, run_dir):
     """A simulated run (docs/rehearsal.md): "simulated": true in run.json, or a SIMULATED file in the
     run folder (o2g_simrun writes one next to its frame files)."""
-    return rec.get("simulated") is True or (Path(run_dir) / "SIMULATED").exists()
+    return rec.get("simulated") is True or fileio.exists(Path(run_dir) / "SIMULATED")
 
 
 def build(run_dir, scrub=None):
@@ -219,7 +219,7 @@ def build(run_dir, scrub=None):
     L.append(t("rpt.not_kept", fields=", ".join(GPU_FIELDS)))
     L.append("")
 
-    files = sorted(p.name for p in run_dir.iterdir() if p.is_file() and p.name != "report.md")
+    files = sorted(n for n in fileio.listdir(run_dir) if fileio.is_file(run_dir / n) and n != "report.md")
     guard_files = [f for f in files if f.startswith("guard")]
     L += ["## " + t("rpt.h_files"), ""]
     L.append(", ".join(f"`{f}`" for f in files) if files else t("rpt.none"))
@@ -240,9 +240,9 @@ def export(run_dir):
 
 def find_run(ref):
     """A run folder from a run id or a path; None if there is no such run."""
-    p = Path(ref).expanduser()
-    if (p / "run.json").is_file():
+    p = fileio.expand(ref)
+    if fileio.is_file(p / "run.json"):
         return p
     from . import paths
     q = paths.runs_dir() / ref
-    return q if re.match(r"^[\w.-]+$", ref) and (q / "run.json").is_file() else None
+    return q if re.match(r"^[\w.-]+$", ref) and fileio.is_file(q / "run.json") else None

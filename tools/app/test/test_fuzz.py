@@ -10,8 +10,10 @@ import os
 import random
 import re
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from contextlib import contextmanager
@@ -19,12 +21,34 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
+import py312paths                               # noqa: E402
+py312paths.install()
 from test_app import Base, linux_only          # noqa: E402
 from test_unlock_day import CLAIM              # noqa: E402
 
 SEED = 20261208
 ROUNDS = 120
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0     # root reads chmod 000 files: those cases skip
+
+
+def claims(texts, *roots):
+    """Texts that claim a measurement, with the temporary folders' names taken out first: a random temp name
+    such as "tmp9x2" or a TMPDIR like ".../t9x" is no claim."""
+    names = sorted({str(r) for r in roots} | {str(Path(r).resolve()) for r in roots} | {tempfile.gettempdir()},
+                   key=len, reverse=True)
+    out = []
+    for x in texts:
+        for n in names:
+            x = x.replace(n, "<tmp>")
+        if CLAIM.search(x):
+            out.append(x)
+    return out
+
+
+def unlock(p):
+    """chmod 700 again, if the temporary folder is still there (cleanups run after it is removed)."""
+    with contextlib.suppress(OSError):
+        p.chmod(0o700)
 
 
 class Hang(BaseException):
@@ -78,11 +102,13 @@ def mutants(good, rng, n=ROUNDS):
 
 
 class Specials:
-    """Things that are not a plain file, put at `path` (which must not exist)."""
+    """Things that are not a plain file, put at `path` (whatever was there is removed first: a case that failed
+    half-way must not leave a pipe that the next case then writes to and waits on)."""
 
     @staticmethod
     def make(kind, path, root):
         path = Path(path)
+        Specials.clear(path)
         if kind == "fifo":
             os.mkfifo(path)
         elif kind == "dangling":
@@ -93,6 +119,7 @@ class Specials:
             path.symlink_to("/dev/zero")
         elif kind == "fifo_link":
             f = root / f"fifo-{path.name}"
+            Specials.clear(f)
             os.mkfifo(f)
             path.symlink_to(f)
         elif kind == "folder":
@@ -112,13 +139,19 @@ class Specials:
 
     @staticmethod
     def clear(path):
+        """Remove whatever is at `path` (a link itself, not its target); nothing there is fine."""
         p = Path(path)
-        if p.is_symlink() or p.is_file() or (p.exists() and not p.is_dir()):
-            p.unlink()
-        elif p.is_dir():
-            for f in p.iterdir():
-                Specials.clear(f)
+        try:
+            mode = os.lstat(p).st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(mode):
+            p.chmod(0o700)
+            for n in os.listdir(p):
+                Specials.clear(p / n)
             p.rmdir()
+        else:
+            p.unlink()
 
 
 @linux_only("pipes, links to /dev/zero and chmod 000 are POSIX")
@@ -157,7 +190,7 @@ class TestFuzzSettingsAndProfiles(Base):
             profiles.problems(p)
             launcher.plan(p, s, now=time.time())
         texts = [x["text"] for x in g["steps"]] + [r["text"] for r in rows]
-        self.assertEqual([x for x in texts if CLAIM.search(x)], [])
+        self.assertEqual(claims(texts, self.root), [])
         return found
 
     def reset(self):
@@ -180,10 +213,22 @@ class TestFuzzSettingsAndProfiles(Base):
                     self.everything()
 
     def test_values_of_every_type(self):
-        """Each known key set to text with NUL, a number, a list, a table, a date, a huge string."""
+        """Each known key set to text with NUL, a number, a list, a table, a date, a huge string, and paths that
+        cannot be looked at: a name over 255 bytes, a path over 4096 bytes, a home folder that is not there, a
+        file used as a folder, a link loop, a folder that may not be read. None of these depends on the temporary
+        folder's name or length (the long ones are long on their own, the others are relative to `locked`)."""
         from o2gapp import paths, profiles
+        locked = self.root / "locked"
+        locked.mkdir()
+        (locked / "x").write_text("")
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
         weird = ['"a\\u0000b"', "1e309", "-0", "[1, [2]]", "{ a = 1 }", "1979-05-27T07:32:00Z", '"' + "x" * 5000 + '"',
+                 '"/' + "y" * 300 + '/z"', '"' + "/abcdefgh" * 600 + '"', '"~no-such-user-o2g/x"', '"~no-such-user-o2g"',
+                 f'"{paths.settings_file() / "x"}"', f'"{loop}/x"', f'"{locked}/x"', f'"{locked}"',
                  "true", '"../../.."', '"~"', '""']
+        locked.chmod(0)
+        self.addCleanup(unlock, locked)
         skeys = list(profiles.Settings().to_dict())
         pkeys = list(profiles.Profile().to_dict())
         for target, keys in ((paths.settings_file(), skeys), (self.pfile, pkeys)):
@@ -525,7 +570,7 @@ class TestFuzzStopFile(Base):
         checks.gpu1_vm_state(self.s)
         diagnostics._rd(str(self.t / "GPU_STOP"), 8192)
         texts = [x["text"] for x in g["steps"]] + [r["text"] for r in rows.values()]
-        self.assertEqual([x for x in texts if CLAIM.search(x)], [])
+        self.assertEqual(claims(texts, self.root), [])
         return rows
 
     def script_refuses(self, marker):
@@ -541,8 +586,8 @@ class TestFuzzStopFile(Base):
         from o2gapp import launcher, live
         for name, key in (("GPU_STOP", "launch.stop_set"), ("GPU1_IN_VM", "gpu1_in_vm"), ("GPU1_VM_ONLY", "gpu1_in_vm")):
             for kind in Specials.KINDS:
+                m = self.t / name
                 with self.subTest(marker=name, kind=kind), no_hang():
-                    m = self.t / name
                     Specials.make(kind, m, self.root)
                     for p in (self.on, self.off):
                         errs = launcher.plan(p, self.s, now=time.time()).errors
@@ -619,6 +664,78 @@ class TestFuzzStopFile(Base):
                 Specials.make(kind, self.t / "GPU_STOP", self.root)
                 self.assertLessEqual(len(diagnostics._rd(str(self.t / "GPU_STOP"), 8192)), 8192)
                 Specials.clear(self.t / "GPU_STOP")
+
+
+class TestPathProbes(Base):
+    """fileio's path probes answer "not there" for any path that cannot be looked at, on every Python; the app's
+    own code uses them, not Path.is_file() and friends (which raise on Python 3.12, see test/py312paths.py)."""
+
+    def bad_paths(self):
+        locked = self.root / "locked"
+        locked.mkdir()
+        (locked / "x").write_text("")
+        locked.chmod(0)
+        self.addCleanup(unlock, locked)
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
+        f = self.root / "file"
+        f.write_text("")
+        return ["x" * 300, "/" + "y" * 300 + "/z", "/abcdefgh" * 600, "a\0b", "~no-such-user-o2g/x",
+                f / "x", loop, loop / "x", locked / "x", locked / "x" / "y"]
+
+    def test_the_312_checks_are_in_place(self):
+        """The test run uses Python 3.12's pathlib checks, whatever Python runs it."""
+        import errno
+        import py312paths
+        self.assertTrue(py312paths.installed())
+        with self.assertRaises(OSError) as e:
+            Path("x" * 300).is_file()
+        self.assertEqual(e.exception.errno, errno.ENAMETOOLONG)
+        with self.assertRaises(OSError):
+            Path("/" + "y" * 300 + "/z").exists()
+        self.assertFalse(Path(self.root / "nothing").exists())             # "not there" is still just False
+        if not ROOT:
+            self.bad_paths()
+            with self.assertRaises(PermissionError):
+                (self.root / "locked" / "x").is_file()
+
+    def test_probes_never_raise(self):
+        from o2gapp import fileio
+        for p in self.bad_paths():
+            with self.subTest(path=str(p)[:40]):
+                self.assertIsNone(fileio.stat_of(p))
+                if p != self.root / "loop":                       # the link itself is there
+                    self.assertIsNone(fileio.stat_of(p, follow=False))
+                for probe in (fileio.exists, fileio.is_file, fileio.is_dir, fileio.can_run):
+                    self.assertFalse(probe(p), probe.__name__)
+                self.assertEqual(fileio.listdir(p), [])
+                self.assertEqual(fileio.glob(p, "*.toml"), [])
+                self.assertIsInstance(fileio.resolve(p), Path)
+                self.assertIsInstance(fileio.expand(p), Path)
+                self.assertIsNone(fileio.which(str(p)))
+        self.assertTrue(fileio.is_link(self.root / "loop"))
+        self.assertTrue(fileio.marker_set("x" * 300))                       # cannot tell: set (fail closed)
+        if not ROOT:
+            self.assertTrue(fileio.marker_set(self.root / "locked" / "x"))
+        self.assertFalse(fileio.marker_set(self.root / "file" / "x"))         # under a file: nothing can be there
+        self.assertEqual(fileio.expand("~no-such-user-o2g/x"), Path("~no-such-user-o2g/x"))
+        self.assertEqual(fileio.expand("~/x"), Path.home() / "x")
+        self.assertIsNotNone(fileio.free_bytes("/" + "y" * 300 + "/z"))      # the nearest folder that is there
+
+    def test_the_app_code_uses_the_probes(self):
+        """No Path.is_file() / is_dir() / exists() / is_symlink() / expanduser() / resolve() in the app's code
+        outside fileio.py: each would crash on Python 3.12 for a name it cannot look at."""
+        app = Path(__file__).resolve().parent.parent / "o2gapp"
+        rx = re.compile(r"\.(is_file|is_dir|exists|is_symlink|expanduser|resolve)\(\)")
+        allowed = {("paths.py", "Path(__file__).resolve().parent.parent")}         # the app's own folder
+        found = []
+        for f in sorted(app.glob("*.py")):
+            if f.name == "fileio.py":
+                continue
+            for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                if rx.search(line) and not any(f.name == a and b in line for a, b in allowed):
+                    found.append(f"{f.name}:{i}: {line.strip()}")
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":

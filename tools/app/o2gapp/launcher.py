@@ -60,7 +60,7 @@ def wine_for(p, s):
 
 def prefix_for(p):
     if p.prefix.strip():
-        return str(Path(p.prefix).expanduser())
+        return str(fileio.expand(p.prefix))
     name = "test" if p.kind == "test" else p.id
     return str(paths.prefixes_dir() / name)
 
@@ -138,7 +138,7 @@ def dry_run_text(d):
 def guard_for(s):
     """The GPU guard (`<guard> pre|post <dir>`) from Settings or $O2G_GPU_GUARD; '' = none."""
     g = (getattr(s, "gpu_guard", "") or os.environ.get("O2G_GPU_GUARD", "")).strip()
-    return "" if g in ("", "none") else str(Path(g).expanduser())
+    return "" if g in ("", "none") else str(fileio.expand(g))
 
 
 def stop_file_for(guard):
@@ -146,7 +146,7 @@ def stop_file_for(guard):
     env = os.environ.get("O2G_GPU_STOP_FILE", "").strip()
     if env:
         return env
-    return str(Path(guard).resolve().parent.parent / STOP_NAME) if guard else ""
+    return str(fileio.resolve(guard).parent.parent / STOP_NAME) if guard else ""
 
 
 def vm_file_for(guard):
@@ -184,7 +184,7 @@ def touch_state(guard):
     a file of an earlier boot does not count, and an unreadable boot id counts as not passed (fail closed)."""
     stop = stop_file_for(guard)
     folder = Path(stop).parent if stop else None
-    if folder is None or not (folder / PAIR_TOOL).exists():
+    if folder is None or not fileio.marker_set(folder / PAIR_TOOL):     # cannot tell: on (fail closed)
         return {"active": False, "path": "", "state": "off"}
     path = str(folder / TOUCH_NAME)
     try:
@@ -221,10 +221,10 @@ def gap_problem(kind, now=None):
 
 def plan(p, s, now=None, check=True, display_hz=0):
     """Build the run without starting it. plan.errors non-empty = refused."""
-    wine = str(Path(wine_for(p, s)).expanduser()) if wine_for(p, s) else ""
+    wine = str(fileio.expand(wine_for(p, s))) if wine_for(p, s) else ""
     guard = guard_for(s)
     errs = (profiles.validate(p) + safety.check(p, s, wine)) if check else []
-    if check and guard and not os.access(guard, os.X_OK):
+    if check and guard and not fileio.can_run(guard):
         errs.append(t("launch.guard_missing", path=guard))
     stopf = stop_file_for(guard)
     if check and fileio.marker_set(stopf):
@@ -280,10 +280,10 @@ def plan(p, s, now=None, check=True, display_hz=0):
             shown["O2G_CLOCK_OFFSET_NS"] = clock_offset_ns()
         lines.append(f'if [ ! -f {q(prefix + "/system.reg")} ]; then echo "open2gpu: making Wine prefix"; '
                      f'mkdir -p {q(prefix)} && {q(wine)} wineboot -i; {q(wineserver)} -w; fi')
-        dlls = Path(s.dxvk_dlls).expanduser()
+        dlls = fileio.expand(s.dxvk_dlls)
         if p.kind == "test":
             cwd = str(run_dir)
-            lines.append(f"cp {q(str(Path(s.smoke_exe).expanduser()))} ./d3d11smoke.exe")
+            lines.append(f"cp {q(str(fileio.expand(s.smoke_exe)))} ./d3d11smoke.exe")
             lines.append(f"cp {q(str(dlls / 'd3d11.dll'))} {q(str(dlls / 'dxgi.dll'))} .")
             vkd3d = Path(wine).parent.parent / "lib/vkd3d/x86_64-windows"
             lines.append(f"[ -d {q(str(vkd3d))} ] && cp {q(str(vkd3d))}/libvkd3d*.dll . 2>/dev/null")
@@ -293,14 +293,14 @@ def plan(p, s, now=None, check=True, display_hz=0):
             cap = f"dxvk.maxFrameRate = {p.test_fps}"      # keeps the test light on both GPUs
             shown["DXVK_CONFIG"] = f"{shown['DXVK_CONFIG']}; {cap}" if "DXVK_CONFIG" in shown else cap
         else:
-            exe = Path(p.exe).expanduser()
-            cwd = str(Path(p.workdir).expanduser()) if p.workdir else str(exe.parent)
+            exe = fileio.expand(p.exe)
+            cwd = str(fileio.expand(p.workdir)) if p.workdir else str(exe.parent)
             if use_dlls:
                 sys32 = Path(prefix) / "drive_c/windows/system32"
                 lines.append(f"cp {q(str(dlls / 'd3d11.dll'))} {q(str(dlls / 'dxgi.dll'))} {q(str(sys32))}/")
             cmd = [wine, str(exe)] + extra
     else:
-        cwd = str(Path(p.workdir).expanduser()) if p.workdir else str(Path.home())
+        cwd = str(fileio.expand(p.workdir)) if p.workdir else str(Path.home())
         cmd = shlex.split(p.command) + extra
 
     lines.append(f"cd {q(cwd)} || exit 1")
@@ -475,10 +475,7 @@ def _clean_record(rec, run_dir):
             del rec[k]
     fc = rec.get("frames_csv")
     if fc:
-        try:
-            inside = Path(fc).parent.resolve() == d.resolve()
-        except (OSError, RuntimeError, ValueError):
-            inside = False
+        inside = fileio.resolve(Path(fc).parent) == fileio.resolve(d)
         if not inside:                  # a moved runs folder, or a record pointing elsewhere: this folder's file
             rec["frames_csv"] = str(d / Path(fc).name)
     rec["id"], rec["dir"] = d.name, str(d)
@@ -585,7 +582,7 @@ def pacer_from_logs(run_dir):
     """The render build's last 'O2G: pacer ...' line (start line, or the held-presents summary at the
     end), from log.txt and the DXVK logs in the run folder; '' if none."""
     best = (0.0, "")
-    for f in [Path(run_dir) / "log.txt"] + sorted(Path(run_dir).glob("*_d3d11.log")) + sorted(Path(run_dir).glob("*_dxgi.log")):
+    for f in [Path(run_dir) / "log.txt"] + fileio.glob(run_dir, "*_d3d11.log") + fileio.glob(run_dir, "*_dxgi.log"):
         try:
             text = fileio.read_tail(f, 256 << 10).decode("utf-8", "replace")
         except OSError:
@@ -603,11 +600,11 @@ def pacer_from_logs(run_dir):
 
 def list_runs(limit=60):
     d = paths.runs_dir()
-    if not d.is_dir():
+    if not fileio.is_dir(d):
         return []
     out = []
-    for sub in sorted(d.iterdir(), reverse=True):
-        rec = read_record(sub) if sub.is_dir() else None
+    for sub in sorted((d / n for n in fileio.listdir(d)), reverse=True):
+        rec = read_record(sub) if fileio.is_dir(sub) else None
         if rec:
             if rec.get("state") == "running" and not alive(rec):
                 settle_dead(rec)
@@ -708,7 +705,7 @@ class Runner:
             while time.time() - t0 < grace and any(px.start_time(p) == s for p, s in ours):
                 time.sleep(0.1)
             ws, pfx = rec.get("wineserver"), rec.get("prefix")
-            if ws and pfx and Path(ws).is_file():
+            if ws and pfx and fileio.is_file(ws):
                 px.run_quiet([ws, "-k"], {**os.environ, "WINEPREFIX": pfx}, timeout=15)
             # whatever ignored SIGTERM (gamescope's reaper does), plus late wine services
             left = [(p, s) for p, s in ours if px.start_time(p) == s] + self._prefix_procs(rec, start)

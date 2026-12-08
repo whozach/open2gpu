@@ -306,7 +306,7 @@ def build_window(page=None, select=None, qml_file=None, backend_factory=None):
     from . import errorui, i18n
 
     i18n.install(QGuiApplication.instance())                    # OPEN2GPU_PSEUDO_LOCALE=1 only
-    if not page and not paths.settings_file().exists():
+    if not page and not fileio.exists(paths.settings_file()):
         page = "guide"                                          # first run: the setup guide
     try:
         if backend_factory is None:

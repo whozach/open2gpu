@@ -25,6 +25,7 @@ import re
 import stat
 from pathlib import Path
 
+from . import fileio
 from .strings import t
 
 MAX_BYTES = 256 * 1024          # one metadata or report file
@@ -54,7 +55,7 @@ def _read(path, limit=MAX_BYTES):
     """Text of a regular file (not a link) up to `limit` bytes, else None."""
     try:
         st = os.lstat(path)
-    except OSError:
+    except fileio.PROBE_ERRORS:
         return None
     if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
         return None
@@ -98,7 +99,7 @@ def _word(path):
 def _isdir(p):
     try:
         return stat.S_ISDIR(os.lstat(p).st_mode)
-    except OSError:
+    except fileio.PROBE_ERRORS:
         return False
 
 
@@ -172,7 +173,7 @@ def _runs_in(stage_dir, stage, budget):
     """(runs read, runs left out by the cap)."""
     try:
         names = sorted(n for n in os.listdir(stage_dir) if RUN_RX.match(n) and _isdir(Path(stage_dir) / n))
-    except OSError:
+    except fileio.PROBE_ERRORS:
         return [], 0
     keep = names[:max(0, budget)]
     return [read_run(Path(stage_dir) / n, stage) for n in keep], len(names) - len(keep)
@@ -210,7 +211,7 @@ def _names(d, suffix, avoid=""):
     try:
         return sorted(n for n in os.listdir(d) if n.endswith(suffix) and len(n) > len(suffix)
                       and not (avoid and n.endswith(avoid)))
-    except OSError:
+    except fileio.PROBE_ERRORS:
         return []
 
 
@@ -276,7 +277,7 @@ def read_series(series, report_dir=""):
         out["error"] = t("res.no_folder", path=series or "-")
         return out
     budget = MAX_RUNS
-    if (p / "run-meta.json").exists() or (p / "app" / "summary.json").exists():
+    if fileio.exists(p / "run-meta.json") or fileio.exists(p / "app" / "summary.json"):
         r = read_run(p)
         st = {"stage": r["stage"], "title": t(STAGE_TITLES[r["stage"]]) if r["stage"] in STAGE_TITLES else t("res.stage_run"),
               "runs": [r], "count": 1, "problems": 1 if r["problems"] else 0, "simulated": r["simulated"]}
@@ -289,7 +290,7 @@ def read_series(series, report_dir=""):
         try:
             costs = sorted((n for n in os.listdir(p) if COST_RX.match(n) and _isdir(p / n)),
                            key=lambda n: float(n[:-2]))
-        except OSError:
+        except fileio.PROBE_ERRORS:
             costs = []
         for c in costs:
             stages = []

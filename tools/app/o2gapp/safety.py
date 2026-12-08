@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+from . import fileio
 from .strings import t
 
 # Folder or file names that mark an anti-cheat game (checked in the game folder and two levels up).
@@ -23,7 +24,7 @@ def _parts(path):
 def in_steam(path):
     if not path:
         return False
-    return any(p in _parts(Path(path).expanduser()) for p in STEAM_PARTS)
+    return any(p in _parts(fileio.expand(path)) for p in STEAM_PARTS)
 
 
 def anticheat_marker(game_dir):
@@ -34,7 +35,7 @@ def anticheat_marker(game_dir):
     for _ in range(3):
         try:
             names = [n.lower() for n in os.listdir(d)]
-        except OSError:
+        except fileio.PROBE_ERRORS:
             names = []
         for n in names:
             for m in ANTICHEAT_MARKERS:
@@ -51,12 +52,12 @@ def check_fields(profile, settings, wine_bin):
     p, s = profile, settings
     out = []
     if p.kind == "wine":
-        exe = Path(p.exe).expanduser()
+        exe = fileio.expand(p.exe)
         if not p.exe.strip():
             pass                                   # profiles.problems() already says "choose the .exe"
         elif in_steam(exe):
             out.append(("exe", t("safety.steam_game")))
-        elif not exe.is_file():
+        elif not fileio.is_file(exe):
             out.append(("exe", t("safety.no_exe", path=exe)))
         else:
             m = anticheat_marker(exe.parent)
@@ -68,14 +69,14 @@ def check_fields(profile, settings, wine_bin):
         key = "wine" if p.wine else "settings"
         if not wine_bin:
             out.append(("settings", t("safety.no_wine")))
-        elif not Path(wine_bin).expanduser().is_file():
+        elif not fileio.is_file(fileio.expand(wine_bin)):
             out.append((key, t("safety.wine_missing", path=wine_bin)))
         if p.enabled or p.kind == "test":
-            dl = Path(s.dxvk_dlls).expanduser() if s.dxvk_dlls else None
-            if not dl or not (dl / "d3d11.dll").is_file() or not (dl / "dxgi.dll").is_file():
+            dl = fileio.expand(s.dxvk_dlls) if s.dxvk_dlls else None
+            if not dl or not fileio.is_file(dl / "d3d11.dll") or not fileio.is_file(dl / "dxgi.dll"):
                 out.append(("settings", t("safety.no_dlls")))
     if p.kind == "test":
-        if not s.smoke_exe or not Path(s.smoke_exe).expanduser().is_file():
+        if not s.smoke_exe or not fileio.is_file(fileio.expand(s.smoke_exe)):
             out.append(("settings", t("safety.no_smoke")))
     if p.kind == "native":
         low = p.command.lower()
@@ -83,12 +84,11 @@ def check_fields(profile, settings, wine_bin):
             out.append(("command", t("safety.steam_command")))
         if any(m in low for m in ("overwatch",)):
             out.append(("command", t("safety.anticheat_command")))
-        if p.workdir and not Path(p.workdir).expanduser().is_dir():
+        if p.workdir and not fileio.is_dir(fileio.expand(p.workdir)):
             out.append(("workdir", t("safety.no_workdir", path=p.workdir)))
     if p.hidden or p.kind == "test":
         gs = s.gamescope or "gamescope"
-        from shutil import which
-        if not (Path(gs).is_file() or which(gs)):
+        if not (fileio.is_file(fileio.expand(gs)) or fileio.which(gs)):
             out.append(("settings", t("safety.no_gamescope")))
     return out
 
@@ -105,10 +105,10 @@ def refusals(profile):
         out.append({"kind": kind, "short": t(REFUSAL_LABELS[kind]), "text": text,
                     "warning": t("refusal.anticheat_warning") if kind == "anticheat" else ""})
     if p.kind == "wine" and p.exe.strip():
-        exe = Path(p.exe).expanduser()
+        exe = fileio.expand(p.exe)
         if in_steam(exe):
             add("steam", t("safety.steam_game"))
-        elif exe.is_file():
+        elif fileio.is_file(exe):
             m = anticheat_marker(exe.parent)
             if m:
                 add("anticheat", t("safety.anticheat", marker=m))

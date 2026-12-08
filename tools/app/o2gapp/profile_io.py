@@ -68,7 +68,7 @@ def export_text(p, home=None):
 
 def export_file(p, dest):
     """Write the profile to `dest` (a file path; SUFFIX is added when missing). Returns the path."""
-    dest = Path(dest).expanduser()
+    dest = fileio.expand(dest)
     if not dest.name.endswith(".json"):
         dest = dest.with_name(dest.name + SUFFIX)
     fileio.atomic_write(dest, export_text(p))
@@ -98,10 +98,10 @@ def _short(s, n=40):
 def read_file(path, limit=MAX_BYTES, too_large="import.too_large_n"):
     """Bytes of a profile file: a regular file of at most `limit` bytes (no device, pipe or folder).
     titles.py reads title profile files through here too, with its own limit and message."""
-    p = Path(path).expanduser()
+    p = fileio.expand(path)
     try:
         st = os.stat(p)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         raise ImportError_([t("import.cannot_read", reason=e.strerror or e)])
     if not stat.S_ISREG(st.st_mode):
         raise ImportError_([t("import.not_file")])

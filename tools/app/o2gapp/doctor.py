@@ -8,7 +8,6 @@ says what to do in plain words.
 import importlib.util
 import os
 import re
-import shutil
 from pathlib import Path
 
 from . import checks, fileio, launcher, paths, profiles
@@ -92,7 +91,7 @@ def display_gpus(sys_pci=None, gpu0_only=False):
     out = []
     try:
         names = sorted(os.listdir(sys_pci))
-    except OSError:
+    except fileio.PROBE_ERRORS:
         return out
     for n in names:
         d = Path(sys_pci, n)
@@ -112,13 +111,7 @@ def display_gpus(sys_pci=None, gpu0_only=False):
 
 
 def _free_bytes(path):
-    p = Path(path)
-    while not p.exists() and p.parent != p:
-        p = p.parent
-    try:
-        return shutil.disk_usage(p).free
-    except OSError:
-        return None
+    return fileio.free_bytes(path)
 
 
 def _gib(n):

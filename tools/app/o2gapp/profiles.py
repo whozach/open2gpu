@@ -188,9 +188,9 @@ def validate(p):
 def load_profiles():
     out = []
     d = paths.profiles_dir()
-    if not d.is_dir():
+    if not fileio.is_dir(d):
         return out
-    for f in sorted(d.glob("*.toml")):
+    for f in fileio.glob(d, "*.toml"):
         try:
             raw = read_toml(f)
         except (OSError, ValueError):
@@ -242,7 +242,7 @@ def delete_profile(pid):
     if not re.match(r"^[a-z0-9][a-z0-9-]{0,47}$", pid):
         return False
     f = paths.profiles_dir() / f"{pid}.toml"
-    if f.is_file():
+    if fileio.is_file(f):
         f.unlink()
         return True
     return False
@@ -276,8 +276,8 @@ def repair(stamp=None):
     found = []
     cands = [paths.settings_file()]
     d = paths.profiles_dir()
-    if d.is_dir():
-        cands += sorted(d.glob("*.toml"))
+    if fileio.is_dir(d):
+        cands += fileio.glob(d, "*.toml")
     for f in cands:
         try:
             read_toml(f)
@@ -290,7 +290,7 @@ def repair(stamp=None):
             why = t("file.cannot_read", reason=e.strerror or e)
         dest = f.with_name(f"{f.name}.broken-{stamp}")
         n = 2
-        while dest.exists():
+        while fileio.stat_of(dest, follow=False) is not None:
             dest = f.with_name(f"{f.name}.broken-{stamp}-{n}")
             n += 1
         try:

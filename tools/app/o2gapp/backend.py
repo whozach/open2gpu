@@ -171,7 +171,7 @@ class Backend(QObject):
     @Slot(result=str)
     def titlesExportSuggestion(self):
         d = Path.home() / "Documents"
-        d = d if d.is_dir() else Path.home()
+        d = d if fileio.is_dir(d) else Path.home()
         return QUrl.fromLocalFile(str(d / f"open2gpu{titles.SUFFIX}")).toString()
 
     @Slot(str, result=str)
@@ -215,7 +215,7 @@ class Backend(QObject):
     def exportSuggestion(self, pid):
         """A file URL to offer in the save dialog: ~/Documents (or ~) / <id>.open2gpu.json."""
         d = Path.home() / "Documents"
-        d = d if d.is_dir() else Path.home()
+        d = d if fileio.is_dir(d) else Path.home()
         return QUrl.fromLocalFile(str(d / f"{pid}{profile_io.SUFFIX}")).toString()
 
     @Slot(str, str, result=str)
@@ -427,11 +427,11 @@ class Backend(QObject):
     def saveSettings(self, d):
         s = profiles._coerce(profiles.Settings, d)
         errs = []
-        if s.dxvk_dlls and not (Path(s.dxvk_dlls).expanduser() / "d3d11.dll").is_file():
+        if s.dxvk_dlls and not fileio.is_file(fileio.expand(s.dxvk_dlls) / "d3d11.dll"):
             errs.append(t("settings.no_dll"))
-        if s.wine and not Path(s.wine).expanduser().is_file():
+        if s.wine and not fileio.is_file(fileio.expand(s.wine)):
             errs.append(t("settings.no_wine"))
-        if s.smoke_exe and not Path(s.smoke_exe).expanduser().is_file():
+        if s.smoke_exe and not fileio.is_file(fileio.expand(s.smoke_exe)):
             errs.append(t("settings.no_smoke"))
         profiles.save_settings(s)
         self._settings = s
@@ -554,7 +554,7 @@ class Backend(QObject):
     @Slot(str, result=str)
     def runLog(self, run_id):
         d = paths.runs_dir() / run_id
-        if not run_id or "/" in run_id or not d.is_dir():
+        if not run_id or "/" in run_id or not fileio.is_dir(d):
             return ""
         parts = []
         for name in ("argv.txt", "env.txt", "log.txt"):
@@ -583,7 +583,7 @@ class Backend(QObject):
     @Slot(str)
     def openFolder(self, path):
         p = Path(path)
-        if p.is_dir() and (paths.state_dir() in p.parents or paths.config_dir() in p.parents
+        if fileio.is_dir(p) and (paths.state_dir() in p.parents or paths.config_dir() in p.parents
                            or p in (paths.runs_dir(), paths.profiles_dir())):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 

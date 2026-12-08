@@ -550,6 +550,7 @@ Files:
     "diag.leak_host": "host name",
     "diag.leak_mail": "e-mail address",
     "diag.leak_steam": "Steam ID",
+    "diag.leak_unreadable": "a file that could not be read back",
     "doctor.what_to_do": "what to do: {fix}",
 
     # ---------- dry run text (launcher.py; the command line and the Copy button) ----------

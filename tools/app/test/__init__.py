@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: MIT
 # The home guard (test/homeguard.py): when any test module of this package runs, the real app folders
 # are recorded first and checked when the interpreter exits; a change fails the run (exit code 1).
+#
+# Python 3.12's pathlib checks (test/py312paths.py) are put in place for every test of this package, on any
+# Python: Path.is_file() and friends raise for a name over 255 bytes or an unreadable folder, as CI's 3.12 does.
 import atexit
 import os
 import sys
 
 from . import homeguard as _hg
+from . import py312paths as _py312
+
+_py312.install()
 
 if not os.environ.get("O2G_HOMEGUARD_OFF"):
     _before = _hg.snapshot()
