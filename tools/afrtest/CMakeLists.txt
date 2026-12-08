@@ -51,6 +51,7 @@ add_test(NAME afrtest_runners_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../
 set_tests_properties(afrtest_runners_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 3600)
 add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_claim_pins.py)
 add_test(NAME d3d11smoke_gpu1_vm COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_gpu1_vm.py)
+add_test(NAME dxvk_titles_win_run COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../dxvk-titles/test_win_run.py)
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
 # Mutation check of p1b_report.py (label mutants, see the single-GPU ones below).
