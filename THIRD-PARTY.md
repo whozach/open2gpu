@@ -70,6 +70,7 @@ imported at run time, not shipped.
 | Wine / Proton | LGPL-2.1-or-later (Wine) | Run time: the app starts games with the user's Wine or Proton. Not shipped. |
 | [gamescope](https://github.com/ValveSoftware/gamescope) | BSD-2-Clause, with parts under BSD-3-Clause and a ReShade licence (as listed by the Arch package) | Run time, optional: the app and the bench start the user's gamescope for hidden (headless) runs. Not shipped. |
 | [MangoHud](https://github.com/flightlessmango/MangoHud) | MIT | Run time, optional: the bench can read a game's frame times from MangoHud's log (`--frames mangohud`). Not shipped. |
+| [SDL3](https://github.com/libsdl-org/SDL) | zlib | Build and run time, optional: the native D3D11 test program's window (`tools/d3d11smoke/build.sh --swapchain`). Not shipped. DXVK's native SDL2 and GLFW window back ends are zlib as well (same row). |
 | glslc ([shaderc](https://github.com/google/shaderc)) | Apache-2.0 | Build time: compiles the test programs' own shaders to SPIR-V. The output is Open2GPU's shader code; glslc is not shipped. |
 
 Not affiliated with NVIDIA, AMD, Khronos, Valve or Microsoft, nor with the DXVK or vkd3d-proton projects;

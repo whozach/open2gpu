@@ -60,6 +60,12 @@ OUTSIDE = (
      "carry": "the LGPL-3.0 text, a written offer for the exact Qt and PySide6 source, Qt as separate replaceable "
               "DLLs, a note that the app uses Qt; each module checked to be under the LGPL",
      "verified": False},
+    {"part": "Qt's own third-party notices (the libraries Qt itself bundles)", "licence": "as Qt lists them",
+     "carry": "those notices; to check on the exact Qt version at build time", "verified": False},
+    {"part": "PySide6 and shiboken notices", "licence": "as PySide6 and shiboken list them",
+     "carry": "those notices; to check on the exact PySide6 version at build time", "verified": False},
+    {"part": "Python's bundled notices (the libraries the Python runtime bundles)", "licence": "as Python lists them",
+     "carry": "those notices; to check on the exact Python version at build time", "verified": False},
     {"part": "the freezer's start program (PyInstaller bootloader, or Nuitka's runtime)",
      "licence": "PyInstaller: GPL-2.0-or-later with its bootloader exception; Nuitka: Apache-2.0",
      "carry": "that licence text", "verified": False},

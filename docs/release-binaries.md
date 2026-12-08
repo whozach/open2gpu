@@ -54,6 +54,8 @@ that nothing is missed if it ever is. The components and their licences are in [
       replace; the release says it uses Qt.
 - [ ] Every Qt module the app loads is available under the LGPL (not GPL-only): checked module by module
       (QtCore, QtGui, QtQml, QtQuick, QtQuick.Controls.Basic, QtQuick.Dialogs, QtNetwork).
+- [ ] Qt's own third-party notices, PySide6/shiboken notices, Python's bundled notices: to check on the
+      exact versions at build time, and their texts included.
 - [ ] The AppImage runtime and any other bundled tool: its licence checked and its text included.
 - [ ] No font is bundled today: the app asks for the Inter font and falls back to the system's font. If a
       font is ever bundled, its licence text goes with it (Inter: SIL Open Font License 1.1).

@@ -73,6 +73,10 @@ class TestWindowsDryRun(unittest.TestCase):
         lic = (out / "LICENSES.md").read_text(encoding="utf-8")
         for part in ("Not built, not published", "PySide6", "LGPL-3.0", "PSF-2.0", "Inno Setup", "| no |"):
             self.assertIn(part, lic)
+        for part in ("Qt's own third-party notices", "PySide6 and shiboken notices", "Python's bundled notices"):
+            row = [x for x in lic.splitlines() if x.startswith(f"| {part}")]
+            self.assertEqual(len(row), 1, part)
+            self.assertTrue(row[0].endswith("| no |"), row[0])                 # open until checked at build time
         self.assertEqual(len((out / "FILES.txt").read_text(encoding="utf-8").splitlines()), len(paths))
 
     def test_refuses_a_bad_place_to_write(self):
