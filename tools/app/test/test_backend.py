@@ -1766,7 +1766,8 @@ class TestInstall(unittest.TestCase):
         tools = self.t / "src"
         shutil.copytree(self.APP.parent / "bench" / "o2gbench", tools / "bench" / "o2gbench",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        (self.t / "LICENSE").write_text("MIT\n")
+        for f in ("LICENSE", "NOTICE", "THIRD-PARTY.md"):
+            (self.t / f).write_text(f"{f}\n")
         pk, work = self.t / "pkg", self.t / "work"
         work.mkdir()
         script = (f'set -e; startdir="{self.app}/packaging"; source "$startdir/PKGBUILD"; '
@@ -1779,7 +1780,8 @@ class TestInstall(unittest.TestCase):
                      "usr/lib/open2gpu/bench/o2gbench/__init__.py",
                      "usr/share/applications/open2gpu.desktop",
                      "usr/share/icons/hicolor/scalable/apps/open2gpu.svg",
-                     "usr/share/licenses/open2gpu-app/LICENSE"):
+                     "usr/share/licenses/open2gpu-app/LICENSE", "usr/share/licenses/open2gpu-app/NOTICE",
+                     "usr/share/licenses/open2gpu-app/THIRD-PARTY.md"):
             self.assertIn(want, got)
         self.assertFalse([g for g in got if "__pycache__" in g])
         self.assertEqual(os.readlink(pk / "usr/bin/open2gpu"), "/usr/lib/open2gpu/app/open2gpu")
@@ -1854,7 +1856,8 @@ class TestAppImage(unittest.TestCase):
         for want in ("usr/bin/open2gpu", f"{lib}/app/open2gpu", f"{lib}/app/o2gapp/main.py", f"{lib}/app/qml/Main.qml",
                      f"{lib}/app/packaging/open2gpu.svg", f"{lib}/bench/o2gbench/nvml.py", f"{lib}/build-info",
                      "usr/share/applications/open2gpu.desktop", "usr/share/icons/hicolor/scalable/apps/open2gpu.svg",
-                     "usr/share/licenses/open2gpu/LICENSE"):
+                     "usr/share/licenses/open2gpu/LICENSE", "usr/share/licenses/open2gpu/NOTICE",
+                     "usr/share/licenses/open2gpu/THIRD-PARTY.md"):
             self.assertIn(want, got)
         # only the app, the sampler and the desktop files: no tests, caches, profiles or runs
         allowed = (f"{lib}/app/o2gapp/", f"{lib}/app/qml/", f"{lib}/bench/o2gbench/", "usr/share/", ".DirIcon",
@@ -1891,7 +1894,8 @@ class TestAppImage(unittest.TestCase):
         shutil.copytree(self.APP, src / "tools/app", ignore=shutil.ignore_patterns("__pycache__", "test"))
         shutil.copytree(self.APP.parent / "bench/o2gbench", src / "tools/bench/o2gbench",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        (src / "LICENSE").write_text("MIT\n")
+        for f in ("LICENSE", "NOTICE", "THIRD-PARTY.md"):
+            (src / f).write_text(f"{f}\n")
         (src / "tools/app/qml/Leak.txt").write_text(f"left behind: {self.home}/games\n")
         r, _ = self.build(script=src / "tools/app/packaging/appimage.sh")
         self.ok(r, 1)
