@@ -25,11 +25,11 @@ CXX="$TC/x86_64-w64-mingw32-clang++"
 [ -x "$CXX" ] || { echo "no $CXX"; exit 1; }
 mkdir -p "$OUT/obj"
 FLAGS=(-std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -I"$R/core" -I"$R/core/tests")
-SRC=(afr/pacer.cpp afr/show_pacer.cpp afr/tick_pacer.cpp afr/latest_ready.cpp afr/split.cpp
+SRC=(afr/pacer.cpp afr/show_pacer.cpp afr/tick_pacer.cpp afr/latest_ready.cpp afr/split.cpp afr/logical_owners.cpp
      metrics/dist.cpp metrics/frame_log.cpp metrics/frame_ring.cpp metrics/submit_trace.cpp
      platform/clock.cpp platform/dynlib.cpp platform/file_map.cpp platform/host_memory.cpp
      profile/title_profile.cpp)
-TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests profile_tests tick_study)
+TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests platform_tests profile_tests logical_owner_tests tick_study)
 TOOLS=(frame_ring_tool wait_jitter)  # built, run below (not pass/fail tests)
 # Vulkan parts: syntax check only (no Vulkan loader in the cross build).
 VKSRC=(core/vk/check.cpp core/vk/instance.cpp core/vk/device.cpp core/vk/resources.cpp

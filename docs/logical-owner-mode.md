@@ -131,6 +131,48 @@ lines, an entry unchanged by the lines) and eight more mutants.
 columns and labels a logical run "diagnosis only"
 (`tools/d3d11smoke/test_stepf_report.py`).
 
+## Core bookkeeping (built)
+
+`core/afr/logical_owners.h` has the same rules without D3D or Vulkan types, for
+the front ends in this repository (the Vulkan layer, the D3D12 build): a front
+end feeds its calls in with 64-bit resource keys and gets the frame's owner,
+the GPUs a call runs on, the stale reads and the lines above.
+
+- `FrameOwners`: the owner per frame (warm-up frames on both GPUs and owned by
+  GPU0, then `FrameRouter` with the split), `route(action)` (actions on the
+  owner, everything else on both), `runOn(route)` (logical: GPU0 only),
+  `renderer()` (logical: GPU0), `needsSecondDevice()` (false for logical).
+  Modes `broadcast`, `afr`, `logical` (`parseOwnerMode`, exact names).
+- `StaleTracker`: per resource the GPUs holding its current contents; full
+  and partial writes, reads, discard, forget; a stale read counted once per
+  write and GPU.
+- `WorkCounter`: draws, dispatches, indirect ones, the first cross position;
+  lines 3 and 4.
+- `StepFDetector`: all of it for one run: `call(kind, indirect, reads,
+  writes)` (kinds: draw, dispatch, an owner-only action such as a copy, or a
+  call on both GPUs), `present()` (the frame's verify-CSV row: `frame, owner,
+  renderer, cross_count, cross_bytes`, the four counters, `first_cross_at`),
+  `finish()` (line 2 in logical mode, the detection summary, lines 3 and 4).
+  Line 1 when detection is on. Cross lines in the fork's text.
+
+Tests (`core/tests/logical_owner_tests.cpp`, ctest `o2g_logical_owner_tests`):
+the owners for warm-up 0, 1 and 3 and splits 1:1, 2:3, 3:1, 3:2; the stale-read
+rule against a two-GPU content model in which each GPU keeps a version of
+each resource (400 random call streams: the tracker finds exactly the reads
+of an old copy, per call and GPU, and the detector's per-frame counts match,
+in both modes); check 1 below on the core: logical and AFR bookkeeping of
+the same stream (200 streams) give the same cross lines, summary, work and
+position lines and per-frame counts, and differ only in lines 1 and 2 and the
+renderer; the TAA history case (1:1: 118 of 120 frames with a cross, 2:3: 95,
+the fork's lavapipe counts); the statistics' definitions; detection off and
+broadcast; and the round trip through `parseDetectionLog`: a logical log is
+refused by `buildTitle`, the same stream in AFR mode builds an entry with the
+detector's numbers. Mutation check: `core/tests/logical_owner_mutants.py`
+(ctest `o2g_logical_owner_mutants`, label `mutants`), 36 mutants.
+
+Not built: the Vulkan layer and the D3D12 build do not call it yet (the
+layer's routing is frame N on GPU N % 2, no warm-up, no split).
+
 ## Who builds what
 
 - Fork (the DXVK fork's owner): `O2G_AFR=logical`, allowed with
@@ -138,12 +180,14 @@ columns and labels a logical run "diagnosis only"
   columns; lines 1 to 4. CPU tests in the fork's `tests/o2g/run.sh`: owners
   alternate with one device, the TAA-style history case gives one cross per
   frame as in AFR mode, the counters, the first cross position, the markers.
-- Core: the guard above and reading lines 3 and 4 (built).
+- Core: the guard above, reading lines 3 and 4, and the same bookkeeping
+  for the repository's other front ends (`core/afr/logical_owners.h`; built).
 
 ## Checks before a number is trusted
 
 1. CPU: the fork's detector fed the same call sequence in AFR and logical
-   bookkeeping gives the same cross lines and summary.
+   bookkeeping gives the same cross lines and summary (the core's copy of
+   the rules: built and tested, above).
 2. GPU0 only: `d3d11smoke --history` with `O2G_AFR=logical O2G_DETECT=1`
    gives exactly one cross per frame and `first_cross_at` the same each
    frame. This is a GPU run on GPU0: it waits for the same gates as other

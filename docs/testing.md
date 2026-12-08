@@ -9,18 +9,18 @@ that reached device code would fail instead of touching a GPU.
 
 ```sh
 cmake -S tools/afrtest -B build/afrtest && cmake --build build/afrtest
-ctest --test-dir build/afrtest          # 30 tests (4 mutation checks skipped): core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report (and its mutation check), docs, rehearsal, title profiles (loader, tool, mutation check), frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health, single-GPU report and runner
-O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 5 mutation checks (the first 4: ~23 min with -j2)
+ctest --test-dir build/afrtest          # 33 tests (6 mutation checks skipped): core, edge, soak, firewall, CLI, runner GPU sampling, fuzz, report (and its mutation check), docs, rehearsal, title profiles (loader, tool, mutation check), logical owners (and their mutation check), frame columns, frame ring (C++, Python, Python with in-place restarts), reader fuzz, submit trace (C++ and Python), split properties, platform layer, link teardown, link health, single-GPU report and runner
+O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants   # the 6 mutation checks (the first 4: ~23 min with -j2)
 ```
 
 Run `O2G_MUTANTS=1 ctest -L mutants` before any change to a report, profile or runner. The mutation checks
 (label `mutants`: `afrtest_report_mutants`, `o2g_profile_mutants`, `afrtest_single_report_mutants`,
-`afrtest_single_runner_mutants`, `afrtest_runners_mutants`) break the code in copies and require the tests to fail on each; they take
+`afrtest_single_runner_mutants`, `afrtest_runners_mutants`, `o2g_logical_owner_mutants`) break the code in copies and require the tests to fail on each; they take
 minutes each, so the default run and CI skip them (`tools/ci/if-mutants.sh`: exit 77 unless `O2G_MUTANTS=1`).
 Last full result, 2026-12-08: `afrtest_report_mutants` 46/46 caught, `o2g_profile_mutants` 51/51,
 `afrtest_single_report_mutants` 62/62, `afrtest_single_runner_mutants` 29/29 (all four with `-j2`: 1348 s); after the runner's idle flag, `O2G_PRERUN`
 and TERM changes, `afrtest_single_runner_mutants` 37/37; after runbook v8 (GPU1 tag, device pin),
-`afrtest_single_report_mutants` 74/74 and `afrtest_single_runner_mutants` 52/52.
+`afrtest_single_report_mutants` 74/74 and `afrtest_single_runner_mutants` 52/52; `o2g_logical_owner_mutants` 36/36 (2026-12-08, new).
 
 | ctest name | Program | Time | What it checks |
 |---|---|---|---|
@@ -53,6 +53,8 @@ and TERM changes, `afrtest_single_runner_mutants` 37/37; after runbook v8 (GPU1 
 | `o2g_profile_tests` | `core/tests/profile_tests.cpp` | ~1 s | per-title profiles ([title-profiles.md](title-profiles.md)): the shared case files (8 valid, 62 hostile, each rejected at its JSON path), SHA-256 known answers, round trips, the step F log reader on lines from a real detection run, the entry builder's decisions and refusals, the SIMULATED rule on run folders, size and depth limits, 20,000 mutated files and every truncation |
 | `o2g_profile_cli` | `core/tests/test_profile_cli.py` | ~1 s | the `o2g_profile` tool on fake run folders: build, merge, evidence check, edited or missing logs, three kinds of SIMULATED marker (exit 7, nothing written), `O2G_TITLE_PROFILES`, usage |
 | `o2g_profile_mutants` | `core/tests/profile_mutants.py` | ~4 min | label `mutants`, skipped unless `O2G_MUTANTS=1`: 51 broken versions of the loader and builder; the profile tests must fail on each |
+| `o2g_logical_owner_tests` | `core/tests/logical_owner_tests.cpp` | <0.5 s | logical owner mode's core bookkeeping ([logical-owner-mode.md](logical-owner-mode.md), `core/afr/logical_owners.h`): owners (warm-up, 1:1, 2:3, 3:2; logical calls run on GPU0 only, its frames render on GPU0), the stale-read rule against a two-GPU content model (400 random call streams: exactly the reads of an old copy, per call and GPU), logical and AFR bookkeeping of the same stream (200 streams: the same cross lines, summary, work and position lines and per-frame counts; only the markers differ), the TAA history case (1:1: 118 of 120 frames cross, 2:3: 95, one per owner change), work counters and the first cross position (lower median, nearest-rank p90), detection off and broadcast, and the lines read back by `parseDetectionLog`: a logical log is refused, the same stream in AFR mode builds an entry |
+| `o2g_logical_owner_mutants` | `core/tests/logical_owner_mutants.py` | ~40 s | label `mutants`, skipped unless `O2G_MUTANTS=1`: 36 broken versions of `core/afr/logical_owners.cpp`; the logical owner tests must fail on each. Last full result: 36/36 caught, 2026-12-08 |
 | `o2g_link_unit` | `core/link/tests/teardown_unit.cpp` | <1 s | the link's teardown order on a fake Vulkan driver (not linked to libvulkan) |
 | `o2g_link_health_unit` | `core/link/tests/health_unit.cpp` | <0.1 s | link health and the stop rule on a fake `/sys` tree and a fake NVML library (`tests/fake_nvml.cpp`; never the system's NVML): AER and replay counters, the NVML read interval, call counts, the NVML loader; the link state from the port above the GPU (`readLinkAt`, `LinkReader`: the maximum once, at most one read a second, never the GPU's own `current_link_*`); `GpuMonitor`: no NVML (not even loaded) by default, refused intervals, NVML calls per GPU and per interval ([windows-link.md](windows-link.md)) |
 

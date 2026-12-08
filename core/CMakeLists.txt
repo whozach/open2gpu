@@ -28,6 +28,7 @@ add_library(o2g_core STATIC
   afr/latest_ready.cpp
   afr/split.cpp
   afr/cpu_transport.cpp
+  afr/logical_owners.cpp
   metrics/dist.cpp
   metrics/frame_log.cpp
   metrics/frame_ring.cpp
@@ -101,6 +102,15 @@ if(O2G_CORE_TESTS)
   add_test(NAME o2g_profile_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/if-mutants.sh
     python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_mutants.py ${CMAKE_CXX_COMPILER})
   set_tests_properties(o2g_profile_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 900)
+  # Logical owner mode (docs/logical-owner-mode.md): owners, the stale-read rule against a
+  # two-GPU content model, logical = AFR bookkeeping, lines read back by the profile reader.
+  add_executable(o2g_logical_owner_tests tests/logical_owner_tests.cpp)
+  target_link_libraries(o2g_logical_owner_tests PRIVATE o2g_core)
+  target_compile_options(o2g_logical_owner_tests PRIVATE -Wall -Wextra)
+  add_test(NAME o2g_logical_owner_tests COMMAND o2g_logical_owner_tests)
+  add_test(NAME o2g_logical_owner_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/if-mutants.sh
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/logical_owner_mutants.py ${CMAKE_CXX_COMPILER})
+  set_tests_properties(o2g_logical_owner_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 900)
   add_test(NAME o2g_pacer_firewall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacer_firewall.sh ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()
 
