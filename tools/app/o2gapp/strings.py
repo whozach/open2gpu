@@ -47,6 +47,12 @@ MESSAGES = {
     "launch.stop_refused": "{name} is set",
     "launch.one_gpu": "One-GPU mode (Settings → GPUs): two-GPU rendering is off. Turn Open2GPU off for this game to run it on GPU0, or choose Two GPUs in Settings.",
     "launch.gpu1_in_vm": "Games are paused. The file {path} exists, which tells Open2GPU that the second graphics card belongs to a virtual machine. Open2GPU does not touch that card, and starts no game (even with Open2GPU off) while the file exists. When the card is back with the NVIDIA driver, delete the file by hand.",
+    "launch.gpu1_touch": "Two-GPU rendering waits for the first check of the second card in this boot ({why}: "
+                         "{path}). The test scripts write that file when the check passes. A game with Open2GPU off "
+                         "can still start.",
+    "touch.missing": "no record yet",
+    "touch.other_boot": "the record is from an earlier boot",
+    "touch.no_boot_id": "this boot's id cannot be read",
     "launch.guard_refused": "the GPU guard refused this run",
     "launch.not_saved": "Save the profile first.",
     "launch.running": "This game is already running.",
@@ -180,6 +186,10 @@ MESSAGES = {
     "doctor.vm_set": "The file {path} is present: the second card is marked as used by a virtual machine. No game starts.",
     "doctor.fix_vm": "Stop the virtual machine and give the card back to the NVIDIA driver, then delete the file. Open2GPU never creates or deletes this file.",
     "doctor.gpus_vm": "GPU1 is not checked: it is handed to a virtual machine. Seen here: {names}.",
+    "doctor.title_touch": "First check of the second card",
+    "doctor.touch_ok": "Passed in this boot ({path}). This is a check that the card answers, not a measurement.",
+    "doctor.touch_not": "Not passed in this boot ({why}: {path}). Launches with Open2GPU on wait for it; games "
+                        "with Open2GPU off can start.",
     "doctor.title_stop": "GPU_STOP",
     "doctor.stop_set": "Set at {path}: no GPU run starts.",
     "doctor.fix_stop": "A GPU problem was reported. Read the reason in the first lines of the file, fix the "

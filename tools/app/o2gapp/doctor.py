@@ -11,7 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import checks, paths, profiles
+from . import checks, launcher, paths, profiles
 from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
@@ -181,6 +181,13 @@ def run(s=None, sys_pci=None, free_bytes=None):
         rows.append(_row("gpu_stop", t("doctor.title_stop"), OK, t("check.stop_not_set")))
     else:
         rows.append(_row("gpu_stop", t("doctor.title_stop"), INFO, st["text"]))
+    tc = launcher.touch_state(launcher.guard_for(s))
+    if tc["active"] and not one and not vm["set"]:     # only where the test scripts' two-GPU gates are in use
+        if tc["state"] == "ok":
+            rows.append(_row("gpu1_touch", t("doctor.title_touch"), OK, t("doctor.touch_ok", path=tc["path"])))
+        else:
+            rows.append(_row("gpu1_touch", t("doctor.title_touch"), INFO,
+                             t("doctor.touch_not", why=launcher.touch_why(tc["state"]), path=tc["path"])))
     if vm["set"]:
         rows.append(_row("gpu1_vm", t("doctor.title_vm"), WARN, t("doctor.vm_set", path=vm["path"]), t("doctor.fix_vm")))
     elif vm["path"]:

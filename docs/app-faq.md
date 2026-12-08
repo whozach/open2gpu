@@ -29,6 +29,15 @@ that list both cards. A file named `GPU1_VM_ONLY` in the same folder (the card k
 machine for good) does the same; the path in the message then names that file. When the card is back
 with the NVIDIA driver and the file is gone, the app lists both cards again.
 
+### "Two-GPU rendering waits for the first check of the second card in this boot (<reason>: <path>)."
+This shows only where the test scripts' two-GPU gates are in use: their `tools/pair-refuse.sh` sits in the
+folder of the stop file. There, a game with Open2GPU on starts only after the first light check of the
+second card has passed in this boot. The test scripts write `GPU1_TOUCH_OK` next to the stop file with the
+line `boot_id=<this boot>` when that check passes. A file from an earlier boot does not count, and if the
+app cannot read this boot's id it counts as not passed. A game with Open2GPU off still starts. The
+Health check shows the same state as "First check of the second card"; it is a check that the card
+answers, not a measurement. On other machines (no `tools/pair-refuse.sh` there) nothing of this is asked.
+
 ### "<GPU> does not answer. It may be down; no run should start."
 NVML could not read one of the cards. The app refuses every launch while this shows. Do not start
 other GPU work. Save diagnostics (Help, F1) and report it. A GPU that dropped off the bus usually

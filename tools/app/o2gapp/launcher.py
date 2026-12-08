@@ -26,6 +26,9 @@ STOP_NAME = "GPU_STOP"       # while this file exists, no GPU run starts
 VM_NAME = "GPU1_IN_VM"       # while this file exists, GPU1 belongs to a virtual machine: nothing touches it,
                              # no run starts (made and removed only by whoever runs the machine, never by the app)
 VM_ONLY_NAME = "GPU1_VM_ONLY"  # the same, for a GPU1 kept for a virtual machine for good; next to GPU1_IN_VM
+TOUCH_NAME = "GPU1_TOUCH_OK"  # the first light GPU1 check passed; holds "boot_id=<boot>" (written by the test scripts)
+PAIR_TOOL = "tools/pair-refuse.sh"   # in the testing folder: the test scripts' two-GPU gates are in use there
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
 REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs
@@ -173,6 +176,35 @@ def gpu1_in_vm(guard):
     return f if f and os.path.exists(f) else ""
 
 
+def touch_state(guard):
+    """The first GPU1 check (GPU1_TOUCH_OK next to GPU_STOP), asked only where the test scripts' two-GPU gates are
+    in use (their tools/pair-refuse.sh in the same folder; elsewhere nothing changes).
+    {active, path, state: off | ok | missing | other_boot | no_boot_id}. ok only for a line "boot_id=<this boot>":
+    a file of an earlier boot does not count, and an unreadable boot id counts as not passed (fail closed)."""
+    stop = stop_file_for(guard)
+    folder = Path(stop).parent if stop else None
+    if folder is None or not (folder / PAIR_TOOL).exists():
+        return {"active": False, "path": "", "state": "off"}
+    path = str(folder / TOUCH_NAME)
+    try:
+        cur = Path(os.environ.get("O2G_BOOT_ID_FILE") or BOOT_ID_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        cur = ""
+    if not cur:
+        return {"active": True, "path": path, "state": "no_boot_id"}
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"active": True, "path": path, "state": "missing"}
+    return {"active": True, "path": path, "state": "ok" if f"boot_id={cur}" in lines else "other_boot"}
+
+
+def touch_why(state):
+    """Why the first GPU1 check does not count (touch_state()['state']), in words."""
+    return {"missing": t("touch.missing"), "other_boot": t("touch.other_boot"),
+            "no_boot_id": t("touch.no_boot_id")}.get(state, state)
+
+
 def gap_problem(kind, now=None):
     """A test run must not start while another run is active or within TEST_GAP_S of the last one."""
     if kind != "test":
@@ -201,6 +233,10 @@ def plan(p, s, now=None, check=True, display_hz=0):
         errs.append(t("launch.gpu1_in_vm", path=vmf))
     if check and p.enabled and profiles.one_gpu(s):
         errs.append(t("launch.one_gpu"))
+    elif check and p.enabled:                   # two-GPU rendering: where the test scripts' gates are in use, the
+        tc = touch_state(guard)                 # first GPU1 check of this boot must have passed
+        if tc["active"] and tc["state"] != "ok":
+            errs.append(t("launch.gpu1_touch", path=tc["path"], why=touch_why(tc["state"])))
     if check and not procs.current().supported:
         errs.append(procs.current().why_not)
     if check and gap_problem(p.kind, now):
