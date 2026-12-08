@@ -40,7 +40,8 @@ def runner_env(t, layer, sim, **extra):
            if not k.startswith(("O2G_", "VK_", "OPEN2GPU_", "DISABLE_OPEN2GPU", "GPU_SAMPLING", "GUARD_"))}
     env.update({"O2G_TESTING": t, "O2G_SLOT_OWNER": "rehearsal", "O2G_LAYER_PATH": layer,
                 "O2G_AFRTEST": os.path.join(FAKES, "afrtest"), "O2G_FAKE_SIMRUN": sim, "O2G_FAKE_T": t,
-                "IDLE_GAP": "0", "VK_DRIVER_FILES": "/nonexistent/none.json", "VK_ICD_FILENAMES": "/nonexistent/none.json"})
+                "IDLE_GAP": "0", "O2G_PRERUN": "true",   # stands for the quiet gate (run-queue.sh --quiet)
+                "VK_DRIVER_FILES": "/nonexistent/none.json", "VK_ICD_FILENAMES": "/nonexistent/none.json"})
     env.update(extra)
     return env
 

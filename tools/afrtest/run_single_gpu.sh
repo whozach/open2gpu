@@ -16,7 +16,12 @@
 #                    loader loads the layer only where OPEN2GPU_AFR=1 (arm B)
 #   O2G_AFRTEST      afrtest binary (default build/afrtest/afrtest)
 #   O2G_DESKTOP_SHARED  yes|no (default yes: GPU0 drives the desktop), recorded in run-meta.json
-#   O2G_PRERUN       optional command run before every run (non-zero ends the series with its exit code)
+#   O2G_PRERUN       command run before every run (non-zero ends the series with its exit code); required for the
+#                    timing stages g3, g5, both (the quiet gate: run-queue.sh --quiet sets it), optional for c0
+# At the start (before the slot): $O2G_TESTING/tools/idle-flag.sh check must pass (a fresh G2 in this boot).
+# A TERM or INT to the runner: afrtest (in its own session, so a TERM to the runner's process group does not
+#   reach it twice) gets ONE TERM, the run gets a STOP file, the runner waits TERM_WAIT_S and exits 3; an afrtest
+#   still alive then is left as it is (no kill -9) and the slot stays taken.
 #   IDLE_GAP         s of idle between runs, after the guard's post returned (default 10)
 #   RUN_TIMEOUT_S    s a run may take before it gets ONE TERM (default 300); still alive TERM_WAIT_S later = stuck:
 #                    the runner stops (exit 3) and leaves it (never kill -9)
@@ -32,8 +37,9 @@
 # No NVML sampling of its own (GPU_SAMPLING other than none is refused). The environment must not set what
 # would change a run: O2G_PACER*, O2G_GPU0/1, OPEN2GPU_*, DISABLE_OPEN2GPU_AFR, VK_INSTANCE_LAYERS,
 # VK_LOADER_LAYERS_*, VK_ADD_IMPLICIT_LAYER_PATH, VK_IMPLICIT_LAYER_PATH, VK_LOADER_DEBUG.
-# Exit: 0 done; 1 a run's program failed; 2 refused (single-gpu rule, environment, sampling); 3 stopped
-#   (GPU_STOP, guard pre or post rc >= 3, a game or VM mark, timeout, slot held, tools missing);
+# Exit: 0 done; 1 a run's program failed; 2 refused (single-gpu rule, environment, sampling, no O2G_PRERUN for
+#   a timing stage, idle flag); 3 stopped (GPU_STOP, guard pre or post rc >= 3, a game or VM mark, timeout,
+#   slot held, tools missing, a TERM or INT);
 #   4 a game is running (slot busy: queue the series); 64 usage or the stage folder exists (no re-runs).
 # SPDX-License-Identifier: MIT
 set -uo pipefail
@@ -45,7 +51,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -72,6 +78,7 @@ while IFS= read -r v; do [ -n "$v" ] && bad_env+=("$v"); done < <(compgen -e | g
 case ${GUARD_NVML-0} in 0) ;; *) echo "REFUSED: GUARD_NVML=$GUARD_NVML: every guard call here uses GUARD_NVML=0 (no NVML)"; exit 2 ;; esac
 case ${GPU_SAMPLING:-none} in none) ;; *) echo "REFUSED: GPU_SAMPLING=$GPU_SAMPLING: this runner samples nothing (none only)"; exit 2 ;; esac
 case $DESKTOP in yes|no) ;; *) echo "O2G_DESKTOP_SHARED must be yes|no" >&2; exit 64 ;; esac
+prerun_missing=0; [ "$KIND" != perf ] || [ -n "${O2G_PRERUN:-}" ] || prerun_missing=1
 case $IDLE_GAP$RUN_TIMEOUT_S$TERM_WAIT_S in *[!0-9]*) echo "IDLE_GAP, RUN_TIMEOUT_S and TERM_WAIT_S are whole seconds" >&2; exit 64 ;; esac
 
 runs=()   # stage name arm
@@ -101,6 +108,8 @@ if [ "$DRY" = 1 ]; then
   echo "DRY RUN: nothing is started, no slot, no guard, no afrtest"
   echo "series: $OUT/$COST ($STAGE, RUN_KIND=$KIND, GUARD_NVML=0), steps $STEPS, ${#runs[@]} runs, idle gap ${IDLE_GAP} s, timeout ${RUN_TIMEOUT_S} s"
   [ ${#bad_env[@]} -eq 0 ] || echo "WOULD REFUSE (exit 2): the environment sets ${bad_env[*]}"
+  [ "$prerun_missing" = 0 ] || echo "WOULD REFUSE (exit 2): a timing stage needs O2G_PRERUN (the quiet gate before every run)"
+  echo "idle flag: $T/tools/idle-flag.sh check (not called in a dry run; a refusal is exit 2)"
   for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do [ -n "${!v:-}" ] || echo "WOULD STOP (exit 3): $v is not set"; done
   [ -x "$B" ] || echo "WOULD STOP (exit 3): $B is not executable"
   for s in $STAGES; do
@@ -122,10 +131,11 @@ if [ "$DRY" = 1 ]; then
 fi
 
 [ ${#bad_env[@]} -eq 0 ] || { echo "REFUSED: the environment sets ${bad_env[*]} (would change a run); nothing started"; exit 2; }
+[ "$prerun_missing" = 0 ] || { echo "REFUSED: stage $STAGE is a timing stage and O2G_PRERUN is empty: the quiet gate must run before every run (run-queue.sh --quiet sets it); nothing started"; exit 2; }
 for v in O2G_TESTING O2G_SLOT_OWNER O2G_LAYER_PATH; do
   [ -n "${!v:-}" ] || { echo "STOP: $v is not set; nothing started"; exit 3; }
 done
-for f in single-gpu-refuse.sh gpu-guard.sh gpu-slot.sh; do
+for f in single-gpu-refuse.sh gpu-guard.sh gpu-slot.sh idle-flag.sh; do
   [ -x "$T/tools/$f" ] || { echo "STOP: $T/tools/$f missing or not executable; nothing started"; exit 3; }
 done
 [ -d "$LAYER_PATH" ] || { echo "STOP: O2G_LAYER_PATH $LAYER_PATH is not a folder; nothing started"; exit 3; }
@@ -158,9 +168,30 @@ print(h.hexdigest())
 EOF
 )
 
-SLOT=0
+irc=0; iout=$("$T/tools/idle-flag.sh" check 2>&1) || irc=$?
+[ "$irc" = 0 ] || { echo "REFUSED: idle flag (rc $irc): $iout; nothing started"; exit 2; }
+
+SLOT=0 pid= run=
 release() { [ "$SLOT" = 1 ] && "$T/tools/gpu-slot.sh" release "$OWNER" >/dev/null 2>&1; SLOT=0; }
+on_stop() {   # a TERM or INT to the runner: ONE TERM to afrtest, a STOP file, wait, exit 3 (never kill -9)
+  trap '' TERM INT
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    echo "STOP: the runner got a TERM or INT during $s/$n: one TERM to afrtest (pid $pid)"
+    echo "runner stopped (TERM or INT)" > "$run/STOP"
+    [ -e "$run/guard.invalid" ] || kill -TERM "$pid" 2>/dev/null
+    local w=$SECONDS
+    while kill -0 "$pid" 2>/dev/null && [ $((SECONDS - w)) -lt "$TERM_WAIT_S" ]; do sleep 0.2; done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "STOP: afrtest (pid $pid) still runs ${TERM_WAIT_S} s after its TERM; left as it is (no kill -9): tell the test lead"
+      SLOT=0   # afrtest still runs: the slot stays taken
+    fi
+  else
+    echo "STOP: the runner got a TERM or INT between runs; nothing is running"
+  fi
+  exit 3
+}
 trap release EXIT
+trap on_stop TERM INT
 src=0; slot_out=$("$T/tools/gpu-slot.sh" take "$OWNER" 2>&1) || src=$?
 case $src in
   0) SLOT=1 ;;
@@ -174,7 +205,7 @@ for r in "${runs[@]}"; do
   read -r s n a <<<"$r"
   run="$OUT/$COST/$s/$n"
   w=$(( LAST_END + IDLE_GAP - $(date +%s) ))
-  [ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || sleep "$w"
+  [ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || { sleep "$w" & wait $!; }   # wait: a TERM is handled at once
   [ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists - stopping before $s/$n"; exit 3; }
   if [ -n "${O2G_PRERUN:-}" ]; then
     prc=0; ( eval "$O2G_PRERUN" ) || prc=$?
@@ -189,7 +220,7 @@ for r in "${runs[@]}"; do
   echo "guard rc=$grc" > "$run/guard.pre.rc"
   [ "$grc" = 0 ] || { echo "STOP: guard pre refused $s/$n (rc $grc): $(tr '\n' ' ' < "$run/guard.pre.txt")"; exit 3; }
   t0=$(date +%s.%N)
-  env "${ENVW[@]}" "$B" "${cmd[@]}" > "$run/loader.log" 2>&1 &
+  setsid env "${ENVW[@]}" "$B" "${cmd[@]}" > "$run/loader.log" 2>&1 &   # own session: see on_stop
   pid=$!
   env "${GUARDW[@]}" "$T/tools/gpu-guard.sh" watch "$run" "$pid" > "$run/guard.watch.txt" 2>&1 &
   wpid=$!
@@ -210,6 +241,7 @@ for r in "${runs[@]}"; do
     exit 3
   fi
   arc=0; wait "$pid" || arc=$?
+  pid=
   wrc=0; wait "$wpid" || wrc=$?
   t1=$(date +%s.%N)
   prc=0; env "${GUARDW[@]}" "$T/tools/gpu-guard.sh" post "$run" > "$run/guard.post.txt" 2>&1 || prc=$?

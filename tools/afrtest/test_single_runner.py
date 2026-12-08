@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -119,12 +120,13 @@ def tests(sim):
         check(all(("AFR=1 " in c) == c.split()[-1].split("/")[-2].endswith("-b") for c in afr),
               "OPEN2GPU_AFR=1 in arm B only (G3 and arm A without it)")
         seq = [c.split()[0] + ("" if c.split()[0] != "guard" else " " + c.split()[1]) for c in b.calls]
-        body = seq[1:-1]
+        body = seq[2:-1]
         # afrtest and the watch start together: either may log first
         norm = [x for k in range(0, len(body), 5) for x in body[k:k + 2] + sorted(body[k + 2:k + 4]) + body[k + 4:k + 5]]
-        check(seq[0] == "slot" and b.calls[0] == "slot take rehearsal" and b.calls[-1] == "slot release rehearsal"
+        check(b.calls[0] == "idle check" and b.calls[1] == "slot take rehearsal" and b.calls[-1] == "slot release rehearsal"
               and norm == ["refuse", "guard pre", "afrtest", "guard watch", "guard post"] * 30,
-              "slot taken first and released last; per run: refuse, pre, then afrtest with its watch, then post")
+              "idle flag checked first, then the slot taken, released last; per run: refuse, pre, then afrtest with "
+              "its watch, then post")
         refuse_b = [c for c in b.calls if c.startswith("refuse") and "r01-b/app" in c]
         check(refuse_b and "AFR=1 KIND=perf" in refuse_b[0] and "--gpu gpu0 --pacer off --steps 1169 --frames 2000 "
               "--warmup 60 --inflight 2 --ramp-s 1.5" in refuse_b[0],
@@ -217,7 +219,71 @@ def tests(sim):
         b = box()
         b.touch("GAME")
         rc = b.run("--cost", "12ms", "--stage", "g3")
-        check(rc == 4 and b.calls == ["slot take rehearsal"], f"a game running: slot busy, queued (exit {rc})")
+        check(rc == 4 and b.calls == ["idle check", "slot take rehearsal"], f"a game running: slot busy, queued (exit {rc})")
+
+        # --- the idle flag and the quiet gate (a runner started by hand, not through run-queue.sh)
+        b = box()
+        b.touch("IDLE_REFUSE")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        check(rc == 2 and b.calls == ["idle check"] and "REFUSED: idle flag (rc 2)" in b.out,
+              f"no idle flag: refused before the slot, nothing started (exit {rc})")
+        for stage in ("g3", "g5", "both"):
+            b = box()
+            rc = b.run("--cost", "12ms", "--stage", stage, O2G_PRERUN=None)
+            check(rc == 2 and not b.calls and "O2G_PRERUN is empty" in b.out,
+                  f"timing stage {stage} without O2G_PRERUN: refused, nothing called (exit {rc})")
+        b = box()
+        rc = b.run("--cost", "12ms", "--stage", "c0", O2G_PRERUN=None)
+        check(rc == 0 and len(b.afr()) == 2, f"c0 without O2G_PRERUN: allowed (correctness) (exit {rc})")
+        b = box()
+        rc = b.run("--cost", "12ms", "--stage", "g3", "--dry-run", O2G_PRERUN=None)
+        check(rc == 0 and not b.calls and "WOULD REFUSE (exit 2): a timing stage needs O2G_PRERUN" in b.out
+              and "idle-flag.sh check" in b.out, "dry run names the missing O2G_PRERUN and the idle flag check")
+
+        # --- a TERM or INT to the runner itself
+        def stop_runner(b, sig, group=False):
+            """Start the runner, wait for its first afrtest, send sig to the runner (or its process group)."""
+            e = single_rehearsal.runner_env(b.t, b.layer, b.sim)
+            p = subprocess.Popen(["bash", RUNNER, "--cost", "12ms", "--stage", "g3", "--out", b.series], env=e,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            started = os.path.join(b.t, "afr_started")
+            for _ in range(600):
+                if os.path.exists(started):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            if group:
+                os.killpg(p.pid, sig)
+            else:
+                p.send_signal(sig)
+            out, _ = p.communicate(timeout=120)
+            b.out = out
+            b.calls = open(os.path.join(b.t, "calls.log")).read().splitlines()
+            return p.returncode
+
+        for sig, group, what in ((signal.SIGTERM, False, "TERM to the runner"), (signal.SIGINT, False, "INT to the runner"),
+                                 (signal.SIGTERM, True, "TERM to the runner's process group (as run-queue.sh)")):
+            b = box()
+            b.touch("AFR_SLEEP", "20")
+            rc = stop_runner(b, sig, group)
+            terms = [c for c in b.calls if c.startswith("TERM afrtest")]
+            check(rc == 3 and terms == ["TERM afrtest"] and len(b.afr()) == 1
+                  and os.path.exists(os.path.join(b.series, "12ms/g3/r01/STOP")) and b.calls[-1] == "slot release rehearsal"
+                  and "one TERM to afrtest" in b.out,
+                  f"{what}: afrtest gets exactly one TERM, STOP file, slot released, exit 3 (exit {rc}, {terms})")
+        b = box()
+        b.touch("AFR_SLEEP", "1")
+        b.touch("AFR_IGNORE_TERM")
+        e_wait = {"TERM_WAIT_S": "2"}
+        os.environ.update(e_wait)  # runner_env copies os.environ minus the O2G_/VK_ names
+        try:
+            rc = stop_runner(b, signal.SIGTERM)
+        finally:
+            os.environ.pop("TERM_WAIT_S", None)
+        kept = os.path.exists(os.path.join(b.t, ".gpu-lock"))
+        os.remove(os.path.join(b.t, "AFR_IGNORE_TERM"))  # lets the fake end
+        check(rc == 3 and kept and "no kill -9" in b.out and [c for c in b.calls if c.startswith("TERM afrtest")] == ["TERM afrtest ignored"],
+              f"a TERM to the runner while afrtest ignores its TERM: left alone, slot kept, exit 3 (exit {rc})")
         b = box()
         os.makedirs(os.path.join(b.t, ".gpu-lock"))
         b.touch(".gpu-lock/owner", "someone")
@@ -316,7 +382,7 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ("environment not checked", '[ ${#bad_env[@]} -eq 0 ] || { echo "REFUSED: the environment', 'true || { echo "REFUSED: the environment'),
     ("sampling allowed", "case ${GPU_SAMPLING:-none} in none) ;;", "case ${GPU_SAMPLING:-none} in *) ;;"),
     ("re-run into a series", '[ ! -e "$OUT/$COST/$s" ] || { echo "REFUSED:', 'true || { echo "REFUSED:'),
-    ("no idle gap", '[ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || sleep "$w"', ":"),
+    ("no idle gap", '[ "$LAST_END" = 0 ] || [ "$w" -le 0 ] || { sleep "$w" & wait $!; }', ":"),
     ("dry run runs", 'if [ "$DRY" = 1 ]; then', "if false; then"),
     ("exit code not recorded", '"exit_code": $arc,', '"exit_code": 0,'),
     ("c0 as a timing kind", "c0) KIND=correctness ;;", "c0) KIND=perf ;;"),
@@ -329,6 +395,14 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ("no guard.pre.rc", 'echo "guard rc=$grc" > "$run/guard.pre.rc"', ":"),
     ("no guard.post.rc", 'echo "guard rc=$prc" > "$run/guard.post.rc"', ":"),
     ("GPU_STOP not checked before a run", '[ ! -e "$T/GPU_STOP" ] || { echo "STOP: $T/GPU_STOP exists - stopping', 'true || { echo "'),
+    ("afrtest in the runner's session (a group TERM reaches it twice)", 'setsid env "${ENVW[@]}" "$B"', 'env "${ENVW[@]}" "$B"'),
+    ('no TERM or INT trap', 'trap on_stop TERM INT', ':'),
+    ('TERM not forwarded to afrtest', '    [ -e "$run/guard.invalid" ] || kill -TERM "$pid" 2>/dev/null\n    local w=$SECONDS', '    local w=$SECONDS'),
+    ('no STOP file on a runner TERM', '    echo "runner stopped (TERM or INT)" > "$run/STOP"', ':'),
+    ('slot released while afrtest ignores the TERM', '      SLOT=0   # afrtest still runs: the slot stays taken\n    fi\n  else', '      :\n    fi\n  else'),
+    ('timing stage without O2G_PRERUN accepted', '[ "$prerun_missing" = 0 ] || { echo "REFUSED: stage', 'true || { echo "REFUSED: stage'),
+    ('c0 needs O2G_PRERUN too', '[ "$KIND" != perf ] || [ -n "${O2G_PRERUN:-}" ] || prerun_missing=1', '[ -n "${O2G_PRERUN:-}" ] || prerun_missing=1'),
+    ('no idle flag check', '[ "$irc" = 0 ] || { echo "REFUSED: idle flag', 'true || { echo "REFUSED: idle flag'),
 ]
 
 

@@ -3,6 +3,7 @@
 # same arguments plus simulation settings taken from the run (cost from --steps, seed from the run folder name,
 # arm B = OPEN2GPU_AFR=1 costs more), and prints a loader line for the layer when the loader would load it.
 # Test switches (files in $O2G_FAKE_T): AFR_RC (exit code), AFR_SLEEP (s before the run), AFR_IGNORE_TERM.
+# A TERM during AFR_SLEEP is logged to calls.log ("TERM afrtest", or "TERM afrtest ignored").
 # SPDX-License-Identifier: MIT
 T=${O2G_FAKE_T:?}
 steps= out=
@@ -25,7 +26,11 @@ if [ "${VK_LOADER_DEBUG:-}" = layer ]; then  # the real loader's wording (loader
     echo '[Vulkan Loader] INFO | LAYER:   Inserted device layer "VK_LAYER_OPEN2GPU_afr" (simulated)'
   fi
 fi
-[ -e "$T/AFR_IGNORE_TERM" ] && trap '' TERM
-if [ -e "$T/AFR_SLEEP" ]; then sleep "$(cat "$T/AFR_SLEEP")" & wait $! 2>/dev/null; while [ -e "$T/AFR_IGNORE_TERM" ]; do sleep 0.2; done; fi
+if [ -e "$T/AFR_IGNORE_TERM" ]; then trap 'echo "TERM afrtest ignored" >> "$T/calls.log"' TERM
+else trap 'echo "TERM afrtest" >> "$T/calls.log"; termed=1' TERM; fi
+if [ -e "$T/AFR_SLEEP" ]; then sleep "$(cat "$T/AFR_SLEEP")" & wait $! 2>/dev/null
+  # a TERM: like the real afrtest, end the frame first (0.5 s): a second TERM in that time is logged too
+  if [ "${termed:-0}" = 1 ]; then sleep 0.5; exit 143; fi
+  while [ -e "$T/AFR_IGNORE_TERM" ]; do sleep 0.2; done; fi
 [ -e "$T/AFR_RC" ] && exit "$(cat "$T/AFR_RC")"
 exec "${O2G_FAKE_SIMRUN:?}" "${args[@]}" --sim-desktop-pct "$pct" --sim-jitter "$jit" --sim-seed "$seed"
