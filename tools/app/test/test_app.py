@@ -2288,6 +2288,22 @@ class TestFaq(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class TestHealthDoc(unittest.TestCase):
+    """docs/health-check.md has a section for every row the Health check can show."""
+
+    def test_every_row_has_a_section(self):
+        import re
+        from o2gapp.strings import MESSAGES
+        doc = (Path(__file__).resolve().parent.parent.parent.parent / "docs" / "health-check.md").read_text(encoding="utf-8")
+        heads = "\n".join(re.findall(r"^## (.+)$", doc, re.M))
+        titles = [v for k, v in MESSAGES.items() if k.startswith("doctor.title_")]
+        self.assertGreater(len(titles), 14)
+        self.assertEqual([x for x in titles if x not in heads], [])
+        doctor = (Path(__file__).resolve().parent.parent / "o2gapp" / "doctor.py").read_text(encoding="utf-8")
+        used = set(re.findall(r't\("(doctor\.title_\w+)"\)', doctor)) | {"doctor.title_broken"}
+        self.assertEqual(used - {k for k in MESSAGES if k.startswith("doctor.title_")}, set())
+
+
 class TestPortable(unittest.TestCase):
     """The app's Python runs on Windows too (docs/app-windows.md): found by running these tests in Windows Python.
     Every text file is read and written as UTF-8 (Windows would use its ANSI code page), and no module needs a

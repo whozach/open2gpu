@@ -3,7 +3,8 @@
 Symptoms, what to check, and what is known. Every check below only reads
 information; none changes a driver, kernel or system setting. Words are
 explained in the [glossary](glossary.md); settings in
-[using-open2gpu.md](using-open2gpu.md#settings).
+[using-open2gpu.md](using-open2gpu.md#settings). The app's Health check page, row by row, with the
+first fix for each row: [health-check.md](health-check.md).
 
 ## Only one GPU is found
 
