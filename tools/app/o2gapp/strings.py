@@ -107,8 +107,10 @@ MESSAGES = {
     "check.gpu1_form": "Use the form 0000:03:00.0.",
     "check.gpu1_absent": "No PCI device with this address.",
     "check.gpu1_ok": "PCI device present.",
-    "check.guard_off": "Off on purpose: launches run without a health check.",
-    "check.guard_unset": "Not set (and no $O2G_GPU_GUARD): launches run without a health check.",
+    "check.guard_off": "Off on purpose: games run with no check before or after.",
+    "check.guard_unset": "Optional, not set. A GPU guard is a read-only health-check script you choose in Settings → "
+                         "GPU guard; Open2GPU runs it before and after each game. Without one, games run with no "
+                         "check before or after.",
     "check.guard_found_env": "Found (from $O2G_GPU_GUARD).",
     "check.guard_missing_env": "Not found or not executable (from $O2G_GPU_GUARD).",
     "check.vm_set": "Set: the second card is marked as used by a virtual machine. Open2GPU leaves it alone and starts no game.",
@@ -244,9 +246,16 @@ MESSAGES = {
     "guide.title_unknown": "Not measured here",
     "guide.unknown": "How fast a game runs on two GPUs, whether frames copy quickly between the cards, and "
                      "whether a given game works: not measured on this page. That needs a run on two GPUs.",
+    "guide.unknown_one_card": "How fast a game runs on two GPUs cannot be measured with one card. What you can "
+                              "still do with one card: docs/tester-quickstart.md.",
+    "guide.title_one_card": "What one card can do",
+    "guide.one_card": "With one card Open2GPU cannot make a game faster. You can still build and run the tests, "
+                      "check that the app describes your PC, and measure GPU0 alone (docs/tester-quickstart.md).",
     "guide.title_games": "Add a game",
     "guide.games_one": "1 game profile.",
     "guide.games_n": "{count} game profiles.",
+    "guide.games_none_one": "No game profiles yet. In one-GPU mode a Windows game (through Wine or Proton) or "
+                            "a Linux command runs on GPU0 with Open2GPU off.",
     "guide.games_none": "No game profiles yet. No real game has been run on two GPUs so far; the smoke test needs the render build. A Linux command or a Windows game with Open2GPU off works without it.",
 
     # ---------- unreadable files (fileio.py, profiles.py) ----------

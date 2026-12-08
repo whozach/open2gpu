@@ -497,6 +497,20 @@ class TestKeyboard(Base):
         self.assertFalse(banner.isVisible())
         self.assertEqual(self.warns, [])
 
+    def test_anticheat_card_on_guide_and_health(self):
+        """The anti-cheat warning heads both pages a newcomer reads first, with the README's words."""
+        for key, name in (("guide", "guideAnticheat"), ("health", "healthAnticheat")):
+            self.js(self.win, f"go({PAGE_KEYS.index(key)})")
+            self.pump(800)
+            card = self.win.findChild(QObject_(), name)
+            self.assertIsNotNone(card, key)
+            self.assertTrue(card.isVisible(), key)
+            self.assertGreater(card.height(), 40, key)
+            for part in ("Do not use Open2GPU with games that have anti-cheat", "your account may be banned",
+                         "can miss one"):
+                self.assertEqual(len(self.shown_texts(card, part)), 1, f"{key}: {part}")
+        self.assertEqual(self.warns, [])
+
     def test_results_page_shows_a_series(self):
         from test_results import series, write_reports
         s = series(self.root / "series", costs=("12ms",))

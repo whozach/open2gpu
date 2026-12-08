@@ -141,13 +141,16 @@ def run(s=None, sys_pci=None, free_bytes=None):
         c = sc[key]
         rows.append(_row(key, title, c["state"], c["text"], fix))
 
-    from_settings("dxvk_dlls", t("doctor.title_dlls"), t("doctor.fix_dlls"))
+    one = profiles.one_gpu(s)
+    if one and sc["dxvk_dlls"]["state"] != OK:      # one-GPU mode: the render build is not used, nothing to fix
+        rows.append(_row("dxvk_dlls", t("doctor.title_dlls"), INFO, t("guide.fork_one_mode")))
+    else:
+        from_settings("dxvk_dlls", t("doctor.title_dlls"), t("doctor.fix_dlls"))
     from_settings("wine", t("doctor.title_wine"), t("doctor.fix_wine"))
     from_settings("gamescope", t("doctor.title_gamescope"), t("doctor.fix_gamescope"))
     from_settings("smoke_exe", t("doctor.title_smoke"), t("doctor.fix_smoke"))
 
     vm = checks.gpu1_vm_state(s)
-    one = profiles.one_gpu(s)
     gpus = display_gpus(sys_pci, gpu0_only=vm["set"] or one)
     names = ", ".join(f"{g['pci']} {g['model'] or g['vendor']}" + (f" ({g['driver']})" if g["driver"] else "") for g in gpus)
     if one and gpus:

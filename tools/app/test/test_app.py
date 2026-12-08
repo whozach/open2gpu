@@ -263,7 +263,7 @@ class TestSettingsChecks(Base):
         self.assertEqual(c["smoke_exe"]["state"], "info")
         self.assertEqual(c["gamescope"]["state"], "warn")
         self.assertEqual(c["gpu1_pci"]["state"], "info")
-        self.assertEqual(c["gpu_guard"]["state"], "warn")
+        self.assertEqual(c["gpu_guard"]["state"], "info")             # optional: not a thing to check
         s = self.fake_build()
         (self.root / "dxvk" / "dxgi.dll").unlink()
         s.wine = str(self.root / "wine/bin/wine")          # exists but is not executable
@@ -288,7 +288,7 @@ class TestSettingsChecks(Base):
         self.assertEqual(checks.check_settings(s)["gpu_guard"]["state"], "error")   # not executable
         g.chmod(0o755)
         self.assertEqual(checks.check_settings(s)["gpu_guard"]["state"], "ok")
-        self.assertEqual(checks.check_settings(profiles.Settings(gpu_guard="none"))["gpu_guard"]["state"], "warn")
+        self.assertEqual(checks.check_settings(profiles.Settings(gpu_guard="none"))["gpu_guard"]["state"], "info")
         st = checks.stop_file_state(s)
         self.assertEqual((st["path"], st["set"]), (str(self.root / "testing/GPU_STOP"), False))
         (self.root / "testing/GPU_STOP").write_text("x")

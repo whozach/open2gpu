@@ -166,13 +166,18 @@ def steps(s=None, sys_pci=None, sys_module=None):
         g = sc["gpu_guard"]
         out.append(_step("stop", t("doctor.title_guard"), g["state"], g["text"], t("guide.fix_guard"), "settings"))
 
-    # 7. what this page cannot know (two-GPU questions; not shown in one-GPU mode)
-    if not one:
+    # 7. what this page cannot know (two-GPU questions); with one card, what one card can do instead
+    if one:
+        out.append(_step("one_card", t("guide.title_one_card"), INFO, t("guide.one_card")))
+    elif len(gpus) == 1 and not vm["set"]:
+        out.append(_step("unknown", t("guide.title_unknown"), INFO, t("guide.unknown_one_card")))
+    else:
         out.append(_step("unknown", t("guide.title_unknown"), INFO, t("guide.unknown")))
 
     # 8. first game
     n = len(profiles.load_profiles())
-    text = t("guide.games_n", count=n) if n > 1 else t("guide.games_one") if n else t("guide.games_none")
+    text = (t("guide.games_n", count=n) if n > 1 else t("guide.games_one") if n
+            else t("guide.games_none_one") if one else t("guide.games_none"))
     out.append(_step("games", t("guide.title_games"), OK if n else INFO, text, "", "games"))
 
     states = [x["state"] for x in out]

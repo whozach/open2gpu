@@ -53,6 +53,13 @@ Item {
                 }
             }
 
+            // anti-cheat, as on the Setup guide: the one risk no check here can rule out
+            FadeIn {
+                order: 1; replay: hp.replay
+                width: body.width; height: hpAc.height
+                AntiCheatCard { id: hpAc; objectName: "healthAnticheat"; width: parent.width }
+            }
+
             FadeIn {
                 order: 1; replay: hp.replay
                 width: body.width; height: sumCard.height

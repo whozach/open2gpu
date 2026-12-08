@@ -62,9 +62,9 @@ def check_settings(s, sys_pci=None):
     guard = launcher.guard_for(s)
     raw = (s.gpu_guard or "").strip()
     if raw == "none":
-        out["gpu_guard"] = (WARN, t("check.guard_off"))
+        out["gpu_guard"] = (INFO, t("check.guard_off"))       # optional: not a thing to check
     elif not guard:
-        out["gpu_guard"] = (WARN, t("check.guard_unset"))
+        out["gpu_guard"] = (INFO, t("check.guard_unset"))
     else:
         if _exe(guard):
             out["gpu_guard"] = (OK, t("check.found" if raw else "check.guard_found_env"))

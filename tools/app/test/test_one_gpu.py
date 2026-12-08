@@ -178,6 +178,37 @@ class TestOneGpu(Base):
         self.assertIn("only in two-GPU mode", st["fork"]["text"])
         self.assertNotIn("unknown", st)
 
+    def test_one_card_guide_and_health_say_what_one_card_can_do(self):
+        """One card: nothing red, the optional guard is info, and the pages say what one card can and cannot do."""
+        from fakegpu import make_sysfs
+        from o2gapp import doctor, guide, profiles
+        pci, mod = make_sysfs(self.root / "one", gpus=1)
+        os.environ["O2G_SYS_PCI"], os.environ["O2G_SYS_MODULE"] = pci, mod
+        g = guide.steps(profiles.Settings(gpu_mode="one"), sys_pci=pci, sys_module=mod)
+        st = {x["id"]: x for x in g["steps"]}
+        self.assertNotEqual(g["state"], "error")
+        self.assertEqual(st["one_card"]["state"], "info")
+        self.assertIn("cannot make a game faster", st["one_card"]["text"])
+        self.assertIn("docs/tester-quickstart.md", st["one_card"]["text"])
+        self.assertEqual(st["stop"]["state"], "info")                     # the guard is optional
+        self.assertIn("Optional", st["stop"]["text"])
+        self.assertIn("one-GPU mode", st["games"]["text"])
+        self.assertNotIn("two GPUs", st["games"]["text"])
+        self.assertEqual([x["id"] for x in g["steps"] if x["state"] in ("warn", "error")], ["wine"])
+        # two-GPU mode on one card: the "not measured" step says one card cannot measure it
+        st = {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
+        self.assertIn("cannot be measured with one card", st["unknown"]["text"])
+        self.assertNotIn("one_card", st)
+        # Health check, one-GPU mode: render build "used only in two-GPU mode", guard info, nothing red
+        rows = {r["id"]: r for r in doctor.run(profiles.Settings(gpu_mode="one"))}
+        self.assertEqual(rows["dxvk_dlls"]["state"], "info")
+        self.assertIn("only in two-GPU mode", rows["dxvk_dlls"]["text"])
+        self.assertEqual(rows["gpu_guard"]["state"], "info")
+        self.assertEqual(rows["gpu_guard"]["fix"], "")
+        self.assertEqual([r["id"] for r in rows.values() if r["state"] == "error"], [])
+        rows = {r["id"]: r for r in doctor.run(profiles.Settings())}       # two-GPU mode: the build's own text
+        self.assertIn("not published", rows["dxvk_dlls"]["text"])
+
     def test_guide_on_a_two_card_machine(self):
         """First start with two cards: the GPU step says whether they are the one setup tried so far."""
         from fakegpu import make_sysfs
