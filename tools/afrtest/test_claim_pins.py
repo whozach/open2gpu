@@ -135,7 +135,7 @@ def main(argv):
     if not os.path.isfile(os.path.join(repo, "tools", "afrtest", "run_pacer_compare.sh")):
         print("no runner scripts in", repo)
         return 2
-    tmp = tempfile.mkdtemp(prefix="gauge-pins-")
+    tmp = tempfile.mkdtemp(prefix="claim-pins-")
     bad = 0
     lines = ["| runner | run | arm | result |", "|---|---|---|---|"]
     try:
