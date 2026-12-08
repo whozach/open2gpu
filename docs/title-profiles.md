@@ -192,4 +192,5 @@ randomly mutated files and every truncation: no crash, and an accepted file
 always passes the entry rules and round-trips), `o2g_profile_cli` (the tool
 on fake run folders: build, merge, evidence check, edited or missing logs,
 three kinds of SIMULATED marker, a logical-owner log, usage) and `o2g_profile_mutants` (51 broken
-versions of the loader and builder; the tests must fail on each).
+versions of the loader and builder; the tests must fail on each; label `mutants`, run with
+`O2G_MUTANTS=1 ctest -L mutants`).

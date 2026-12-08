@@ -5,7 +5,8 @@ known answers, the decision order, C0' and the overall claim, and the report on 
 
 usage: python3 -I test_single_report.py PATH/TO/o2g_simrun [--mutants | --mutants-only]
   --mutants: also break single_report.py in copies (MUTANTS) and require these tests to fail on each.
-  --mutants-only: the mutation check alone (it runs the unbroken copy first), only when O2G_MUTANTS=1, else exit 77.
+  --mutants-only: the mutation check alone (it runs the unbroken copy first); ctest runs it through
+    tools/ci/if-mutants.sh (label mutants, skipped unless O2G_MUTANTS=1).
 SPDX-License-Identifier: MIT
 """
 import csv
@@ -167,18 +168,10 @@ def mutants(sim):
     return 1 if survivors else 0
 
 
-def mutants_asked():
-    """--mutants-only (ctest afrtest_single_*_mutants, LABELS mutants): runs only when O2G_MUTANTS=1, else skip (77)."""
-    if os.environ.get("O2G_MUTANTS") == "1":
-        return True
-    print("skipped: the mutation check runs with O2G_MUTANTS=1 (O2G_MUTANTS=1 ctest -L mutants)")
-    return False
-
-
 def main():
     if "--mutants-only" in sys.argv:
         args = [a for a in sys.argv[1:] if a != "--mutants-only"]
-        return mutants(os.path.abspath(args[0])) if mutants_asked() else 77
+        return mutants(os.path.abspath(args[0]))
     if "--mutants" in sys.argv:
         args = [a for a in sys.argv[1:] if a != "--mutants"]
         rc = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), *args]).returncode

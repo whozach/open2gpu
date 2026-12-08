@@ -5,7 +5,8 @@ records, and every stop and refusal. No GPU, no driver, no real guard.
 
 usage: python3 -I test_single_runner.py PATH/TO/o2g_simrun [--mutants | --mutants-only]
   --mutants: also break run_single_gpu.sh in copies (MUTANTS) and require these tests to fail on each.
-  --mutants-only: the mutation check alone (it runs the unbroken copy first), only when O2G_MUTANTS=1, else exit 77.
+  --mutants-only: the mutation check alone (it runs the unbroken copy first); ctest runs it through
+    tools/ci/if-mutants.sh (label mutants, skipped unless O2G_MUTANTS=1).
 SPDX-License-Identifier: MIT
 """
 import json
@@ -364,14 +365,6 @@ def mutants(sim):
     return 1 if survivors else 0
 
 
-def mutants_asked():
-    """--mutants-only (ctest afrtest_single_*_mutants, LABELS mutants): runs only when O2G_MUTANTS=1, else skip (77)."""
-    if os.environ.get("O2G_MUTANTS") == "1":
-        return True
-    print("skipped: the mutation check runs with O2G_MUTANTS=1 (O2G_MUTANTS=1 ctest -L mutants)")
-    return False
-
-
 def main():
     args = [a for a in sys.argv[1:] if a not in ("--mutants", "--mutants-only")]
     if len(args) != 1:
@@ -379,7 +372,7 @@ def main():
         return 64
     sim = os.path.abspath(args[0])
     if "--mutants-only" in sys.argv:
-        return mutants(sim) if mutants_asked() else 77
+        return mutants(sim)
     tests(sim)
     print(f"single runner: {checks} checks, {fails} failed")
     if fails:

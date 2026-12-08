@@ -97,8 +97,10 @@ if(O2G_CORE_TESTS)
   target_compile_options(o2g_profile_tests PRIVATE -Wall -Wextra)
   add_test(NAME o2g_profile_tests COMMAND o2g_profile_tests ${CMAKE_CURRENT_SOURCE_DIR}/profile/cases)
   add_test(NAME o2g_profile_cli COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_profile_cli.py $<TARGET_FILE:o2g_profile>)
-  add_test(NAME o2g_profile_mutants COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_mutants.py ${CMAKE_CXX_COMPILER})
-  set_tests_properties(o2g_profile_mutants PROPERTIES TIMEOUT 900)
+  # Mutation check (label mutants): skipped unless O2G_MUTANTS=1 (tools/ci/if-mutants.sh, docs/testing.md).
+  add_test(NAME o2g_profile_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/if-mutants.sh
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_mutants.py ${CMAKE_CXX_COMPILER})
+  set_tests_properties(o2g_profile_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 900)
   add_test(NAME o2g_pacer_firewall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacer_firewall.sh ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()
 

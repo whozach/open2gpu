@@ -48,7 +48,10 @@ add_test(NAME afrtest_runners COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_r
 add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_claim_pins.py)
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
-add_test(NAME afrtest_report_mutants COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/report_mutants.py)
+# Mutation check of p1b_report.py (label mutants, see the single-GPU ones below).
+add_test(NAME afrtest_report_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
+  python3 ${CMAKE_CURRENT_SOURCE_DIR}/report_mutants.py)
+set_tests_properties(afrtest_report_mutants PROPERTIES LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 1800)
 add_test(NAME afrtest_docs COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_docs.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_frame_columns COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_frame_columns.py)
 add_test(NAME afrtest_reader_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_reader_fuzz.py --cases 120)
@@ -64,12 +67,12 @@ add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/
 set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 600)
 add_test(NAME afrtest_single_runner COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun>)
 set_tests_properties(afrtest_single_runner PROPERTIES TIMEOUT 600)
-# Their mutation checks (tens of minutes): LABELS mutants, a skip (77) unless O2G_MUTANTS=1, so the default run and
-# CI stay short. Run them with: O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants
-add_test(NAME afrtest_single_report_mutants
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants-only)
-add_test(NAME afrtest_single_runner_mutants
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun> --mutants-only)
+# Their mutation checks (minutes each): LABELS mutants, skipped (77) by tools/ci/if-mutants.sh unless O2G_MUTANTS=1,
+# so the default run and CI stay short. Run them with: O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants
+add_test(NAME afrtest_single_report_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
+  python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun> --mutants-only)
+add_test(NAME afrtest_single_runner_mutants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../ci/if-mutants.sh
+  python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun> --mutants-only)
 set_tests_properties(afrtest_single_report_mutants afrtest_single_runner_mutants PROPERTIES
   LABELS mutants SKIP_RETURN_CODE 77 TIMEOUT 3600)
 set_tests_properties(afrtest_pacer_cli afrtest_args_fuzz afrtest_docs afrtest_rehearsal afrtest_single_report

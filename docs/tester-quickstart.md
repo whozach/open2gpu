@@ -25,12 +25,12 @@ Write down the card model, the driver version and the Vulkan version. The issue 
 ```sh
 cmake -S tools/afrtest -B build/afrtest -G Ninja        # needs CMake, a C++17 compiler, the Vulkan headers, glslc, Python 3
 cmake --build build/afrtest
-ctest --test-dir build/afrtest -j4 --timeout 900       # 25 tests, no GPU is used
+ctest --test-dir build/afrtest -j4 --timeout 900       # 30 tests, no GPU is used
 ```
 
-Ninja is optional: without it, leave out `-G Ninja`. All 25 tests should pass. The two mutation tests
-(`afrtest_report_mutants`, `o2g_profile_mutants`) take several minutes each; to skip them while you are in
-a hurry, add `-E mutants`. If a test fails, that is a good report: keep the last 30 lines of the output.
+Ninja is optional: without it, leave out `-G Ninja`. 26 tests should pass and 4 show as skipped: the
+mutation checks (label `mutants`) take minutes each and run only with `O2G_MUTANTS=1 ctest --test-dir
+build/afrtest -L mutants`. If a test fails, that is a good report: keep the last 30 lines of the output.
 
 ## 3. Let the app look at your PC (5 minutes, no game)
 
