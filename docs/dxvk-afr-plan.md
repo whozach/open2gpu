@@ -98,9 +98,9 @@ For the link builder (core/link):
 For the core builder (core/afr):
 5. `FramePacer::schedule` is meant to be called where? DXVK presents on its `dxvk-submit` thread; sleeping there blocks other submissions. Would the pacer run its own present thread, or should DXVK delay the present differently?
 6. With GPU0 slower (desktop load), should the router support uneven splits (e.g. GPU1 takes 2 of 3 frames) or is the pacer enough?
-7. Licensing/build glue: `core/` is MIT + CMake, DXVK is zlib + meson. Plan: build the few core files as a meson static library inside the fork with their MIT headers kept (both licences permissive; legal research to confirm).
+7. Licensing/build glue: `core/` is MIT + CMake, DXVK is zlib + meson. Plan: build the few core files as a meson static library inside the fork with their MIT headers kept (both licences permissive; to be confirmed).
 
-For the team:
+For the project:
 8. First P2 target: our own `tools/d3d11smoke` extended with a swap chain inside headless gamescope (fully under our control, exact hashes), then Unigine Heaven D3D11 (Windows build; see `docs/dxvk-test-titles.md`).
 
 ## 7. As built: step A, the broadcast gate (P2 round 1, W6–W8) and AFR routing (round 2, W9)
@@ -148,7 +148,7 @@ What this gives up: the CPU cost of every call is paid twice on the app thread (
 | Check | Result |
 |---|---|
 | W6 offscreen 1280x720, 300 frames: hash env off vs `O2G_AFR=1` (Wine and native) | identical, `rgb 6a9b123638951183`, `rgba 77ec386f8a620b83`, PASS |
-| W6 second device | log names GPU0 and GPU1 by PCI address; GPU1 VRAM +16 to +51 MiB while it exists, GPU1 otherwise idle |
+| W6 second device | log names GPU0 and GPU1 by PCI address; GPU1 VRAM up to +51 MiB while it exists, GPU1 otherwise idle |
 | W7 broadcast, swap chain, 300 frames, 64 loops | 300/300 frames: GPU0 hash = GPU1 hash = CPU-computed expected hash; 0 unmirrored calls |
 | W7 broadcast, swap chain, 120 frames, 2048 loops (0.66 ms GPU per frame) | 120/120 frames equal and as expected; 0 unmirrored calls |
 | W8 frame CSV | 300 rows `frame,present_ns,gpu`, frames 0..299, intervals strictly increasing, last row 60–100 ms before the file was closed (so the clock is CLOCK_MONOTONIC, not RAW) |
@@ -297,6 +297,8 @@ Known limits of this version:
 - GPU0 waits for the link on its main queue just before the present. GPU0's next frame queues behind that wait, so a GPU1 frame that arrives late delays GPU0 by that much (no second present queue yet, see the table above).
 
 ### Numbers on an idle pair: link vs staging vs one GPU (W15)
+
+No frame pacer in W15 either (see the W11 note). DXVK 3.2 base, descriptor heaps on (`VK_EXT_descriptor_heap` enabled); newer upstream DXVK turns them off on this GPU generation, so a rebased fork may measure differently.
 
 Same settings as W11 (`bench-afr.sh`: d3d11smoke swap chain, 2560x1440, `--loops 9340`, 1500 frames, no per-frame verify), fork with the W14a link, Proton Experimental's Wine, headless gamescope. GPU1 idle (0 % before every run). GPU0 also drives the desktop and a game-streaming host (87–90 % load before every run), which is why GPU0 alone is slower than GPU1 alone. Wall-clock FPS per repeat; only runs with no other GPU or CPU test on the machine are counted (two later repeats of all runs, plus a third repeat of the GPU-bound runs; a first round overlapped another test and is left out, though it was within 2 % of the others).
 

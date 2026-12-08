@@ -473,8 +473,8 @@ class TestKeyboard(Base):
         self.assertEqual(self.b.gpuState["state"], "vm")
         self.assertTrue(banner.isVisible())
         self.assertGreater(banner.height(), 20)
-        self.assertIn("GPU1_IN_VM", self.js(banner, "blockText.text"))
-        self.assertEqual(self.js(banner, "blockTitle.text"), "GPU1 is in a virtual machine")
+        self.assertIn("virtual machine", self.js(banner, "blockText.text"))
+        self.assertEqual(self.js(banner, "blockTitle.text"), "Games are paused: second card in a virtual machine")
         pid = self.b.profiles[0]["id"]
         r = self.js(self.win, f"app.launch({json.dumps(pid)})")
         self.assertFalse(r["ok"])
@@ -557,6 +557,14 @@ class TestKeyboard(Base):
         from o2gapp import shortcuts
         shown = self.js(help_, "groups.reduce((n, g) => n + g.rows.length, 0)")
         self.assertEqual(int(shown), len(shortcuts.SHORTCUTS))
+        # the known limitations, with the anti-cheat warning (README "Known limits", in short)
+        limits = self.win.findChild(QObject_(), "helpLimits")
+        text = self.js(limits, "(function () { const r = []; for (let i = 0; i < children.length; i++)"
+                               " if (children[i].text !== undefined) r.push(children[i].text); return r.join('\\n') })()")
+        self.assertEqual(text.count("•  "), 5, text)
+        for want in ("tested only on a test scene", "two NVIDIA graphics cards", "does not add video memory",
+                     "Anti-cheat: do not use Open2GPU", "does not hide from, spoof or bypass anti-cheat"):
+            self.assertIn(want, text)
         if self.win.isActive():
             self.key(Qt.Key.Key_Escape)
         else:

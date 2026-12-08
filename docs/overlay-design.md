@@ -36,7 +36,7 @@ present, so a separate layer is never needed for our own data.
 
 **C. Out-of-game view.** The AFR core and the DXVK fork publish per-frame stats (frame, present_ns, gpu, copy
 time) to a small shared-memory ring or Unix socket in the user's runtime folder; NVML gives per-GPU load. A
-panel on another screen (the planned Open2GPU desktop app, the same layer-shell approach as the team's status
+panel on another screen (the planned Open2GPU desktop app, the same layer-shell approach as a desktop status
 panel) or `o2g-bench watch` in a terminal draws it. Nothing is added to the game's frame, and it can show
 everything including AFR pacing. It is not visible inside a fullscreen game on a single screen.
 

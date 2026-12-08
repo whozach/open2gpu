@@ -1,7 +1,7 @@
 # Building DXVK for Open2GPU (W1)
 
 Status: upstream DXVK **v3.2** (commit `1011dd97`, "Release 3.2") builds from source on the
-team PC for Linux (DXVK-native `.so`) and for Windows 64-bit (DLLs, cross-compiled).
+project's test PC for Linux (DXVK-native `.so`) and for Windows 64-bit (DLLs, cross-compiled).
 No root, no system packages installed.
 
 The fork lives in its own checkout, `$HOME/Projects/dxvk-o2g`, branch `o2g/main`, local

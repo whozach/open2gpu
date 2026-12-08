@@ -84,10 +84,13 @@ prefixes the app makes are in `$XDG_DATA_HOME/open2gpu/prefixes/`.
   changes Steam's files.
 - Games with known anti-cheat files or folders next to them (EasyAntiCheat, BattlEye, Vanguard,
   `start_protected_game.exe`, ...) are refused; the check goes by names and can miss one.
-- **GPU guard:** with Settings → GPU guard (or `$O2G_GPU_GUARD`) set, `run.sh` runs `GUARD pre <run
-  folder>` before the program and `GUARD post <run folder>` after it, also after Stop. A non-zero
-  `pre` starts nothing (run state "refused"). `post` 2 = correctable PCIe errors, logged; 3 or more =
-  stop all GPU work and report: the app shows an error and the run is marked red. `none` turns it off.
+- **GPU guard (optional):** a small read-only script you choose in Settings → GPU guard (or
+  `$O2G_GPU_GUARD`). `run.sh` runs `GUARD pre <run folder>` before the program and `GUARD post <run
+  folder>` after it, also after Stop. A non-zero `pre` starts nothing (run state "refused"). `post` 2 =
+  correctable PCIe errors, logged; 3 or more = a serious GPU error: the app shows it and marks the run
+  red; it does not fix anything. A guard should only read (the kernel log, PCIe error counters, the
+  driver's health report) and must not reset, unload or change a GPU; Open2GPU never does that either.
+  Empty or `none`: games run without the check. Open2GPU does not ship a guard yet.
 - **Stop file:** while `GPU_STOP` exists (`$O2G_GPU_STOP_FILE`, else next to the guard's folder:
   `<dir>/tools/guard.sh` -> `<dir>/GPU_STOP`), no launch starts; `run.sh` checks it again at start.
 - **GPU1 in a virtual machine:** while `GPU1_IN_VM` exists (`$O2G_GPU1_IN_VM_FILE`, else next to

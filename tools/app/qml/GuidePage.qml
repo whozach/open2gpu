@@ -102,7 +102,7 @@ Item {
                         Txt {
                             width: parent.width - vmChip.width - Theme.s12; wrapMode: Text.Wrap
                             anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("GPU1_IN_VM is set: GPU1 is handed to a virtual machine. No run starts and this page reads nothing of GPU1 until the file is removed.")
+                            text: qsTr("The second card is marked as used by a virtual machine. No game starts, and this page reads nothing of that card until the marker file is deleted.")
                             color: Theme.sub; font.pixelSize: Theme.fs12
                         }
                     }

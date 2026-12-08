@@ -57,7 +57,7 @@ extension structs, which is where a log-based design breaks first. It
 handles reused command buffers naturally, and a wrong guess becomes "frame
 on GPU0" right at the call. The price is the CPU time of double recording.
 The D3D11 tee measured that cost on a small smoke test: about 6 % lower fps
-for about 12 calls per frame (broadcast mode; AFR mode showed no visible cost, within noise) **[measured: `docs/dxvk-unmirrored.md` item
+for about 12 calls per frame (broadcast mode, 2 runs each, so about the size of their noise. AFR mode without the frame copy showed no visible cost in the W15 empty-shader runs (DXVK 3.2 base, descriptor heaps on; 1067 and 1302 vs 1088 and 1082 fps); with the link or staging copy the CPU cost is large (371-412 fps). Not measured on a game) **[measured: `docs/dxvk-unmirrored.md` item
 10]**. A game recording thousands of commands per frame is not measured.
 Step 3 of the build order measures it first.
 

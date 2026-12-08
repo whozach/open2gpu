@@ -62,8 +62,8 @@ Item {
                                 { k: "wine", label: qsTr("Wine binary"), hint: qsTr("Wine or Proton's Wine, e.g. <Proton>/files/bin/wine. Used read-only."), ph: qsTr("/path/to/wine"), dlg: wineDialog },
                                 { k: "smoke_exe", label: qsTr("Smoke test program"), hint: qsTr("d3d11smoke.exe, built with tools/d3d11smoke/build.sh win64."), ph: qsTr("/path/to/d3d11smoke.exe"), dlg: smokeDialog },
                                 { k: "gamescope", label: qsTr("gamescope"), hint: qsTr("Used for hidden runs (headless back end)."), ph: qsTr("gamescope"), dlg: null },
-                                { k: "gpu1_pci", label: qsTr("Second GPU (optional)"), hint: qsTr("PCI address for O2G_GPU1, e.g. 0000:07:00.0. Empty: the render build picks the other card."), ph: qsTr("auto"), dlg: null },
-                                { k: "gpu_guard", label: qsTr("GPU guard (optional)"), hint: qsTr("A health check run before and after every launch (guard pre|post <run folder>). Refusal stops the launch; exit 3 or more means stop all GPU work. Empty: $O2G_GPU_GUARD."), ph: qsTr("none"), dlg: null }
+                                { k: "gpu1_pci", label: qsTr("Second GPU (optional)"), hint: qsTr("PCI address for O2G_GPU1, e.g. 0000:03:00.0. Empty: the render build picks the other card."), ph: qsTr("auto"), dlg: null },
+                                { k: "gpu_guard", label: qsTr("GPU guard (optional)"), hint: qsTr("A read-only health-check script of your own, run before and after every launch (guard pre|post <run folder>). If it refuses, the game does not start; exit 3 or more marks the run red. Empty: $O2G_GPU_GUARD, else no check."), ph: qsTr("none"), dlg: null }
                             ]
                             delegate: Column {
                                 required property var modelData

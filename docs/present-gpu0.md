@@ -176,7 +176,7 @@ of every 16th swapchain image). Script: `core/link/tests/run_l3.sh`.
 Conditions:
 - Two plain VkDevices (the external-device API) on both GPUs; the GPU pair
   was free of games and other tests.
-- GPU0 carried 72-94 % desktop load (a streaming encoder) during every run.
+- GPU0 carried desktop load (a streaming encoder) during every run: samples between 59 and 99 %.
 - 2560x1440 at 82.5 frames/s, 12 s, FIFO, KeepAlive on GPU1.
 - No window appeared on the desktop (compositor client list checked during
   each run).

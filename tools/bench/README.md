@@ -141,7 +141,7 @@ tools/bench/run-afr-compare.sh --size 1920x1080 --frames 300 --runs "gpu1 gpu0"
 ```
 0. `GPU_SAMPLING=none|gpu0|5|2|1` (default `none`: no NVML at all) becomes `--no-nvml`, nothing (NVML for
    GPU0 only, GPU1 from sysfs) or `--gpu1-interval-ms N000 --nvml-min-ms N000` for every run (same names
-   as the testers' sampling policy); `tools/afrtest/run_p1b_common.sh` does the same (no `gpu0`). `2` and `1`
+   as the project's GPU sampling policy); `tools/afrtest/run_p1b_common.sh` does the same (no `gpu0`). `2` and `1`
    only when `GPU_SAMPLING_CLEARED` next to the stop file (`$O2G_SAMPLING_CLEARED` overrides the path) says
    the after-reboot sequence cleared that rate (missing = `5`); anything but `none` is refused while the
    stop file exists; both refusals exit 2 before any NVML call (`tools/afrtest/sampling_gate.sh`).

@@ -11,21 +11,22 @@ For problems with the GPUs themselves (one GPU found, no speed-up, stutter), see
 
 ## Starting a game
 
-### "GPU_STOP is set (<path>): no GPU run starts until it is removed."
-A GPU problem was reported, and the stop file was created so that nothing else runs on the GPUs.
-Open the file to read the reason. Only whoever runs the test machine removes it, after
-the cause is fixed. While it is there, the Live page shows "GPU work stopped" and the app makes no
+### "A stop file exists (<path>): no game starts and no GPU is read until it is deleted."
+A GPU problem was reported, and the stop file was created (by you, or by a watcher you run) so that
+nothing else runs on the GPUs. Read the first lines of the file for the reason, fix the cause, then
+delete the file. Open2GPU never creates or deletes it. While it is there, the Live page shows "GPU work stopped" and the app makes no
 NVML call (NVML is the NVIDIA driver library the app reads GPU load from).
 
 ### "GPU work is stopped: GPU_STOP is set."
 This is the same stop file as above, as shown on the Live page. GPU readings are paused until the
 file is removed.
 
-### "GPU1 is handed to a virtual machine (GPU1_IN_VM is set: <path>)."
-GPU1 is lent to a virtual machine (for example a Windows VM). While the file is there, no game starts
-(also with Open2GPU off), the app reads GPU0 only and touches nothing of GPU1. Only the person in charge
-of the machine makes and removes the file; when GPU1 is back with the NVIDIA driver, the app reads both
-GPUs again by itself.
+### "Games are paused. The file <path> exists, which tells Open2GPU that the second graphics card belongs to a virtual machine."
+The second card is lent to a virtual machine (for example a Windows VM). You make and delete the file
+yourself; Open2GPU never does. While it exists, the app reads the first card only, and even a game
+started with Open2GPU off is refused, because such a game still loads graphics libraries that list
+both cards. When the card is back with the NVIDIA driver and the file is gone, both cards are read
+again.
 
 ### "<GPU> does not answer. It may be down; no run should start."
 NVML could not read one of the cards. The app refuses every launch while this shows. Do not start
@@ -43,17 +44,26 @@ Runs on the GPUs are kept one at a time. Stop the other run on the Live page, or
 After a run, the GPUs get a short rest before the next one. Try again after the time shown.
 
 ### "GPU guard not found or not executable: <path>"
-The GPU guard (the health-check script that runs before and after every launch) is missing or not
-executable. Fix the path in Settings → GPU guard, or make the file executable.
+The GPU guard (an optional health-check script that runs before and after every launch) is missing or
+not executable. Fix the path in Settings → GPU guard, make the file executable, or leave the field
+empty.
+
+**GPU guard (optional).** A guard is a small script you choose in Settings. Open2GPU runs it before a
+game starts (`pre`) and after it ends (`post`). A guard should only read (the kernel log, PCIe error
+counters, the driver's health report). It must not reset, unload or change a GPU, and Open2GPU never
+does that either. If `pre` fails, the game is not started. If `post` reports a serious GPU error,
+Open2GPU shows it and marks the run red; it does not fix anything. Leave the field empty if you have no
+guard; games then run without the health check. Open2GPU does not ship a guard yet.
 
 ### "<name> was not started: <reason>."
 The run script refused to start the game. The most common reason is "the GPU guard refused this
 run": the guard's check before the launch failed, so the game was not started. The run folder has
 `guard.*` files with the guard's own output. Read them before trying again.
 
-### "GPU guard rc <n>: stop all GPU work and report. Details: guard.* in the run folder."
-The guard's check after the run found a problem (return code 3 or higher). Stop all GPU work, save
-diagnostics and report it. The guard may also have created GPU_STOP.
+### "The GPU guard reported a serious problem (code <n>). Read the guard files in the run folder before you start another game."
+The guard's check after the run found a problem (return code 3 or higher). Stop all GPU work, read the
+`guard.*` files in the run folder, save diagnostics and report it. A separate watcher can create the
+stop file; the guard only reads it.
 
 ### "This game is inside a Steam library. The app never launches or changes Steam games."
 Open2GPU never touches Steam's files or games in this version. Use a copy of the game outside

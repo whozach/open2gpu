@@ -1,14 +1,14 @@
 # D3D11 test titles for P2 and how to launch them on our DXVK build (W5)
 
 Builds on a list of candidate titles and their licence notes, kept outside this repository; this file adds how each title runs through **our** DXVK build. Nothing here was downloaded or launched except our own `tools/d3d11smoke`.
-Tags: [ran] = run on the team PC. [unverified] = not tested. Licence column is legal research's reading, not legal advice.
+Tags: [ran] = run on the project's test PC. [unverified] = not tested. The licence column is a reading of each licence, not advice.
 
 ## Ranked list
 
 | # | Title | API | Why | GPU-bound at 1440p? | Temporal data | Licence / cost | State |
 |---|---|---|---|---|---|---|---|
 | 1 | **Our `tools/d3d11smoke`** (MIT) | D3D11 | Fully ours, frame-locked, exact image hash per run; Map(DISCARD) upload every frame | Yes, by `--loops` (2048 loops at 1440p = 2.63 ms GPU per frame) | None | MIT | [ran] offscreen through our build, Wine and native. Needs a swap-chain mode for P2 present tests |
-| 2 | **Unigine Heaven 4.0 Basic, Windows build** | D3D11 (also D3D9) | Classic tessellation-heavy flythrough; MSAA, no TAA [unverified] | Likely with extreme tessellation + 8x MSAA [unverified] | None expected [unverified] | Free, evaluation/educational use only, no redistribution, no commercial use | Not downloaded. **the performance tester's download is the Linux build (OpenGL), which does not use DXVK.** P2 needs `Unigine_Heaven-4.0.exe` (260 MB) |
+| 2 | **Unigine Heaven 4.0 Basic, Windows build** | D3D11 (also D3D9) | Classic tessellation-heavy flythrough; MSAA, no TAA [unverified] | Likely with extreme tessellation + 8x MSAA [unverified] | None expected [unverified] | Free, evaluation/educational use only, no redistribution, no commercial use | Not downloaded. **the copy downloaded for the bench is the Linux build (OpenGL), which does not use DXVK.** P2 needs `Unigine_Heaven-4.0.exe` (260 MB) |
 | 3 | **Unigine Valley 1.0 Basic, Windows build** | D3D11 (also D3D9) | Same engine, outdoor scene | Likely [unverified] | None expected [unverified] | Same as Heaven | Not downloaded (`Unigine_Valley-1.0.exe`, 359 MB) |
 | 4 | Diligent Engine samples (Apache-2.0) | D3D11/D3D12/Vulkan from one code base | Open source, scriptable; same scene on D3D11 (DXVK) and Vulkan (later layer) | Pick heavy samples [unverified] | Some samples have TAA [unverified] | Apache-2.0 | Source only; now buildable here with llvm-mingw [unverified] |
 | 5 | Microsoft DirectX-SDK-Samples (MIT) | D3D11 | Small API-feature tests: UAVs, deferred contexts, queries, compute (step D/F checks) | Mostly light | Some | MIT | MSVC projects; needs a CMake/mingw port [unverified] |

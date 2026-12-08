@@ -96,7 +96,7 @@ class TestGpu1InVm(Base):
         for p in kinds:
             with self.subTest(kind=p.kind, enabled=p.enabled):
                 errs = launcher.plan(p, s).errors
-                self.assertTrue([e for e in errs if "GPU1_IN_VM is set" in e], errs)
+                self.assertTrue([e for e in errs if "belongs to a virtual machine" in e], errs)
                 d = launcher.dry_run(p, s)
                 self.assertFalse(d["ok"])
                 self.assertIn(str(self.vm), "\n".join(d["errors"]))
@@ -222,7 +222,7 @@ class TestGpu1InVm(Base):
         self.assertEqual(gpu_health(False, None, "", 1, {0}, gpu1_in_vm=True)[0], "down")
         self.assertEqual(gpu_health(False, 99.0, "", 1, set(), busy_gpu=0, gpu1_in_vm=True)[0], "down")
         self.assertEqual(gpu_health(False, None, "", 1, set())[0], "down")                      # without the file
-        self.assertIn("GPU1_IN_VM", gpu_health(False, None, "", 1, set(), gpu1_in_vm=True)[1])
+        self.assertIn("virtual machine", gpu_health(False, None, "", 1, set(), gpu1_in_vm=True)[1])
 
     # ---------- files of GPU1 ----------
     def reads(self, fn):

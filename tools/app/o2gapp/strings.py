@@ -1,7 +1,7 @@
 """Every message the app's Python code writes for people, in one place, so it can be translated later.
 
     from .strings import t
-    t("launch.stop_set", path=stopf)   # "GPU_STOP is set (<path>): no GPU run starts until it is removed."
+    t("launch.stop_set", path=stopf)   # "A stop file exists (<path>): no game starts and no GPU is read until it is deleted."
 
 A message is a str.format template with named fields; t() fills them in. An unknown key or a missing
 field raises. Sentences are never glued together from pieces, so a translation can order a sentence its
@@ -43,9 +43,9 @@ MESSAGES = {
     "launch.busy": "Another run ({name}) is still going; tests run one at a time.",
     "launch.gap": "Wait {seconds} s: GPU runs keep {gap} s idle between them.",
     "launch.guard_missing": "GPU guard not found or not executable: {path}",
-    "launch.stop_set": "GPU_STOP is set ({path}): no GPU run starts until it is removed.",
+    "launch.stop_set": "A stop file exists ({path}): no game starts and no GPU is read until it is deleted.",
     "launch.stop_refused": "{name} is set",
-    "launch.gpu1_in_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set: {path}). Nothing from Open2GPU touches GPU1 and no game starts until the file is removed.",
+    "launch.gpu1_in_vm": "Games are paused. The file {path} exists, which tells Open2GPU that the second graphics card belongs to a virtual machine. Open2GPU does not touch that card, and starts no game (even with Open2GPU off) while the file exists. When the card is back with the NVIDIA driver, delete the file by hand.",
     "launch.guard_refused": "the GPU guard refused this run",
     "launch.not_saved": "Save the profile first.",
     "launch.running": "This game is already running.",
@@ -103,17 +103,17 @@ MESSAGES = {
     "check.gamescope_found": "Found: {path}",
     "check.gamescope_missing": "Not found: hidden runs and the smoke test will fail.",
     "check.gpu1_auto": "Automatic: the render build picks the other card.",
-    "check.gpu1_form": "Use the form 0000:07:00.0.",
+    "check.gpu1_form": "Use the form 0000:03:00.0.",
     "check.gpu1_absent": "No PCI device with this address.",
     "check.gpu1_ok": "PCI device present.",
     "check.guard_off": "Off on purpose: launches run without a health check.",
     "check.guard_unset": "Not set (and no $O2G_GPU_GUARD): launches run without a health check.",
     "check.guard_found_env": "Found (from $O2G_GPU_GUARD).",
     "check.guard_missing_env": "Not found or not executable (from $O2G_GPU_GUARD).",
-    "check.vm_set": "Set: GPU1 is handed to a virtual machine. Nothing from Open2GPU touches it and no run starts.",
+    "check.vm_set": "Set: the second card is marked as used by a virtual machine. Open2GPU leaves it alone and starts no game.",
     "check.vm_not_set": "Not set: GPU1 is with the NVIDIA driver here.",
     "check.vm_unknown": "Unknown: set a GPU guard (or $O2G_GPU1_IN_VM_FILE) so the app can see it.",
-    "check.gpu1_in_vm": "Not checked: GPU1 is handed to a virtual machine (GPU1_IN_VM is set).",
+    "check.gpu1_in_vm": "Not checked: the second card is marked as used by a virtual machine.",
     "check.stop_unknown": "Unknown: set a GPU guard (or $O2G_GPU_STOP_FILE) so the app can see it.",
     "check.stop_set": "Set: no GPU run starts until it is removed.",
     "check.stop_not_set": "Not set.",
@@ -122,12 +122,12 @@ MESSAGES = {
     "settings.no_smoke": "d3d11smoke.exe not found.",
     "settings.sampling_default": "GPU0 is read through NVML (load, VRAM, temperature, power). GPU1: only its PCIe link, from sysfs; the app makes no NVML call to GPU1.",
     "settings.sampling_gpu1_on": "GPU0 is read through NVML. GPU1 through NVML too, once every {ms} ms.",
-    "settings.sampling_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set): GPU0 is read as usual; GPU1 gets no NVML call and none of its sysfs files is read.",
+    "settings.sampling_vm": "The second card is marked as used by a virtual machine: GPU0 is read as usual; GPU1 gets no NVML call and none of its sysfs files is read.",
     "settings.sampling_stop": "GPU_STOP is set: no NVML call is made at all, on either GPU, and GPU readings are paused. Once it is removed, GPU0 is read through NVML and GPU1 shows only its PCIe link, from sysfs.",
     "settings.sampling_no_switch": "NVML for GPU1 cannot be turned on in the app: it needs at least {min_s} s between samples, and a shorter interval only after the after-reboot check has cleared it (docs/nvml-policy.md).",
 
     # ---------- GPU states on the Live page (live.py) ----------
-    "gpu.gpu1_in_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set). Only GPU0 is read, nothing touches GPU1 and no run starts until the file is removed.",
+    "gpu.gpu1_in_vm": "The second card is marked as given to a virtual machine. Only the first card is read, and no game starts. Delete the marker file (the Health check shows it) when the card is back with the NVIDIA driver.",
     "gpu.stopped": "GPU work is stopped: GPU_STOP is set. GPU readings are paused and no run starts until it is "
                    "removed.",
     "gpu.stalled": "GPU{gpu} stopped answering ({seconds} s without a reply). It may be down; readings are on "
@@ -163,16 +163,16 @@ MESSAGES = {
     "doctor.title_gpu1": "Second GPU address",
     "doctor.fix_gpu1": "Leave Settings → Second GPU empty (automatic) or enter an address from the list above.",
     "doctor.title_guard": "GPU guard",
-    "doctor.fix_guard": "Set Settings → GPU guard to the health-check script the test scripts use, so every launch "
-                        "checks the GPUs before and after.",
+    "doctor.fix_guard": "Optional: set Settings → GPU guard to a read-only health-check script if you have one. "
+                        "Without it, games run with no check before or after.",
     "doctor.title_vm": "GPU1 in a virtual machine",
-    "doctor.vm_set": "GPU1_IN_VM is set ({path}): GPU1 belongs to a virtual machine. No run starts and nothing touches GPU1.",
-    "doctor.fix_vm": "Wait until GPU1 is back with the NVIDIA driver and the file is removed. Only whoever runs this machine removes it.",
+    "doctor.vm_set": "The file {path} is present: the second card is marked as used by a virtual machine. No game starts.",
+    "doctor.fix_vm": "Stop the virtual machine and give the card back to the NVIDIA driver, then delete the file. Open2GPU never creates or deletes this file.",
     "doctor.gpus_vm": "GPU1 is not checked: it is handed to a virtual machine. Seen here: {names}.",
     "doctor.title_stop": "GPU_STOP",
     "doctor.stop_set": "Set at {path}: no GPU run starts.",
-    "doctor.fix_stop": "A GPU problem was reported. Read the reason in the file, fix the cause, then remove the "
-                       "file. Only remove it when whoever runs the test machine says so.",
+    "doctor.fix_stop": "A GPU problem was reported. Read the reason in the first lines of the file, fix the "
+                       "cause, then delete the file. Open2GPU never creates or deletes it.",
     "doctor.title_disk": "Space for run folders",
     "doctor.disk_unknown": "Could not read the free space.",
     "doctor.fix_disk_unknown": "Check that {folder} is on a mounted, writable disk.",
@@ -218,10 +218,10 @@ MESSAGES = {
     "guide.title_wine": "Wine or Proton (Windows games)",
     "guide.fix_wine": "Install Wine, or set a Proton build's files/bin/wine in Settings.",
     "guide.title_work": "GPU work",
-    "guide.gpus_vm": "GPU1 is handed to a virtual machine (GPU1_IN_VM is set), so it is not checked. Seen: {names}.",
-    "guide.paused": "Paused: GPU_STOP is set, so no run starts. Only whoever runs this machine "
-                    "removes it, after the cause is fixed.",
-    "guide.fix_guard": "Set Settings → GPU guard to the testers' health-check script.",
+    "guide.gpus_vm": "The second card is marked as used by a virtual machine, so it is not checked. Seen: {names}.",
+    "guide.paused": "Paused: a stop file exists, so no game starts. Read the reason in the file, fix the cause, "
+                    "then delete it.",
+    "guide.fix_guard": "Optional: set Settings → GPU guard to a read-only health-check script if you have one.",
     "guide.title_unknown": "Not measured here",
     "guide.unknown": "Whether the cards copy frames to each other quickly, how fast a game runs on two GPUs, and "
                      "whether a given game works: not measured. They need a run on the GPUs (the smoke test or "
@@ -338,8 +338,8 @@ MESSAGES = {
     "toast.diag_failed": "Diagnostics not saved: {reason}.",
     "toast.saved": "Saved {file}.",
     "toast.copied": "Copied to the clipboard.",
-    "toast.gpu1_in_vm": "GPU1 is in a virtual machine: no game starts.",
-    "toast.guard_rc": "GPU guard rc {rc}: stop all GPU work and report. Details: guard.* in the run folder.",
+    "toast.gpu1_in_vm": "Games paused: GPU1 is in a virtual machine.",
+    "toast.guard_rc": "The GPU guard reported a serious problem (code {rc}). Read the guard files in the run folder before you start another game.",
     "toast.not_started": "{name} was not started: {reason}.",
     "toast.refused": "refused",
     "toast.stopped": "{name} stopped.",

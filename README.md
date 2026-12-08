@@ -7,7 +7,7 @@ Most games can only use one GPU. Most "dual GPU" tools today only put side jobs
 actual rendering run on **both** cards, without SLI/NVLink bridges and without
 the game supporting multi-GPU itself.
 
-> **Status: early prototyping.** On a synthetic test scene, two GPUs reach up to about 1.65x one GPU (split 2:3, 12 ms of GPU work per frame, compared with the cleaner of the two cards; 1.37-1.47x at 3 ms per frame and no gain at 1.5 ms, where 1% lows get worse). All two-GPU numbers were measured with the opt-in `ema` pacer; the default `tick` pacer has no two-GPU measurement yet ([docs/P1-RESULTS.md](docs/P1-RESULTS.md)). They come from one test machine and have not been repeated on another. No game runs on both GPUs yet.
+> **Status: early prototyping.** On a synthetic test scene, two GPUs reach up to about 1.65x one GPU (split 2:3, 12 ms of GPU work per frame, compared with the cleaner of the two cards; 1.37-1.47x at 3 ms per frame and no gain at 1.5 ms, where 1% lows get worse). All two-GPU numbers on the synthetic scene were measured with the opt-in `ema` pacer (the Direct3D 11 test-program runs used no pacer); the default `tick` pacer has no two-GPU measurement yet ([docs/P1-RESULTS.md](docs/P1-RESULTS.md)). They come from one test machine and have not been repeated on another. No game runs on both GPUs yet.
 
 ## How it works (plan)
 
@@ -27,11 +27,35 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Known limits
 
-- On the test PC the second slot is PCIe Gen4 x4 (many desktop boards are similar), so only small amounts of data
-  can cross between the cards each frame.
-- Effects that reuse previous frames (TAA, DLSS/FSR upscalers) are hard for AFR.
-- CPU-bound games won't get faster.
-- AFR adds frames per second, not memory. Each GPU keeps its own copy of the game's data, so usable VRAM stays the size of one card (two 16 GB cards are not 32 GB). Pooling memory over the second slot is not practical: that link measured about 6 GB/s, far below a card's own memory speed. Splitting work by render pass is a later idea, not scheduled; it needs a feasibility study first.
+**State of the project**
+- **Only a test scene so far.** The two-GPU numbers in this repository come from a synthetic test scene
+  and from short runs on 2026-12-05 and 2026-12-06 on one PC with two identical NVIDIA cards. **No game
+  runs on both GPUs yet.**
+- **Not repeated since.** Two-GPU runs cannot be repeated on that PC at the moment, so changes made after
+  those runs were checked on one GPU and on the CPU only. Treat any two-GPU number here as a past
+  result, not a promise.
+- **One pacer was measured.** Every two-GPU number on the synthetic scene was measured with the opt-in
+  `ema` pacer. The default `tick` pacer has only simulated results so far.
+
+**What two GPUs can and cannot do**
+- **Alternate-frame rendering (AFR) only.** One GPU renders a frame, the other the next. Splitting one
+  frame between the cards and offloading side jobs are ideas, not features.
+- **More frames per second, not more memory.** Each GPU keeps its own copy of the game's data, so usable
+  VRAM stays the size of one card (two 16 GB cards are not 32 GB). Pooling memory over the second slot is
+  not practical: that link measured about 6 GB/s, far below a card's own memory speed. Splitting work by
+  render pass is a later idea, not scheduled; it needs a feasibility study first.
+- **The second slot limits the result.** On the test PC the second slot is PCIe Gen4 x4, so only small
+  amounts of data can cross between the cards each frame.
+- **Light frames can get worse.** When one GPU already renders a frame in about 3 to 4 ms or less, two
+  GPUs can raise the average frame rate but lower the 1% lows. One GPU is then the better choice.
+- **Effects that reuse previous frames are hard.** TAA and DLSS/FSR upscalers depend on the last frame,
+  which sits on the other card.
+- **CPU-bound games do not get faster.**
+- **No speed-up is promised.** The result depends on the game, resolution, frame rate and the second
+  card's link.
+
+Where it runs and what is not supported: see [What we do not support](#what-we-do-not-support).
+Anti-cheat: see [Warning](#warning).
 
 ## Warning
 
@@ -62,8 +86,9 @@ files. Do not attach benchmark numbers from games whose terms forbid publishing 
 belong to those projects. Do not report problems of Open2GPU's forks to them: the forks are not made,
 supported or endorsed by DXVK or vkd3d-proton.
 
-**Security problems:** TODO-SECURITY-CONTACT (a private way to report, to be set up before the repository
-is public). Until then, open an issue without exploit details and ask for a private channel.
+**Security problems:** see [SECURITY.md](SECURITY.md) (the private way to report is still a TODO, to be
+set up before the repository is public). Until then, open an issue without exploit details and ask for a
+private channel.
 
 ## What we do not support
 

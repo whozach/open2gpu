@@ -139,7 +139,7 @@ Columns:
   highest average fps at 12 and 24 ms, but GPU0 is then near its limit, and
   desktop noise makes spacing uneven (cv 0.10). **2:3 is the recommended
   split on this PC**: GPU1 sets the pace, GPU0 has slack for the desktop, and
-  spacing stays even (cv 0.023-0.031).
+  spacing stays even (cv 0.023-0.031 in these runs, up to 0.042 in the repeats).
 - **1% lows**: with the 2:3 split better than both single-GPU baselines at every
   cost (e.g. 12 ms: 125.7 vs 83.1 on GPU1 alone); 1:1 and 4:5 are worse than
   GPU1 alone at 6 ms (151.9 and 149.9 vs 165.8).

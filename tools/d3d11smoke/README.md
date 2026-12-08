@@ -63,7 +63,7 @@ WINE=... WINEPREFIX=... DXVK_DLLS=<fork>/out/win64/bin OUT_DIR=/tmp/o2g-check \
 ./afr-check.sh afr 300 64 1280x720 [-- O2G_SPLIT=2:3]     # or: broadcast | off
 ```
 
-## Results on the team PC (2026-12-05, DXVK v3.2 built from source)
+## Results on the project's test PC (2026-12-05, DXVK v3.2 built from source)
 
 | Path | GPU | Size, loops | GPU ms/frame (avg / max) | Wall fps | Pixels | Hash |
 |---|---|---|---|---|---|---|
@@ -91,11 +91,11 @@ The shader's alpha is now a constant 1.0 (was a tiny value from the loop result)
 | Swap chain, fork without O2G, frame CSV | 300, 64 | PASS; 300 CSV rows, frames 0..299 | same |
 | Swap chain, `O2G_AFR=broadcast`, verify CSV | 300, 64 | PASS; 300/300 frames GPU0 = GPU1 = expected | same |
 | Swap chain, broadcast, verify CSV | 120, 2048 (0.66 ms GPU) | PASS; 120/120 frames equal | `rgba 32fd77f14819fb83` |
-| Swap chain, 2000 frames, no verify | 2000, 64 | off 2304 fps, second device idle 2350 fps, broadcast 2167 fps (avg of 2 runs each) | `rgba 39ee146974850d83` |
+| Swap chain, 2000 frames, no verify | 2000, 64 | off 2304 fps, second device idle 2350 fps, broadcast 2167 fps (avg of 2 runs each; the gaps are about the size of the run-to-run noise) | `rgba 39ee146974850d83` |
 
 No frame pacer in these runs: they predate the fork's `O2G_PACER`, and headless presents are immediate.
 
-GPU1 VRAM: +16 to +51 MiB with the idle second device, about +70 MiB in broadcast mode.
+GPU1 VRAM: up to +51 MiB with the idle second device, about +70 MiB in broadcast mode.
 With `--hash-csv`, frame f's expected hash equals the fork's `hash_gpu0`/`hash_gpu1` for frame f.
 
 Not covered yet: MSAA, deferred contexts, UAVs, compute, BC/3D textures, `ResizeBuffers`, vsync.

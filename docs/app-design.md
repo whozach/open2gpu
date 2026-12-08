@@ -354,7 +354,7 @@ has a Simulated row, so an exported report cannot pass for a measurement.
 | Overlay model | `o2gapp/overlay.py` | Frame records to what an overlay panel shows |
 | Shortcuts | `o2gapp/shortcuts.py` | The keyboard shortcut list for the Help dialog and this document |
 | Messages | `o2gapp/strings.py` | Every message the Python code writes for people (window, command line and `--help`, dry run, report.md, diagnostics bundle), keyed, for a later translation. Not yet in it: QML labels (`qsTr` later), fixed tokens that tools read |
-| Pages | `qml/*.qml` | Games, Live, Runs, Titles (`TitlesPage`, `TitlesImportDialog`), Settings, Health check, Setup guide, Help (`HelpDialog`), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
+| Pages | `qml/*.qml` | Games, Live, Runs, Titles (`TitlesPage`, `TitlesImportDialog`), Settings, Health check, Setup guide, Help (`HelpDialog`: diagnostics, known limitations, shortcuts), profile import (`ImportDialog`), the error panel (`ErrorPanel`) and the fallback window (`ErrorWindow`), and shared controls (`Btn`, `Toggle`, `Seg`, `Stepper`, `Field`, `SettingRow`, `FocusRing`) |
 | Packaging | `packaging/` | Icon, menu entry, Arch PKGBUILD draft (not published) |
 
 Tests run on the CPU only, with no window on any screen and no GPU call:

@@ -232,7 +232,7 @@ AFR 2:3 over GPU1 alone (ratio of means, worst/best pairing): 6 ms 1.63x
 alone: 2.35x / 2.06x / 1.89x. Average fps repeats within 1%; 1% lows within
 3% for 2:3 and up to 15% for the automatic split.
 
-## Stall every 850 frames (extra check for the testers)
+## Stall every 850 frames (extra check)
 
 3 runs, 12 ms scene, 2070 measured frames, no image hashing, 00:12-00:14
 (`build/p1b-idle2-stall`, script `tools/afrtest/run_p1b_stall.sh`).

@@ -108,8 +108,9 @@ class ReleaseCheck(unittest.TestCase):
         (self.repo / "NOTICE").write_text("notice\n")
         self.commit("notice back")
         r = self.check("bad2", steps="clone,tarball")
-        self.assertIn("must not ship", r.stdout)
-        log = (self.t / "bad2" / "logs" / "tarball.log").read_text()
+        self.assertRegex(r.stdout, r"(?m)^tarball +FAIL")
+        log = (self.t / "bad2" / "logs" / "tarball.log").read_text()  # stdout shows only the log's last lines
+        self.assertIn("must not ship", log)
         for path in ("tools/x/results/run1.csv", ".github/workflows/", ".gitignore"):
             self.assertIn(path, log)
 

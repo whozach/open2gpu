@@ -3,7 +3,7 @@
 The whole chain from a GPU run to its verdict can be run on the CPU: the
 runner scripts, the bench runner, the run folders, the frame ring, the app's
 Runs, Live and report pages, `p1b_report.py`, `frame_log_analysis.py` and the
-team's analysis tools. Only the GPUs are replaced, by a model. This finds
+project's analysis tools. Only the GPUs are replaced, by a model. This finds
 broken paths, wrong file names and bad rules before a GPU slot is spent on
 them. It never produces a measurement, and every tool that judges runs
 refuses its output unless asked.
@@ -72,7 +72,7 @@ build/afrtest/o2g_simrun --gpus gpu0,gpu1 --split 2:3 --steps 584 --frames 600 -
 |---|---|---|
 | `tools/afrtest/p1b_report.py` (every mode) | exit 7, "Verdict: REFUSED", no numbers | exit 8, the rules are computed and printed as "Rules on SIMULATED input (not a verdict)", the only verdict line is "Verdict: SIMULATED ... NOT an acceptance" |
 | `tools/afrtest/frame_log_analysis.py` | exit 7 | reads the files, first line "SIMULATED INPUT" |
-| the team's analysis tools (testing folder) | exit 7 | exit 8, verdict "SIMULATED" |
+| the project's analysis tools (outside this repository) | exit 7 | exit 8, verdict "SIMULATED" |
 | `o2g_profile build` / `check --runs-root` (docs/title-profiles.md) | exit 7, no profile entry written | (no flag: a rehearsal is never evidence) |
 
 One simulated run anywhere in a folder makes the whole folder simulated: a
@@ -107,7 +107,7 @@ nothing and says so in each run folder; a stop file path in a temporary
 folder that is never created; an `nvidia-smi` on `PATH` that only counts
 calls (any call fails the rehearsal); the Vulkan loader pointed at no driver.
 The gaps between runs are cut short (`IDLE_GAP=0`, `RAMP_S=0.2`,
-`BENCH_IDLE_S=0.1`, `PAUSE=0`). The team's real stop file is never read or
+`BENCH_IDLE_S=0.1`, `PAUSE=0`). The real stop file is never read or
 written; no GPU is used, so none is needed.
 
 Each series writes the runner's own tree, `rehearsal-runner.log` and

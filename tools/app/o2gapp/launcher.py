@@ -24,7 +24,7 @@ GUARD_PRE_TAG = "open2gpu: guard pre rc="
 REFUSED_TAG = "open2gpu: refused: "
 STOP_NAME = "GPU_STOP"       # while this file exists, no GPU run starts
 VM_NAME = "GPU1_IN_VM"       # while this file exists, GPU1 belongs to a virtual machine: nothing touches it,
-                             # no run starts (made and removed only by the person in charge of the machine)
+                             # no run starts (made and removed only by whoever runs the machine, never by the app)
 REFUSED_EXIT = 97            # the guard refused to start the run
 TEST_TIMEOUT_S = 300
 TEST_GAP_S = 10              # idle time between GPU test runs

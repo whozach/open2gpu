@@ -97,14 +97,14 @@ Item {
                 Txt {
                     id: blockTitle
                     width: parent.width; wrapMode: Text.Wrap
-                    text: gpuBlock.st === "vm" ? qsTr("GPU1 is in a virtual machine") : qsTr("GPU work stopped")
+                    text: gpuBlock.st === "vm" ? qsTr("Games are paused: second card in a virtual machine") : qsTr("GPU work stopped")
                     color: Theme.amber; font.pixelSize: Theme.fs12; font.weight: Font.DemiBold
                 }
                 Txt {
                     id: blockText
                     width: parent.width; wrapMode: Text.Wrap
-                    text: gpuBlock.st === "vm" ? qsTr("No game starts until GPU1_IN_VM is removed. Open2GPU does not touch GPU1 meanwhile.")
-                                               : qsTr("No game starts until GPU_STOP is removed.")
+                    text: gpuBlock.st === "vm" ? qsTr("The second card is marked as used by a virtual machine (the Health check shows the file). Delete the file when the card is back with the NVIDIA driver. Meanwhile Open2GPU reads only the first card.")
+                                               : qsTr("A stop file exists after a GPU problem. No game starts until it is deleted (the Health check shows where and why).")
                     color: Theme.sub; font.pixelSize: Theme.fs12
                 }
             }

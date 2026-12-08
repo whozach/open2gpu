@@ -36,7 +36,7 @@ Where a tool needs a different default, the rule changes here first.
    tools list GPU0 alone (the sysfs scan stops at the first NVIDIA display
    device, so no file of GPU1 or of its port's link is read), no NVML call
    names GPU1 whatever the options say, and no run starts. The file is made
-   and removed only by the person in charge of the machine.
+   and removed only by whoever runs the machine, never by the tools.
 6. **Counted and tested.**
    - Each tool counts its NVML calls per GPU and reports them.
    - Each tool has a test that runs its default path against the fake NVML
