@@ -29,6 +29,7 @@ FIRST=${FIRST:-1}
 TICK_HZ=${TICK_HZ:-165}
 mkdir -p "$OUT"
 want() { case " $PARTS " in *" $1 "*) return 0 ;; esac; return 1; }
+want repeat && claim_pins_or_refuse "$TICK_HZ"    # PREREG-1 amendment 2 pins (RAMP_S 1.5, TICK_HZ 165, O2G_PACER_DIV 1): refuse, never spend the series
 pargs() { [ "$1" = tick ] && echo "--pacer tick --tick-hz $TICK_HZ" || echo "--pacer $1"; }
 
 if want check; then

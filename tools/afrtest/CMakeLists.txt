@@ -45,6 +45,7 @@ target_compile_options(o2g_simrun PRIVATE -Wall -Wextra -Wno-missing-field-initi
 enable_testing()
 add_test(NAME afrtest_pacer_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_pacer_cli.sh $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_runners COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_runners.py)
+add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_claim_pins.py)
 add_test(NAME afrtest_args_fuzz COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_args_fuzz.py $<TARGET_FILE:afrtest>)
 add_test(NAME afrtest_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_report.py)
 add_test(NAME afrtest_report_mutants COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/report_mutants.py)

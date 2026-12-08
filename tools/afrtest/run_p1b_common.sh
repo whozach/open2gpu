@@ -88,6 +88,16 @@ prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 # ended, and ramps its load up and down over RAMP_S s (afrtest --ramp-s).
 GUARD=${O2G_GUARD:-}
 RAMP_S=${RAMP_S:-1.5}
+# PREREG-1 amendment 2 pins the load ramp (1.5 s), the tick rate (165 Hz, divisor 1) in every run of a claim series; a run with another value is
+# invalid, so a claim runner (run_pacer_compare.sh repeat, run_split_claim.sh) refuses before its first run instead of spending the series.
+# usage: claim_pins_or_refuse TICK_HZ   (exit 2, no guard, no bench, no run folder)
+claim_pins_or_refuse() {
+  local bad=
+  awk -v v="$RAMP_S" 'BEGIN{exit !(v+0 == 1.5 && v ~ /^[0-9.]+$/)}' || bad="$bad RAMP_S=$RAMP_S (pinned 1.5)"
+  awk -v v="${1:-165}" 'BEGIN{exit !(v+0 == 165 && v ~ /^[0-9.]+$/)}' || bad="$bad TICK_HZ=${1:-165} (pinned 165)"
+  [ -z "${O2G_PACER_DIV:-}" ] || [ "$O2G_PACER_DIV" = 1 ] || bad="$bad O2G_PACER_DIV=$O2G_PACER_DIV (pinned 1)"
+  [ -z "$bad" ] || { echo "refused: PREREG-1 amendment 2 pins these for a claim series, any other value makes every run invalid:$bad - not starting" >&2; exit 2; }
+}
 BENCH_IDLE_S=${BENCH_IDLE_S:-3}  # the bench samples this long before each run starts
 IDLE_GAP=${IDLE_GAP:-${GAP:-10}}  # GAP: same setting, older name
 LAST_END=0
