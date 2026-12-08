@@ -271,6 +271,7 @@ MESSAGES = {
     # ---------- unreadable files (fileio.py, profiles.py) ----------
     "file.folder": "it is a folder, not a file",
     "file.cannot_read": "cannot be read ({reason})",
+    "file.not_regular": "not a regular file (a pipe, a device or a socket)",
     "file.too_big": "it is larger than {kib} KiB",
     "file.not_utf8": "it is not UTF-8 text",
     "file.bad_toml": "it is not valid TOML ({error})",

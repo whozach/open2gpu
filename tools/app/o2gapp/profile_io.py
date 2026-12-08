@@ -107,8 +107,10 @@ def read_file(path, limit=MAX_BYTES, too_large="import.too_large_n"):
         raise ImportError_([t("import.not_file")])
     if st.st_size > limit:
         raise ImportError_([t(too_large, size=st.st_size, kib=limit // 1024)])
-    with open(p, "rb") as f:
-        data = f.read(limit + 1)
+    try:
+        data = fileio.read_head(p, limit + 1)       # a regular file only, never a wait on a pipe
+    except OSError as e:
+        raise ImportError_([t("import.cannot_read", reason=e.strerror or e)])
     if len(data) > limit:
         raise ImportError_([t("import.too_large")])
     return data

@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from . import fileio
+
 WINDOW_S = 5.0            # statistics over the last 5 s, like the Live page
 GRAPH_POINTS = 240        # frame intervals kept for the graph (4 s at 60 FPS)
 STALE_S = 1.0             # no frame for this long: the feed is stale (game paused, ended or hung)
@@ -113,7 +115,7 @@ class FeedTail:
         if st.st_size == self.pos:
             return 0
         try:
-            with open(self.path, "rb") as f:
+            with fileio.open_regular(self.path) as f:
                 f.seek(self.pos)
                 data = f.read(self.chunk)
                 self.pos = f.tell()

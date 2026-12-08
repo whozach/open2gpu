@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import brand, checks, doctor, launcher, live, guide, overlay, paths, profile_io, profiles, results, safety, shortcuts, titles
+from . import brand, checks, doctor, fileio, launcher, live, guide, overlay, paths, profile_io, profiles, results, safety, shortcuts, titles
 from .strings import t
 
 PAGES = ("games", "live", "runs", "titles", "settings", "health", "guide")
@@ -20,7 +20,7 @@ def _run_env(run_dir):
     """Variables a run was started with (its env.txt), {} if none."""
     out = {}
     try:
-        for line in (Path(run_dir) / "env.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in fileio.read_head(Path(run_dir) / "env.txt", 256 << 10).decode("utf-8", "replace").splitlines():
             k, sep, v = line.partition("=")
             if sep:
                 out[k] = v
@@ -560,10 +560,7 @@ class Backend(QObject):
         for name in ("argv.txt", "env.txt", "log.txt"):
             f = d / name
             try:
-                with open(f, "rb") as fh:
-                    fh.seek(0, 2)
-                    fh.seek(max(0, fh.tell() - 48000))
-                    txt = fh.read().decode(errors="replace")
+                txt = fileio.read_tail(f, 48000).decode(errors="replace")
             except OSError:
                 continue
             parts.append(f"── {name}\n{ANSI.sub('', txt).rstrip()}")

@@ -5,6 +5,7 @@ Every run is a new process group started by the app. Nothing else is ever signal
 killed by name. The generated run.sh is the whole launch, so a run can be repeated by hand.
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -167,13 +168,13 @@ def vm_file_set(guard):
     """The first of vm_files_for() that exists, else vm_file_for() (where GPU1_IN_VM would be; '' = unknown).
     The app's GPU1-in-a-VM state is "this path exists"."""
     files = vm_files_for(guard)
-    return next((f for f in files if os.path.exists(f)), files[0] if files else "")
+    return next((f for f in files if fileio.marker_set(f)), files[0] if files else "")
 
 
 def gpu1_in_vm(guard):
     """The path of the GPU1_IN_VM or GPU1_VM_ONLY file while one exists, else ''."""
     f = vm_file_set(guard)
-    return f if f and os.path.exists(f) else ""
+    return f if fileio.marker_set(f) else ""
 
 
 def touch_state(guard):
@@ -187,14 +188,14 @@ def touch_state(guard):
         return {"active": False, "path": "", "state": "off"}
     path = str(folder / TOUCH_NAME)
     try:
-        cur = Path(os.environ.get("O2G_BOOT_ID_FILE") or BOOT_ID_FILE).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+        cur = fileio.read_head(os.environ.get("O2G_BOOT_ID_FILE") or BOOT_ID_FILE, 256).decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError, ValueError):
         cur = ""
     if not cur:
         return {"active": True, "path": path, "state": "no_boot_id"}
     try:
-        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+        lines = fileio.read_head(path, 64 << 10).decode("utf-8", "replace").splitlines()
+    except (OSError, ValueError):
         return {"active": True, "path": path, "state": "missing"}
     return {"active": True, "path": path, "state": "ok" if f"boot_id={cur}" in lines else "other_boot"}
 
@@ -226,10 +227,10 @@ def plan(p, s, now=None, check=True, display_hz=0):
     if check and guard and not os.access(guard, os.X_OK):
         errs.append(t("launch.guard_missing", path=guard))
     stopf = stop_file_for(guard)
-    if check and stopf and os.path.exists(stopf):
+    if check and fileio.marker_set(stopf):
         errs.append(t("launch.stop_set", path=stopf))
     vmf = vm_file_set(guard)
-    if check and vmf and os.path.exists(vmf):
+    if check and fileio.marker_set(vmf):
         errs.append(t("launch.gpu1_in_vm", path=vmf))
     if check and p.enabled and profiles.one_gpu(s):
         errs.append(t("launch.one_gpu"))
@@ -329,7 +330,7 @@ def plan(p, s, now=None, check=True, display_hz=0):
            "set -u", f"cd {q(str(run_dir))} || exit 1"]
     for f, name in [(stopf, STOP_NAME)] + [(v, Path(v).name) for v in vm_files_for(guard)]:   # any may appear after planning
         if f:
-            out += [f"if [ -e {q(f)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=name))}; "
+            out += [f"if [ -e {q(f)} ] || [ -L {q(f)} ]; then echo {q(REFUSED_TAG + t('launch.stop_refused', name=name))}; "
                     f'echo "{EXIT_TAG}{REFUSED_EXIT}"; exit {REFUSED_EXIT}; fi']
     if guard:
         out += [f"# GPU guard around the run: pre must pass; post rc >= 3 means stop all GPU work",
@@ -406,11 +407,97 @@ def alive(rec):
     return st is not None and st == rec.get("pid_start")
 
 
+RECORD_MAX = 1 << 20            # a run.json is a few KiB
+_REC_STR = ("profile_id", "profile_name", "kind", "split", "state", "refused", "pacer_result", "frames_csv",
+            "prefix", "wineserver", "guard")
+_REC_BOOL = ("enabled", "hidden", "stopped_by_user", "simulated")
+_REC_INT = ("exit_code", "outer_exit", "guard_pre_rc", "guard_rc")
+_REC_TIME = ("started", "ended")
+TIME_MAX = float(1 << 33)       # seconds since 1970: past the year 2200 is no time a run was made
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _summary_ok(fs):
+    """A frame summary as frame_summary() makes it: {}, {frames}, or frames (2 or more), the FPS figures and the GPU
+    shares, each of the right type."""
+    full = {"frames", "avg_fps", "low1_fps", "max_ms", "share"}
+    if not isinstance(fs, dict) or (fs and set(fs) not in ({"frames"}, full)):
+        return False
+    n = fs.get("frames", 0)
+    if not (isinstance(n, int) and not isinstance(n, bool) and n >= (2 if len(fs) > 1 else 0)):
+        return False
+    if any(k in fs and not (_num(fs[k]) and fs[k] >= 0) for k in ("avg_fps", "low1_fps", "max_ms")):
+        return False
+    share = fs.get("share", [])
+    return isinstance(share, list) and all(
+        isinstance(x, dict) and set(x) == {"gpu", "pct"} and isinstance(x["gpu"], int) and not isinstance(x["gpu"], bool)
+        and x["gpu"] >= 0 and _num(x["pct"]) and 0 <= x["pct"] <= 100 for x in share)
+
+
+def _int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _field_ok(k, v):
+    if isinstance(v, str) and "\0" in v:
+        return False
+    if v is None and k != "frame_summary":
+        return True
+    if k in _REC_STR:
+        return isinstance(v, str)
+    if k in _REC_BOOL:
+        return isinstance(v, bool)
+    if k in _REC_INT:
+        return _int(v)
+    if k in _REC_TIME:
+        return _num(v) and 0 <= v < TIME_MAX
+    if k == "pid":
+        return _int(v) and (v == 0 or 1 < v < 1 << 31)
+    if k == "pid_start":
+        return _num(v) and v >= 0
+    if k == "frame_summary":
+        return _summary_ok(v)
+    return True
+
+
+def _clean_record(rec, run_dir):
+    """A run.json as the app wrote it, or with every known field of the wrong type left out (a damaged or
+    hand-edited file); such a record gets "damaged": True and is never written back. id and dir are always the
+    folder's own, and the frame log is always read from the run's folder: a record cannot point the app elsewhere."""
+    d = Path(run_dir)
+    bad = []
+    for k in list(rec):
+        if not _field_ok(k, rec[k]):
+            bad.append(k)
+            del rec[k]
+    fc = rec.get("frames_csv")
+    if fc:
+        try:
+            inside = Path(fc).parent.resolve() == d.resolve()
+        except (OSError, RuntimeError, ValueError):
+            inside = False
+        if not inside:                  # a moved runs folder, or a record pointing elsewhere: this folder's file
+            rec["frames_csv"] = str(d / Path(fc).name)
+    rec["id"], rec["dir"] = d.name, str(d)
+    if bad:
+        rec["damaged"] = True
+    return rec
+
+
 def read_record(run_dir):
+    """The run's record (run.json) as a dict, or None when there is none or it is not a JSON object. Never waits
+    (see fileio.open_regular) and never reads more than RECORD_MAX bytes."""
     try:
-        return json.loads((Path(run_dir) / "run.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = fileio.read_head(Path(run_dir) / "run.json", RECORD_MAX + 1)
+        if len(data) > RECORD_MAX:
+            return None
+        rec = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
         return None
+    return _clean_record(rec, run_dir) if isinstance(rec, dict) else None
 
 
 def write_record(rec):
@@ -425,10 +512,7 @@ def tag_from_log(log_path, tag):
 
 def exit_from_log(log_path, tag=EXIT_TAG):
     try:
-        with open(log_path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 65536))
-            tail = f.read().decode(errors="replace")
+        tail = fileio.read_tail(log_path, 65536).decode(errors="replace")
     except OSError:
         return None
     code = None
@@ -454,17 +538,17 @@ def settle_dead(rec):
             rec["ended"] = log.stat().st_mtime
         except OSError:
             rec["ended"] = time.time()
-    try:
-        write_record(rec)                   # so other readers (and the next start) see the result
-    except OSError:
-        pass
+    if not rec.get("damaged"):              # a damaged record is read, never rewritten
+        try:
+            write_record(rec)               # so other readers (and the next start) see the result
+        except OSError:
+            pass
     return rec
 
 
 def _refused_from_log(log_path):
     try:
-        with open(log_path, "rb") as f:
-            head = f.read(4096).decode("utf-8", "replace")
+        head = fileio.read_head(log_path, 4096).decode("utf-8", "replace")
     except OSError:
         return ""
     for line in head.splitlines():
@@ -491,7 +575,7 @@ DERIVED = ("guard_pre_rc", "guard_rc", "pacer_result", "frame_summary")
 def _frame_summary(rec):
     from . import live          # live imports the bench sampler; only needed here
     f = rec.get("frames_csv") or ""
-    return live.frame_summary(f) if f and os.path.exists(f) else {}
+    return live.frame_summary(f) if f else {}
 
 
 PACER_RX = re.compile(r"O2G: (pacer [^\r\n]*)")
@@ -503,11 +587,7 @@ def pacer_from_logs(run_dir):
     best = (0.0, "")
     for f in [Path(run_dir) / "log.txt"] + sorted(Path(run_dir).glob("*_d3d11.log")) + sorted(Path(run_dir).glob("*_dxgi.log")):
         try:
-            with open(f, "rb") as fh:
-                fh.seek(0, 2)
-                size = fh.tell()
-                fh.seek(max(0, size - (256 << 10)))
-                text = fh.read().decode("utf-8", "replace")
+            text = fileio.read_tail(f, 256 << 10).decode("utf-8", "replace")
         except OSError:
             continue
         found = PACER_RX.findall(text)
@@ -533,7 +613,11 @@ def list_runs(limit=60):
                 settle_dead(rec)
             elif rec.get("state") != "running" and any(k not in rec for k in DERIVED):
                 _guard_fields(rec)          # older records: guard, pacer and frame results read once, then kept
-                write_record(rec)
+                if not rec.get("damaged"):
+                    try:
+                        write_record(rec)
+                    except OSError:
+                        pass
             out.append(rec)
         if len(out) >= limit:
             break

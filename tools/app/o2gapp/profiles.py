@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Per-game profiles and app settings as plain TOML files, and the profile -> environment mapping."""
+import math
 import os
 import re
 import shlex
@@ -83,12 +84,15 @@ def dumps(d, header=None):
 
 
 def _coerce(cls, raw):
-    """Build a dataclass from a dict, keeping only known keys with the right type."""
+    """Build a dataclass from a dict, keeping only known keys with the right type. A value that cannot be one
+    (an endless or not-a-number float, text with a NUL character, digits that are no number) keeps the default."""
     obj = cls()
     for f in fields(cls):
         if f.name not in raw:
             continue
         v, default = raw[f.name], getattr(obj, f.name)
+        if isinstance(v, float) and not math.isfinite(v) or isinstance(v, str) and "\0" in v:
+            continue
         if isinstance(default, bool):
             if isinstance(v, bool):
                 setattr(obj, f.name, v)
@@ -96,7 +100,10 @@ def _coerce(cls, raw):
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 setattr(obj, f.name, int(v))
             elif isinstance(v, str) and v.strip().lstrip("-").isdigit():
-                setattr(obj, f.name, int(v))
+                try:
+                    setattr(obj, f.name, int(v))
+                except ValueError:          # digits int() does not take ("²"), or too many of them
+                    pass
         elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
             setattr(obj, f.name, str(v))
     return obj
@@ -117,6 +124,8 @@ def read_toml(f):
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise fileio.Unreadable(t("file.bad_toml", error=e))
+    except RecursionError:                 # nested too deep for the parser: not a profile or settings file
+        raise fileio.Unreadable(t("file.bad_toml", error="nested too deep"))
     if not isinstance(raw, dict):
         raise fileio.Unreadable(t("file.not_table"))
     return raw

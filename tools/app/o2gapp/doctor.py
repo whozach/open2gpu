@@ -11,7 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import checks, launcher, paths, profiles
+from . import checks, fileio, launcher, paths, profiles
 from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
@@ -35,9 +35,8 @@ DISK_ERROR = 200 << 20       # and stop below 200 MiB (a run writes logs and a f
 
 def _rd(path):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read().strip()
-    except OSError:
+        return fileio.read_head(path, 64 << 10).decode("utf-8", "replace").strip()
+    except (OSError, ValueError):
         return ""
 
 

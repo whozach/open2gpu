@@ -76,7 +76,7 @@ def _json(path):
         return None
     try:
         v = json.loads(s)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return v if isinstance(v, dict) else None
 

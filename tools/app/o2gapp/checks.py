@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import launcher, profiles
+from . import fileio, launcher, profiles
 from .strings import t
 
 OK, WARN, ERROR, INFO = "ok", "warn", "error", "info"
@@ -79,7 +79,7 @@ def gpu1_vm_state(s):
     f = launcher.vm_file_set(launcher.guard_for(s))
     if not f:
         return {"path": "", "set": False, "text": t("check.vm_unknown")}
-    on = os.path.exists(f)
+    on = fileio.marker_set(f)
     return {"path": f, "set": on, "text": t("check.vm_set") if on else t("check.vm_not_set")}
 
 
@@ -88,5 +88,5 @@ def stop_file_state(s):
     f = launcher.stop_file_for(launcher.guard_for(s))
     if not f:
         return {"path": "", "set": False, "text": t("check.stop_unknown")}
-    on = os.path.exists(f)
+    on = fileio.marker_set(f)
     return {"path": f, "set": on, "text": t("check.stop_set") if on else t("check.stop_not_set")}

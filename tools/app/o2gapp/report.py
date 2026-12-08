@@ -93,7 +93,7 @@ class Scrubber:
 def _read_env(run_dir):
     out = []
     try:
-        for line in (Path(run_dir) / "env.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in fileio.read_head(Path(run_dir) / "env.txt", 256 << 10).decode("utf-8", "replace").splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
                 out.append((k, v))
@@ -142,7 +142,7 @@ def build(run_dir, scrub=None):
     env = _read_env(run_dir)
     envd = dict(env)
     fs = rec.get("frame_summary")
-    if fs is None and rec.get("frames_csv") and os.path.exists(rec["frames_csv"]):
+    if fs is None and rec.get("frames_csv"):
         fs = live.frame_summary(rec["frames_csv"])
     fs = fs or {}
     pacer_line = rec.get("pacer_result")

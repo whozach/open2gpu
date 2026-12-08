@@ -26,7 +26,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import brand, checks, doctor, errors, launcher, paths, profiles, report
+from . import brand, checks, doctor, errors, fileio, launcher, paths, profiles, report
 from .strings import t
 
 NOT_MEASURED = t("common.not_measured")
@@ -42,9 +42,8 @@ class Leak(RuntimeError):
 
 def _rd(path, limit=4096):
     try:
-        with open(path, "rb") as f:
-            return f.read(limit).decode("utf-8", "replace").strip()
-    except OSError:
+        return fileio.read_head(path, limit).decode("utf-8", "replace").strip()
+    except (OSError, ValueError):
         return ""
 
 

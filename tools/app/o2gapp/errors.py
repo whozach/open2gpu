@@ -7,12 +7,13 @@ panel in the window (or the fallback error window when the main window could not
 capped (LOG_MAX bytes; the older half is dropped) and goes into the diagnostics bundle, redacted.
 """
 import re
+import stat
 import sys
 import threading
 import time
 import traceback
 
-from . import paths
+from . import fileio, paths
 
 LOG_MAX = 256 * 1024
 _handler = None                 # callback(title, details) once the window can show errors
@@ -32,6 +33,8 @@ def log(kind, details):
     f = log_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
+        if f.exists() and not stat.S_ISREG(f.stat().st_mode):
+            return              # not a file (a pipe, a folder): writing could wait for ever; the log is skipped
         if f.exists() and f.stat().st_size > LOG_MAX:
             data = f.read_bytes()[-LOG_MAX // 2:]
             cut = data.find(b"\n=== ")
@@ -44,7 +47,8 @@ def log(kind, details):
 
 def tail(lines=200):
     try:
-        return "\n".join(log_file().read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+        text = fileio.read_tail(log_file(), LOG_MAX).decode("utf-8", "replace")
+        return "\n".join(text.splitlines()[-lines:])
     except OSError:
         return ""
 

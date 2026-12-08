@@ -14,7 +14,7 @@ What it cannot know without running something on the GPUs says "not measured".
 import os
 from pathlib import Path
 
-from . import checks, doctor, profiles
+from . import checks, doctor, fileio, profiles
 from .strings import t
 
 OK, WARN, ERROR, INFO = checks.OK, checks.WARN, checks.ERROR, checks.INFO
@@ -26,9 +26,8 @@ NARROW = 8                      # a link narrower than x8 gets a note (frame cop
 
 def _rd(path):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(256).strip()
-    except OSError:
+        return fileio.read_head(path, 256).decode("utf-8", "replace").strip()
+    except (OSError, ValueError):
         return ""
 
 

@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from . import paths
+from . import fileio, paths
 from .strings import t
 
 sys.path.insert(0, str(paths.repo_tools() / "bench"))
@@ -106,12 +106,10 @@ class GpuSampler:
         return dict(f()) if f else None
 
     def stop_set(self):
-        f = self.stop_file()
-        return bool(f) and os.path.exists(f)
+        return fileio.marker_set(self.stop_file())
 
     def vm_set(self):
-        f = self.vm_file()
-        return bool(f) and os.path.exists(f)
+        return fileio.marker_set(self.vm_file())
 
     def busy_for(self, now=None):
         b = self._busy_since
@@ -246,7 +244,7 @@ class FramesTail:
 
     def poll(self):
         try:
-            with open(self.path, "rb") as f:
+            with fileio.open_regular(self.path) as f:
                 f.seek(self.pos)
                 chunk = f.read(4 << 20)
                 self.pos = f.tell()
@@ -313,30 +311,55 @@ def frame_summary(path, limit=2_000_000):
     return _summary_from_file(path, limit)
 
 
+LINE_MAX = 4096                 # a frame line is a few dozen bytes; a longer one is not a frame line
+SUMMARY_MAX_BYTES = 1 << 30     # 1 GiB of frame log is many hours of frames; past that, the summary is not made
+
+
 def _summary_from_file(path, limit):
+    """Only whole, well-formed lines count: a line cut off at the end of the file (a run that was killed), a line
+    with another number of columns than the header, and a time that does not move forward are left out, so a
+    damaged frame log gives fewer frames, never made-up ones. A file that is not a regular file, or larger than
+    SUMMARY_MAX_BYTES, gives no summary."""
     import array
     try:
-        f = open(path, "r", encoding="utf-8", errors="replace")
+        f = fileio.open_regular(path)
     except OSError:
         return {}
     iv, counts = array.array("d"), collections.Counter()
     first = last = None
     cols = None
     with f:
-        for line in f:
-            line = line.strip()
+        try:
+            if os.fstat(f.fileno()).st_size > SUMMARY_MAX_BYTES:
+                return {}
+        except OSError:
+            return {}
+        while True:
+            raw = f.readline(LINE_MAX + 1)
+            if not raw:
+                break
+            if not raw.endswith(b"\n"):
+                if len(raw) > LINE_MAX:                   # an overlong line: skip the rest of it
+                    while raw and not raw.endswith(b"\n"):
+                        raw = f.readline(LINE_MAX + 1)
+                continue                                  # (or the last line, cut off)
+            line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
             parts = line.split(",")
             if cols is None:
                 if "present_ns" not in parts:
                     return {}
-                cols = (parts.index("present_ns"), parts.index("gpu") if "gpu" in parts else -1)
+                cols = (parts.index("present_ns"), parts.index("gpu") if "gpu" in parts else -1, len(parts))
+                continue
+            if len(parts) != cols[2]:
                 continue
             try:
                 ts = int(parts[cols[0]])
                 g = int(parts[cols[1]]) if cols[1] >= 0 else -1
             except (ValueError, IndexError):
+                continue
+            if not 0 <= ts < 1 << 63 or (last is not None and ts <= last) or g < -1 or g > 64:
                 continue
             if last is not None and len(iv) < limit:
                 iv.append((ts - last) / 1e6)
