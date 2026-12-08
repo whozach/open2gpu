@@ -206,11 +206,13 @@ class Env:
             "O2G_GUARD": self.guard, "O2G_STOP_FILE": self.stop, "O2G_GPU_STOP_FILE": self.stop,
             "IDLE_GAP": "0", "RAMP_S": "0",
             "O2G_BOOT_ID_FILE": self.boot_file, "O2G_NOW_EPOCH": str(NOW),
+            "O2G_PRERUN": ":",   # what run-queue.sh --pair --quiet sets (its quiet gate); a timing series needs one
             # a path that reached a Vulkan driver would fail, not touch a GPU
             "VK_DRIVER_FILES": "/nonexistent/o2g-none.json", "VK_ICD_FILENAMES": "/nonexistent/o2g-none.json",
             "VK_LOADER_LAYERS_DISABLE": "~all~",
         })
         env.update(extra_env or {})
+        env = {k: v for k, v in env.items() if v is not None}     # None: unset it
         real = os.path.join(ROOT, "build", "afrtest", "afrtest")
         assert real not in cmd and env["O2G_AFRTEST"] != real, "the test never starts the real afrtest"
         t = time.time()
@@ -373,6 +375,23 @@ def pair_tests(e, tmp, P1, F5):
     check(len(r.bench_runs) == 2 and len(gate_calls(r, "idle-flag")) == 1 and len(gate_calls(r, "pair-refuse")) == 1,
           f"run_pacer_compare.sh PARTS=check with the gates met: 2 runs, gates asked once; {r.describe()}")
 
+    # a timing series (RUN_KIND perf, the default) needs O2G_PRERUN (the queue's quiet gate before every run); correctness does not
+    for what, env, ok in (("O2G_PRERUN unset", {"O2G_PRERUN": None}, False), ("O2G_PRERUN empty", {"O2G_PRERUN": ""}, False),
+                          ("RUN_KIND=perf, O2G_PRERUN unset", {"RUN_KIND": "perf", "O2G_PRERUN": None}, False),
+                          ("RUN_KIND=correctness, O2G_PRERUN unset", {"RUN_KIND": "correctness", "O2G_PRERUN": None}, True),
+                          ("O2G_PRERUN set", {"O2G_PRERUN": ":"}, True)):
+        e.reset()
+        r = e.run(P1 + [out("prerun")], env)
+        if ok:
+            check(r.rc == 0 and len(r.bench_runs) == 1, f"{what}: runs, {r.describe()}")
+        else:
+            nothing(r, what, "needs O2G_PRERUN, the quiet gate before every run", gates_asked=[1, 1])
+            check(not os.path.exists(out("prerun")), f"{what}: no run folder")
+    for what, cmd in (("run_split_claim.sh", SPLIT), ("run_pacer_compare.sh", PACER), ("run_f5.sh", F5)):
+        e.reset()
+        r = e.run(cmd + [out(what + "-noprerun")], {"RAMP_S": "1.5", "SPLITS": "1:1", "O2G_PRERUN": None})
+        nothing(r, f"{what} without O2G_PRERUN", "needs O2G_PRERUN", gates_asked=[1, 1])
+
     real = os.environ.get("O2G_TEST_PAIR_TOOLS")
     if real:
         real_tool_tests(e, tmp, P1, real)
@@ -400,7 +419,10 @@ def real_tool_tests(e, tmp, P1, src):
     res = os.path.join(e.testing, "results", "post")
     env = {"BOOTIDF": e.boot_file, "NOWF": nowf, "BOOT_ID_FILE": e.boot_file, "IDLE_NOW": str(NOW), "PROCDIR": proc}
 
-    def setup(touch=True, read="OK", **kw):
+    # the last line post-unlock-read.sh writes when it passes (testing/after-reboot/post-unlock-read.sh)
+    read_ok = "OK (1 note(s)); cannot see: GPU1 temperature, clocks, utilisation, VRAM, recovery action, whether the GSP answers a first call"
+
+    def setup(touch=True, read=read_ok, **kw):
         e.reset(flag=flag, **kw)
         for t in tools:
             for p in (os.path.join(e.testing, "tools", t), os.path.join(e.testing, "tools", t) + ".rc"):
@@ -408,7 +430,7 @@ def real_tool_tests(e, tmp, P1, src):
                     os.remove(p)
             shutil.copy(os.path.join(src, t), os.path.join(e.testing, "tools", t))
         os.makedirs(res, exist_ok=True)
-        write(os.path.join(res, "POST-UNLOCK-READ.txt"), f"post-unlock read: boot_id {BOOT}; test\nRESULT: {read}\n", 0o644)
+        write(os.path.join(res, "POST-UNLOCK-READ.txt"), f"POST-UNLOCK read-only checks, 2026-12-08 10:00:00; boot_id {BOOT}; uptime 100 s\nRESULT: {read}\n", 0o644)
         p = os.path.join(e.testing, "GPU1_TOUCH_OK")
         if os.path.exists(p):
             os.remove(p)
@@ -419,7 +441,8 @@ def real_tool_tests(e, tmp, P1, src):
     r = e.run(P1 + [out("ok")], env)
     check(r.rc == 0 and len(r.bench_runs) == 1, f"real tools, every gate met: runs; {r.describe()}"
           + ("" if r.rc == 0 else f" | {r.out.strip()[-600:]}"))
-    for what, kw, why in (("no GPU1_TOUCH_OK", {"touch": False}, "G4"), ("post-reboot read not OK", {"read": "FAIL"}, "G2"),
+    for what, kw, why in (("no GPU1_TOUCH_OK", {"touch": False}, "G4"), ("post-reboot read STOP", {"read": "STOP: test reason"}, "G2"),
+                          ("post-reboot read 'OKAY'", {"read": "OKAY"}, "G2"),
                           ("GPU_STOP", {"stop": True}, "GPU_STOP"), ("GPU1_VM_ONLY", {"vm": e.vm_only}, "GPU1_VM_ONLY exists")):
         setup(**kw)
         r = e.run(P1 + [out("x")], env)
@@ -456,6 +479,9 @@ MUTANTS = [  # run_p1b_common.sh: name, original (exactly once), replacement
     ("no --gpus=gpu0,gpu1", '"${P1_SERIES_WORDS[@]}" --gpus=gpu0,gpu1 2>&1)', '"${P1_SERIES_WORDS[@]}" 2>&1)'),
     ("script words not passed", 'P1_SERIES_WORDS=("$(basename "$0")" "$@")', 'P1_SERIES_WORDS=()'),
     ("RUN_KIND always correctness", 'RUN_KIND=${RUN_KIND:-perf} "$t/tools/pair-refuse.sh"', 'RUN_KIND=correctness "$t/tools/pair-refuse.sh"'),
+    ("timing series without O2G_PRERUN", '[ "${RUN_KIND:-perf}" != perf ] || [ -n "${O2G_PRERUN:-}" ] || {', 'true || {'),
+    ("correctness needs O2G_PRERUN too", '[ "${RUN_KIND:-perf}" != perf ] || [ -n "${O2G_PRERUN:-}" ] || {', '[ -n "${O2G_PRERUN:-}" ] || {'),
+    ("unset RUN_KIND counts as correctness", '[ "${RUN_KIND:-perf}" != perf ] || [ -n', '[ "${RUN_KIND:-correctness}" != perf ] || [ -n'),
     ("gate before the marker check", 'GPU1_VM_WHY=$(gpu1_vm)\n[ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }\n',
      'GPU1_VM_WHY=$(gpu1_vm)\npair_gate >/dev/null\n[ -z "$GPU1_VM_WHY" ] || { echo "refused: these runs use the second GPU: $GPU1_VM_WHY - not starting" >&2; exit 2; }\n'),
 ]

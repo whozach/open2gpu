@@ -78,10 +78,13 @@ between runs, and one-GPU runs work either way.
     `PAIR_STAGE=full`, `RUN_KIND` (default `perf`) and the script's name and arguments plus `--gpus=gpu0,gpu1`.
     Unlike `run-stage.sh`, a missing tool refuses (every one of these runs uses both GPUs). The flag is read once,
     like `run-queue.sh --pair` without `--flag-each`: the guard and the marker and stop-file checks still run
-    before every run.
+    before every run. Because the gates are asked once, a timing series (`RUN_KIND` perf, the default) also needs
+    `O2G_PRERUN` (the quiet gate before every run, set by `run-queue.sh --pair --quiet`, which also holds the slot
+    lock and watches for a game); without it the runner refuses (exit 2), as `run_single_gpu.sh` does.
+    `RUN_KIND=correctness` does not need it.
   - Tests: `run_stage_test.sh` (`refusal ...`, `pr-*`), `run_copyin_test.sh` (section 6), `test_runners.py`
     (pair-gate section; `O2G_TEST_PAIR_TOOLS=<testing-dir>/tools` also runs it against copies of the real tools;
-    `--mutants-only`: 18 mutants of the gate).
+    `--mutants-only`: 21 mutants of the gate).
 
 ## 3. New on this branch: the two-GPU idle flag
 

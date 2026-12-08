@@ -8,7 +8,7 @@
 #        With the markers gone, the series still starts only through the two-GPU gates (see pair_gate
 #        below: a pair idle flag of this boot, idle-flag.sh check-pair, pair-refuse.sh PAIR_STAGE=full).
 #      RUN_KIND (perf | correctness, default perf: passed to pair-refuse.sh),
-#      O2G_PRERUN,
+#      O2G_PRERUN (run before every run; REQUIRED for RUN_KIND=perf, the default: run-queue.sh --pair --quiet sets it),
 #      RAMP_S (1.5), IDLE_GAP (10), BENCH_IDLE_S (3: s the bench samples before each run), O2G_BENCH_PROCS (0 = the bench runner lists no GPU processes),
 #      O2G_BENCH (bench runner to use; default tools/bench/o2g-bench),
 #      O2G_AFRTEST (afrtest binary; default build/afrtest/afrtest),
@@ -81,6 +81,11 @@ pair_gate() {  # prints why the two-GPU gates refuse this series, or nothing
 PAIR_WHY=$(pair_gate)
 [ -z "$PAIR_WHY" ] || { echo "refused: these runs use both GPUs: $PAIR_WHY - not starting" >&2; exit 2; }
 echo "two-GPU gates: pair idle flag of this boot, idle-flag.sh check-pair and pair-refuse.sh (PAIR_STAGE=full) passed"
+# A timing series (RUN_KIND perf, the default) needs O2G_PRERUN: the gates above are asked once, and what keeps every later run
+# honest (the quiet gate, re-checked before each run) comes from the queue, which also holds the slot lock and watches for a game
+# (run-queue.sh --pair --quiet sets O2G_PRERUN). A direct start without it is refused, as run_single_gpu.sh does. RUN_KIND=correctness: not needed.
+[ "${RUN_KIND:-perf}" != perf ] || [ -n "${O2G_PRERUN:-}" ] || {
+  echo "refused: a timing series (RUN_KIND=${RUN_KIND:-perf}) needs O2G_PRERUN, the quiet gate before every run: start it through run-queue.sh --pair --quiet (slot lock, quiet gate, game watch) - not starting" >&2; exit 2; }
 [ -x "$B" ] || { echo "build first: cmake -S tools/afrtest -B build/afrtest -G Ninja && cmake --build build/afrtest"; exit 1; }
 
 # GPU sampling policy (after the GPU1 hang, NVML calls to GPU1 are limited; docs/nvml-policy.md).
