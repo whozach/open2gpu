@@ -68,6 +68,23 @@ def _step(sid, title, state, text, fix="", action=""):
             "fix": fix if state in (WARN, ERROR) else "", "action": action}
 
 
+def _pair_step(gpus, names):
+    """Two cards or more (two-GPU mode): say whether they are the one setup tried so far.
+    The pair is the first vendor with two cards or more (another card, such as a graphics chip on the CPU,
+    is only listed). Identical: two cards of that vendor with the same PCI device ID; an unknown ID is not."""
+    by_vendor = {}
+    for g in gpus:
+        by_vendor.setdefault(g["vendor"], []).append(g)
+    pair = next((v for v in by_vendor.values() if len(v) >= 2), None)
+    if pair is None:                       # no two cards of one vendor: nothing for Open2GPU to pair
+        return _step("gpus", t("guide.title_gpus"), WARN, t("guide.gpus_mixed", count=len(gpus), names=names),
+                     t("guide.fix_gpus_mixed"))
+    same = len(pair) == 2 and pair[0]["device"] and pair[0]["device"] == pair[1]["device"]
+    tried = same and pair[0]["vendor"] == "NVIDIA"
+    return _step("gpus", t("guide.title_gpus"), OK,
+                 t("guide.gpus_pair_tried" if tried else "guide.gpus_pair_untested", count=len(gpus), names=names))
+
+
 def steps(s=None, sys_pci=None, sys_module=None):
     """{paused, state, steps: [{id, title, state: ok|warn|error|info|paused, text, fix, action}]}."""
     s = s if s is not None else profiles.load_settings()
@@ -102,7 +119,7 @@ def steps(s=None, sys_pci=None, sys_module=None):
     elif vm["set"]:
         out.append(_step("gpus", t("guide.title_gpus"), PAUSED, t("guide.gpus_vm", names=names or "-")))
     elif len(gpus) >= 2:
-        out.append(_step("gpus", t("guide.title_gpus"), OK, t("guide.gpus_ok", count=len(gpus), names=names)))
+        out.append(_pair_step(gpus, names))
     elif len(gpus) == 1:                   # one GPU here: one-GPU mode is the way to use it (Settings)
         out.append(_step("gpus", t("guide.title_gpus"), WARN, t("guide.gpus_one", names=names),
                          t("guide.fix_gpus_one_mode"), "settings"))

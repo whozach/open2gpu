@@ -86,7 +86,7 @@ def _vendor_block(path, v):
 
 
 def display_gpus(sys_pci=None, gpu0_only=False):
-    """[{pci, vendor, model, driver}] for every display-class PCI device, in PCI address order.
+    """[{pci, vendor, device, model, driver}] for every display-class PCI device, in PCI address order.
     Reads only the class, vendor, device and driver link of each device: cached by the kernel, no device access.
     gpu0_only (GPU1_IN_VM is set): the scan stops at the first NVIDIA one (GPU0), so no file of GPU1 is read."""
     sys_pci = sys_pci or globals()["sys_pci"]()
@@ -104,8 +104,9 @@ def display_gpus(sys_pci=None, gpu0_only=False):
             driver = os.path.basename(os.readlink(d / "driver"))
         except OSError:
             driver = ""
-        out.append({"pci": n, "vendor": VENDORS.get(vendor, vendor or "unknown"),
-                    "model": card_model(vendor, _rd(d / "device")), "driver": driver})
+        device = _rd(d / "device")
+        out.append({"pci": n, "vendor": VENDORS.get(vendor, vendor or "unknown"), "device": device,
+                    "model": card_model(vendor, device), "driver": driver})
         if gpu0_only and vendor == "0x10de":
             break
     return out

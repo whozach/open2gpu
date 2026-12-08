@@ -214,7 +214,13 @@ MESSAGES = {
     "guide.title_gpus_one": "One GPU (GPU0)",
     "guide.gpus_one_mode": "One-GPU mode: {names}. Games run on GPU0 with Open2GPU off; two-GPU rendering waits until Settings → GPUs says Two GPUs.",
     "guide.fix_gpus_one_mode": "Only one GPU here? Choose Settings → GPUs: One GPU. Games then run on GPU0 with Open2GPU off, and the app looks at GPU0 alone. With a second card in place, check it is seated and powered.",
-    "guide.gpus_ok": "{count} cards: {names}.",
+    "guide.gpus_pair_tried": "{count} cards: {names}. Two identical NVIDIA cards: the only setup Open2GPU has "
+                             "been tried on so far.",
+    "guide.gpus_pair_untested": "{count} cards: {names}. Only two identical NVIDIA cards have been tried so far; "
+                                "this setup is untested.",
+    "guide.gpus_mixed": "{count} cards of different vendors: {names}.",
+    "guide.fix_gpus_mixed": "Open2GPU pairs two cards of the same vendor; mixed pairs are not supported. Only two "
+                            "identical NVIDIA cards have been tried so far.",
     "guide.gpus_one": "1 card seen: {names}.",
     "guide.gpus_zero": "0 cards seen.",
     "guide.fix_gpus": "Open2GPU needs two GPUs. Check both cards are seated and powered and the second one is "

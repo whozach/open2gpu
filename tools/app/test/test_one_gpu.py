@@ -178,6 +178,41 @@ class TestOneGpu(Base):
         self.assertIn("only in two-GPU mode", st["fork"]["text"])
         self.assertNotIn("unknown", st)
 
+    def test_guide_on_a_two_card_machine(self):
+        """First start with two cards: the GPU step says whether they are the one setup tried so far."""
+        from fakegpu import make_sysfs
+        from o2gapp import guide, profiles
+
+        def gpus(name, **kw):
+            pci, mod = make_sysfs(self.root / name, **kw)
+            return pci, mod, {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
+        *_, st = gpus("same")                                            # two identical NVIDIA cards
+        self.assertEqual(st["gpus"]["state"], "ok")
+        self.assertIn("2 cards: 0000:01:00.0 NVIDIA, 0000:07:00.0 NVIDIA.", st["gpus"]["text"])
+        self.assertIn("the only setup Open2GPU has been tried on", st["gpus"]["text"])
+        self.assertNotIn("untested", st["gpus"]["text"])
+        self.assertIn("unknown", st)                                     # "not measured here" stays
+        for name, devices in (("other", ("0x1234", "0x1233")), ("noid", (None, None)), ("oneid", ("0x1234", None))):
+            *_, st = gpus(name, devices=devices)                         # another model, or an ID we cannot read
+            self.assertEqual(st["gpus"]["state"], "ok", name)
+            self.assertIn("this setup is untested", st["gpus"]["text"], name)
+        pci, mod, _ = gpus("mixed")                                      # one NVIDIA, one AMD card: nothing to pair
+        Path(pci, "0000:07:00.0", "vendor").write_text("0x1002\n")
+        st = {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
+        self.assertEqual(st["gpus"]["state"], "warn")
+        self.assertIn("different vendors", st["gpus"]["text"])
+        self.assertIn("same vendor", st["gpus"]["fix"])
+        pci, mod, _ = gpus("chip")                                       # a graphics chip on the CPU plus the pair
+        chip = Path(pci, "0000:00:02.0")
+        chip.mkdir()
+        (chip / "class").write_text("0x030000\n")
+        (chip / "vendor").write_text("0x8086\n")
+        (chip / "device").write_text("0x1234\n")
+        st = {x["id"]: x for x in guide.steps(profiles.Settings(), sys_pci=pci, sys_module=mod)["steps"]}
+        self.assertEqual(st["gpus"]["state"], "ok")
+        self.assertIn("3 cards", st["gpus"]["text"])
+        self.assertIn("the only setup Open2GPU has been tried on", st["gpus"]["text"])
+
     def test_health_on_a_one_card_machine_is_not_red(self):
         from fakegpu import make_sysfs
         from o2gapp import doctor, profiles

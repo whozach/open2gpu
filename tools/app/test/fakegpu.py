@@ -74,8 +74,9 @@ SYSFS_GPUS = (
 )
 
 
-def make_sysfs(root, gpus=2, driver="nvidia", ports=True, module_version="590.48.01"):
+def make_sysfs(root, gpus=2, driver="nvidia", ports=True, module_version="590.48.01", devices=("0x1234", "0x1234")):
     """Build <root>/bus/pci/devices -> <root>/devices/... and <root>/module; returns (sys_pci, sys_module).
+    devices: each card's PCI device ID (the same twice: an identical pair; made up, in no PCI ID list; None: no file).
     Nothing real is read: tests and screenshots point O2G_SYS_PCI / O2G_SYS_MODULE here."""
     import os
     from pathlib import Path
@@ -83,7 +84,7 @@ def make_sysfs(root, gpus=2, driver="nvidia", ports=True, module_version="590.48
     bus = root / "bus" / "pci" / "devices"
     bus.mkdir(parents=True, exist_ok=True)
     (root / "bus" / "pci" / "drivers" / driver).mkdir(parents=True, exist_ok=True)
-    for card, port, now, mx in SYSFS_GPUS[:gpus]:
+    for i, (card, port, now, mx) in enumerate(SYSFS_GPUS[:gpus]):
         pdir = root / "devices" / "pci0000:00" / port
         cdir = pdir / card
         cdir.mkdir(parents=True, exist_ok=True)
@@ -97,6 +98,8 @@ def make_sysfs(root, gpus=2, driver="nvidia", ports=True, module_version="590.48
             os.symlink(pdir, bus / port)
         (cdir / "class").write_text("0x030000\n")
         (cdir / "vendor").write_text("0x10de\n")
+        if i < len(devices) and devices[i]:
+            (cdir / "device").write_text(devices[i] + "\n")
         if driver:
             os.symlink(root / "bus" / "pci" / "drivers" / driver, cdir / "driver")
         os.symlink(cdir, bus / card)
