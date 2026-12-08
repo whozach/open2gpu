@@ -13,7 +13,7 @@ per frame, how many bytes". It runs only in AFR mode (run R4 of
 `docs/dxvk-real-game-plan.md`), and AFR mode needs a second adapter. On a
 machine where only one GPU may be used, the fork runs its plain one-GPU mode
 (`O2G_SINGLE_GPU`), where detection is off. So no title gets step F numbers
-until two GPUs are allowed.
+until a run on two GPUs is made.
 
 Detection does not need a second GPU. It is bookkeeping on the API calls:
 the frame's owner, whether a call runs on both GPUs or on the owner only, and

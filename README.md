@@ -133,7 +133,7 @@ supported or endorsed by DXVK or vkd3d-proton.
 - **Finding a GPU handed to a virtual machine by itself.** The app keeps away from such a card only while
   a marker file exists at a place it knows: `$O2G_GPU1_IN_VM_FILE`, or next to the stop file when a GPU
   guard is set in Settings (see [docs/app-faq.md](docs/app-faq.md)). Without it the app cannot tell and
-  reads both cards.
+  lists both cards.
 - **SLI/NVLink bridges, overclocking, flashing or undervolting.** Not part of this project.
 - **Guaranteed speed-ups.** Results depend on the game, resolution, frame rate and the second card's PCIe
   link (see Known limits). CPU-bound games get nothing.

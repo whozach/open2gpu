@@ -25,12 +25,13 @@ Write down the card model, the driver version and the Vulkan version. The issue 
 ```sh
 cmake -S tools/afrtest -B build/afrtest -G Ninja        # needs CMake, a C++17 compiler, the Vulkan headers, glslc, Python 3
 cmake --build build/afrtest
-ctest --test-dir build/afrtest -j4 --timeout 900       # 30 tests, no GPU is used
+ctest --test-dir build/afrtest -j4 --timeout 900       # no GPU is used
 ```
 
-Ninja is optional: without it, leave out `-G Ninja`. 26 tests should pass and 4 show as skipped: the
-mutation checks (label `mutants`) take minutes each and run only with `O2G_MUTANTS=1 ctest --test-dir
-build/afrtest -L mutants`. If a test fails, that is a good report: keep the last 30 lines of the output.
+Ninja is optional: without it, leave out `-G Ninja`. Every test should pass except the mutation checks
+(label `mutants`), which show as skipped: they take minutes each and run only with
+`O2G_MUTANTS=1 ctest --test-dir build/afrtest -L mutants`. If a test fails, that is a good report: keep
+the last 30 lines of the output.
 
 ## 3. Let the app look at your PC (5 minutes, no game)
 
@@ -105,6 +106,6 @@ files. Reports about hiding from or getting around anti-cheat are closed without
 
 ## What good looks like after 30 minutes
 
-You know whether it builds on your system, whether all 25 tests pass, whether the app describes your PC
-correctly, and (optionally) your card's baseline number. You made no claim about two cards, because you
-cannot test them.
+You know whether it builds on your system, whether all default tests pass, whether the app describes
+your PC correctly, and (optionally) your card's baseline number. You made no claim about two cards,
+because you cannot test them.

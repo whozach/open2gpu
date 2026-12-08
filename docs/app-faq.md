@@ -23,11 +23,11 @@ file is removed.
 
 ### "Games are paused. The file <path> exists, which tells Open2GPU that the second graphics card belongs to a virtual machine."
 The second card is lent to a virtual machine (for example a Windows VM). You make and delete the file
-yourself; Open2GPU never does. While it exists, the app reads the first card only, and even a game
-started with Open2GPU off is refused, because such a game may still load graphics libraries that list
-both cards. A file named `GPU1_VM_ONLY` in the same folder (the card kept for a virtual machine for
-good) does the same; the path in the message then names that file. When the card is back with the
-NVIDIA driver and the file is gone, both cards are read again.
+yourself; Open2GPU never does. While it exists, the app does not look at the second card at all, and
+even a game started with Open2GPU off is refused, because such a game may still load graphics libraries
+that list both cards. A file named `GPU1_VM_ONLY` in the same folder (the card kept for a virtual
+machine for good) does the same; the path in the message then names that file. When the card is back
+with the NVIDIA driver and the file is gone, the app lists both cards again.
 
 ### "<GPU> does not answer. It may be down; no run should start."
 NVML could not read one of the cards. The app refuses every launch while this shows. Do not start
