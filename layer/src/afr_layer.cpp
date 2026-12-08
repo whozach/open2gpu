@@ -16,13 +16,18 @@
 //   device plan, AFR routing decision, swapchain images) and call down with
 //   the same arguments, returning the driver's result;
 // - otherwise, and for every other command, the next layer's pointer is
-//   returned unchanged: pure pass-through.
+//   returned unchanged: pure pass-through;
+// - OPEN2GPU_LOG=1 writes "O2G:" lines (start, device, end) to stderr and to
+//   OPEN2GPU_LOG_FILE when set; =2 also times presents (on a device without
+//   the hooks that is one hook on vkQueuePresentKHR). Unset: nothing is
+//   written and no hook is added (src/log_line.h, layer/README.md).
 #include "afr_layer.h"
 #include "chain_copy.h"
 #include "dispatch.h"
 #include "gate.h"
 #include "image_link.h"
 #include "json_dump.h"
+#include "log_line.h"
 #include "real_twin_gate.h"
 #include "route_history.h"
 #include "source_commit.h"
@@ -43,6 +48,8 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <ctime>
+#include <fcntl.h>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -92,6 +99,10 @@ struct InstanceState {
     // The loader's callbacks for a device the layer creates itself.
     PFN_vkLayerCreateDevice layerCreateDevice = nullptr;
     PFN_vkLayerDestroyDevice layerDestroyDevice = nullptr;
+    // OPEN2GPU_LOG at vkCreateInstance (src/log_line.h)
+    LogLevel log = LogLevel::Off;
+    uint64_t logId = 0;    // this instance's number in the lines
+    uint64_t startNs = 0;  // CPU clock at vkCreateInstance
     // What the game sees of the GPU list (gate on only).
     std::mutex m;
     O2gAfrInstanceInfo seen{};
@@ -228,6 +239,7 @@ struct DeviceState {
     DeviceDispatch next;
     bool active = false;
     Gate gate = Gate::OffNoEnv;
+    bool timePresents = false;  // OPEN2GPU_LOG=2 on a device without the hooks: the timing hook on present
     std::mutex m;  // guards everything below
     RoutingTable routing;
     SwapchainBook book;
@@ -273,6 +285,124 @@ std::atomic<uint64_t> gInstancesCreated{0}, gActiveInstances{0}, gDevicesCreated
 std::mutex gTeardownLock;
 std::atomic<uint64_t> gCmdGen{0};  // recordings of twin command buffers, numbered (never reused)
 std::string gLastTeardown;  // the steps of the last device teardown with routing
+
+// ---- the "O2G:" lines (OPEN2GPU_LOG; src/log_line.h) ------------------------------
+// Process-wide counts for the end line. The hot paths touch only the result
+// record (on a result other than VK_SUCCESS) and, with OPEN2GPU_LOG set, the
+// present gaps; nothing allocates or calls the system there.
+std::mutex gLogFileLock;                   // guards gLogFd's open, writes and close
+int gLogFd = -1;                           // OPEN2GPU_LOG_FILE: opened at a start line, closed after the last end line
+std::atomic<uint64_t> gLogInstances{0};    // instance numbers handed out in the lines
+std::atomic<uint64_t> gLogDevices{0};      // device numbers
+std::atomic<uint64_t> gLogLive{0};         // instances with logging on, not destroyed yet
+std::atomic<uint64_t> gLogStartNs{0};      // the first logged vkCreateInstance (the end line at unload)
+std::atomic<bool> gLogTiming{false};       // presents are timed (level 2, or level 1 on a hooked device)
+ResultRecord gNotOk;                       // results other than VK_SUCCESS the layer handed back
+std::atomic<uint64_t> gNotForwarded{0};    // calls answered without calling down (unknown handle, broken chain)
+PresentGaps gGaps;
+std::atomic<uint64_t> gSwapchains{0};      // vkCreateSwapchainKHR successes through the hook
+// objects the layer created itself (all 0 in pure pass-through)
+std::atomic<uint64_t> gOwnDevices{0}, gOwnSemaphores{0}, gOwnPools{0}, gOwnCmdBuffers{0}, gOwnImages{0},
+    gOwnMemory{0}, gOwnLinks{0};
+// what the layer changed in the game's vkCreateDevice (all 0 in pure pass-through)
+std::atomic<uint64_t> gExtAdded{0}, gQueuesAdded{0}, gFeaturesAdded{0};
+
+inline VkResult seen(VkResult r) {
+    if (r != VK_SUCCESS) gNotOk.note(r);
+    return r;
+}
+template <typename R>
+inline R notForwarded(R r) {
+    gNotForwarded.fetch_add(1, std::memory_order_relaxed);
+    return r;
+}
+inline void notForwarded() { gNotForwarded.fetch_add(1, std::memory_order_relaxed); }
+
+uint64_t nowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);  // vDSO on Linux: no system call
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+void writeAll(int fd, const char* p, size_t n) {
+    while (n) {
+        const ssize_t w = ::write(fd, p, n);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return;
+        p += w;
+        n -= static_cast<size_t>(w);
+    }
+}
+void emit(LogLine& line, bool closeFile = false) {
+    size_t n = 0;
+    const char* p = line.finish(&n);
+    writeAll(2, p, n);
+    std::lock_guard lk(gLogFileLock);
+    if (gLogFd >= 0) writeAll(gLogFd, p, n);
+    if (closeFile && gLogFd >= 0) {
+        ::close(gLogFd);
+        gLogFd = -1;
+    }
+}
+// "opened", "failed" or "unset"; one file at a time (the one named when the
+// first logged instance of a run was created)
+const char* openLogFile() {
+    const char* path = std::getenv("OPEN2GPU_LOG_FILE");
+    if (!path || !*path) return "unset";
+    std::lock_guard lk(gLogFileLock);
+    if (gLogFd >= 0) return "opened";
+    gLogFd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    return gLogFd >= 0 ? "opened" : "failed";
+}
+
+const char* hooksName(Gate g, LogLevel lv) {
+    if (g == Gate::On) return "full";
+    return lv == LogLevel::Presents ? "present" : "none";
+}
+
+// The counts of the end line, process-wide since the layer was loaded; the
+// present times are milliseconds since the first logged vkCreateInstance.
+void endFields(LogLine& l, const char* hooks) {
+    const uint64_t startNs = gLogStartNs.load();
+    const bool timed = gLogTiming.load();
+    const uint64_t presents = gGaps.presents.load();
+    const uint64_t first = gGaps.firstNs.load(), last = gGaps.lastNs.load();
+    l.u("devices", gDevicesCreated.load());
+    if (!std::strcmp(hooks, "none") && !timed)
+        l.word("presents", "na");
+    else
+        l.u("presents", gPresents.load());
+    l.u("presents_timed", presents);
+    l.ms("present_first_ms", timed && first && first >= startNs, first - startNs);
+    l.ms("present_last_ms", timed && last && last >= startNs, last - startNs);
+    uint64_t med = 0, p99 = 0;
+    const bool haveMed = gGaps.quantile(0.5, &med), haveP99 = gGaps.quantile(0.99, &p99);
+    l.u("gaps", gGaps.gaps());
+    l.ms("gap_median_ms", haveMed, med);
+    l.ms("gap_p99_ms", haveP99, p99);
+    l.ms("gap_max_ms", haveMed, gGaps.maxGapNs.load());
+    if (!std::strcmp(hooks, "full"))
+        l.u("swapchains", gSwapchains.load());
+    else
+        l.word("swapchains", "na");
+    const uint64_t own = gOwnDevices + gOwnSemaphores + gOwnPools + gOwnCmdBuffers + gOwnImages + gOwnMemory + gOwnLinks;
+    l.u("layer_objects", own);
+    l.u("own_devices", gOwnDevices);
+    l.u("own_semaphores", gOwnSemaphores);
+    l.u("own_pools", gOwnPools);
+    l.u("own_cmdbufs", gOwnCmdBuffers);
+    l.u("own_images", gOwnImages);
+    l.u("own_memory", gOwnMemory);
+    l.u("own_links", gOwnLinks);
+    l.u("ext_added", gExtAdded);
+    l.u("queues_added", gQueuesAdded);
+    l.u("features_added", gFeaturesAdded);
+    l.u("not_ok", gNotOk.count.load());
+    char names[64];
+    gNotOk.names(names, sizeof names);
+    l.word("not_ok_first", names);
+    l.u("not_forwarded", gNotForwarded.load());
+}
 
 std::shared_ptr<InstanceState> findInstance(Key k) {
     std::shared_lock lk(gLock);
@@ -387,19 +517,55 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo* pCreat
                                               const VkAllocationCallbacks* pAllocator, VkInstance* pInstance) {
     auto* chain = findLinkInfo<VkLayerInstanceCreateInfo>(pCreateInfo ? pCreateInfo->pNext : nullptr,
                                                           VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO);
-    if (!chain || !chain->u.pLayerInfo) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!chain || !chain->u.pLayerInfo) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
     PFN_vkGetInstanceProcAddr nextGipa = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     auto nextCreate = reinterpret_cast<PFN_vkCreateInstance>(nextGipa(VK_NULL_HANDLE, "vkCreateInstance"));
-    if (!nextCreate) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!nextCreate) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
 
+    const LogLevel log = parseLogLevel(std::getenv("OPEN2GPU_LOG"));
+    const uint64_t t0 = log != LogLevel::Off ? nowNs() : 0;
     chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;  // the next layer reads its own link
-    VkResult r = nextCreate(pCreateInfo, pAllocator, pInstance);
+    VkResult r = seen(nextCreate(pCreateInfo, pAllocator, pInstance));
+    const Gate gate = gateFor(pCreateInfo);
+    uint64_t logId = 0;
+    if (log != LogLevel::Off) {
+        // One start line per vkCreateInstance, written whatever the gate says.
+        logId = ++gLogInstances;
+        uint64_t zero = 0;
+        gLogStartNs.compare_exchange_strong(zero, t0);
+        const char* file = openLogFile();
+        const VkApplicationInfo* app = pCreateInfo ? pCreateInfo->pApplicationInfo : nullptr;
+        LogLine l;
+        l.raw("O2G: start");
+        l.u("inst", logId);
+        l.u("pid", static_cast<uint64_t>(::getpid()));
+        l.word("commit", O2G_SOURCE_COMMIT);
+        l.text("gate", gateName(gate));
+        l.u("log", static_cast<uint64_t>(log));
+        l.word("log_file", file);
+        l.text("app", app ? app->pApplicationName : nullptr);
+        if (app) l.version("app_version", app->applicationVersion); else l.word("app_version", "none");
+        l.text("engine", app ? app->pEngineName : nullptr);
+        if (app) l.version("engine_version", app->engineVersion); else l.word("engine_version", "none");
+        if (app && app->apiVersion) l.version("api", app->apiVersion); else l.word("api", "none");
+        l.u("layer_interface", 2);
+        l.u("instance_ext", pCreateInfo ? pCreateInfo->enabledExtensionCount : 0);
+        l.word("hooks", hooksName(gate, log));
+        char tmp[16];
+        l.word("result", resultName(r, tmp));
+        emit(l);
+    }
     if (r != VK_SUCCESS) return r;
 
     auto s = std::make_shared<InstanceState>();
     s->instance = *pInstance;
     s->next.fill(*pInstance, nextGipa);
-    s->gate = gateFor(pCreateInfo);
+    s->gate = gate;
+    s->log = log;
+    s->logId = logId;
+    s->startNs = t0;
+    if (log != LogLevel::Off) gLogLive++;
+    if (log == LogLevel::Presents || (log != LogLevel::Off && gate == Gate::On)) gLogTiming = true;
     if (pCreateInfo->pApplicationInfo && pCreateInfo->pApplicationInfo->apiVersion)
         s->apiVersion = pCreateInfo->pApplicationInfo->apiVersion;
     if (auto* cb = findLoaderStruct<VkLayerInstanceCreateInfo>(
@@ -457,7 +623,7 @@ VkResult listGpus(const InstanceState& s, std::vector<VkPhysicalDevice>& all, st
 VKAPI_ATTR VkResult VKAPI_CALL EnumeratePhysicalDevices(VkInstance instance, uint32_t* pCount,
                                                         VkPhysicalDevice* pDevices) {
     auto s = findInstance(keyOf(instance));
-    if (!s || !pCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!s || !pCount) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
     std::vector<VkPhysicalDevice> all, visible;
     VkResult r = listGpus(*s, all, visible);
     if (r < 0) return r;
@@ -473,7 +639,7 @@ VKAPI_ATTR VkResult VKAPI_CALL EnumeratePhysicalDevices(VkInstance instance, uin
 VkResult enumerateGroups(VkInstance instance, uint32_t* pCount, VkPhysicalDeviceGroupProperties* pGroups,
                          bool khr) {
     auto s = findInstance(keyOf(instance));
-    if (!s || !pCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!s || !pCount) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
     auto next = khr ? s->next.EnumeratePhysicalDeviceGroupsKHR : s->next.EnumeratePhysicalDeviceGroups;
     std::vector<VkPhysicalDeviceGroupProperties> below;
     VkResult r;
@@ -538,12 +704,40 @@ VKAPI_ATTR void VKAPI_CALL DestroyInstance(VkInstance instance, const VkAllocati
     {
         std::unique_lock lk(gLock);
         auto it = gInstances.find(keyOf(instance));
-        if (it == gInstances.end()) return;
+        if (it == gInstances.end()) return notForwarded();
         s = it->second;
         gInstances.erase(it);
     }
     if (s->gate == Gate::On) gActiveInstances--;
     if (s->next.DestroyInstance) s->next.DestroyInstance(instance, pAllocator);
+    if (s->log != LogLevel::Off) {
+        const bool last = --gLogLive == 0;
+        LogLine l;
+        l.raw("O2G: end");
+        l.u("inst", s->logId);
+        l.word("reason", "destroy");
+        l.word("scope", "process");
+        l.word("hooks", hooksName(s->gate, s->log));
+        l.ms("run_ms", true, nowNs() - s->startNs);
+        endFields(l, hooksName(s->gate, s->log));
+        emit(l, last);  // the file closes with the last logged instance
+    }
+}
+
+// Unloaded with a logged instance still alive (the game exited without
+// vkDestroyInstance): one end line from the counters alone.
+__attribute__((destructor)) void logAtUnload() {
+    if (gLogLive.load() == 0) return;
+    LogLine l;
+    l.raw("O2G: end");
+    l.word("inst", "all");
+    l.word("reason", "unload");
+    l.word("scope", "process");
+    l.u("live_instances", gLogLive.load());
+    const uint64_t t0 = gLogStartNs.load();
+    l.ms("run_ms", true, nowNs() - t0);
+    endFields(l, gLogTiming.load() ? "present" : "none");
+    emit(l);
 }
 
 // The twin plan: read-only queries of the GPUs below; nothing is created.
@@ -657,6 +851,7 @@ void createTwin(const InstanceState& inst, const VkDeviceCreateInfo* gameCi, Dev
     // The layer's own device: no game allocator.
     VkResult r = inst.layerCreateDevice(inst.instance, d.physicalDevices[d.twin.twinIndex], &ci, nullptr, &twin,
                                         GetInstanceProcAddr, &gdpa);
+    if (r == VK_SUCCESS && twin != VK_NULL_HANDLE) gOwnDevices++;
     if (r != VK_SUCCESS || twin == VK_NULL_HANDLE) {
         t.note = "creation failed (VkResult " + std::to_string(r) + ")";
         return;
@@ -810,6 +1005,7 @@ VkSemaphore makeSemaphore(const DeviceDispatch& dd, VkDevice dev, bool timeline,
         ci.pNext = &exp;
     VkSemaphore s = VK_NULL_HANDLE;
     if (dd.CreateSemaphore(dev, &ci, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
+    gOwnSemaphores++;
     return s;
 }
 
@@ -1008,6 +1204,7 @@ public:
         pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         pci.queueFamilyIndex = rt.family;
         bool ok = rt.twin.CreateCommandPool(tw, &pci, nullptr, &pool_) == VK_SUCCESS;
+        if (ok) gOwnPools++;
         timeline_ = ok ? makeSemaphore(rt.twin, tw, true, false) : VK_NULL_HANDLE;
         ok = ok && timeline_;
         VkCommandBuffer first = VK_NULL_HANDLE;
@@ -1140,6 +1337,7 @@ private:
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ai.commandBufferCount = 1;
         if (rt.twin.AllocateCommandBuffers(tw, &ai, out) != VK_SUCCESS) return false;
+        gOwnCmdBuffers++;
         if (d_.setLoaderData(tw, *out) != VK_SUCCESS) return false;
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1282,6 +1480,7 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
         VkImage img = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
         bool ok = rt.twin.CreateImage(tw, &ici, nullptr, &img) == VK_SUCCESS;
+        if (ok) gOwnImages++;
         st.twins.push_back(img);
         if (ok) {
             VkMemoryRequirements req{};
@@ -1292,6 +1491,7 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
             ai.allocationSize = req.size;
             ai.memoryTypeIndex = type;
             ok = type != UINT32_MAX && rt.twin.AllocateMemory(tw, &ai, nullptr, &mem) == VK_SUCCESS;
+            if (ok) gOwnMemory++;
         }
         st.memory.push_back(mem);
         ok = ok && rt.twin.BindImageMemory(tw, img, mem, 0) == VK_SUCCESS;
@@ -1310,6 +1510,7 @@ bool makeSwapTwin(DeviceState& d, VkSwapchainKHR sc, const VkSwapchainCreateInfo
         link->shutdown(true);  // made nothing (init cleaned up)
         return false;
     }
+    gOwnLinks++;
     st.link = std::move(link);
     return true;
 }
@@ -1506,18 +1707,66 @@ void teardownRoute(DeviceState& d) {
     setRoute(rt, RouteState::Off);
 }
 
+const char* deviceTypeName(VkPhysicalDeviceType t) {
+    switch (t) {
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated";
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete";
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual";
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: return "cpu";
+        default: return "other";
+    }
+}
+
+// The device line (OPEN2GPU_LOG set): the GPU the game chose and what the
+// layer changed in its vkCreateDevice. Only here the layer asks the driver
+// more than the game did: one property read and one GPU list.
+void logDevice(const InstanceState& inst, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci, const DeviceState& d,
+               VkResult r) {
+    LogLine l;
+    l.raw("O2G: device");
+    l.u("inst", inst.logId);
+    l.u("dev", ++gLogDevices);
+    char tmp[16];
+    l.word("result", resultName(r, tmp));
+    VkPhysicalDeviceProperties p{};
+    const bool haveProps = inst.next.GetPhysicalDeviceProperties != nullptr;
+    if (haveProps) inst.next.GetPhysicalDeviceProperties(pd, &p);
+    l.text("gpu", haveProps ? p.deviceName : nullptr);
+    l.hex("vendor", p.vendorID);
+    l.hex("device", p.deviceID);
+    l.word("type", haveProps ? deviceTypeName(p.deviceType) : "none");
+    l.hex("driver", p.driverVersion);
+    uint32_t count = 0, index = UINT32_MAX;
+    if (inst.next.EnumeratePhysicalDevices && inst.next.EnumeratePhysicalDevices(inst.instance, &count, nullptr) >= 0 &&
+        count) {
+        std::array<VkPhysicalDevice, 16> list{};
+        uint32_t n = count < list.size() ? count : static_cast<uint32_t>(list.size());
+        if (inst.next.EnumeratePhysicalDevices(inst.instance, &n, list.data()) >= 0)
+            for (uint32_t i = 0; i < n; ++i)
+                if (list[i] == pd) index = i;
+    }
+    l.u("gpus", count);
+    if (index == UINT32_MAX) l.word("index", "na"); else l.u("index", index);
+    l.u("ext_requested", ci ? ci->enabledExtensionCount : 0);
+    l.u("ext_added", r == VK_SUCCESS ? d.gameExtAdded.size() : 0);
+    l.u("queues_added", r == VK_SUCCESS && d.route.orderQueueAdded ? 1 : 0);
+    l.u("features_added", r == VK_SUCCESS && d.sync2Added ? 1 : 0);
+    l.word("hooks", hooksName(inst.gate, inst.log));
+    emit(l);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
                                             const VkAllocationCallbacks* pAllocator, VkDevice* pDevice) {
     auto* chain = findLinkInfo<VkLayerDeviceCreateInfo>(pCreateInfo ? pCreateInfo->pNext : nullptr,
                                                         VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO);
-    if (!chain || !chain->u.pLayerInfo) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!chain || !chain->u.pLayerInfo) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
     PFN_vkGetInstanceProcAddr nextGipa = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     PFN_vkGetDeviceProcAddr nextGdpa = chain->u.pLayerInfo->pfnNextGetDeviceProcAddr;
 
     std::shared_ptr<InstanceState> inst = findInstance(keyOf(physicalDevice));
     auto nextCreate = reinterpret_cast<PFN_vkCreateDevice>(
         nextGipa(inst ? inst->instance : VK_NULL_HANDLE, "vkCreateDevice"));
-    if (!nextCreate) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!nextCreate) return notForwarded(VK_ERROR_INITIALIZATION_FAILED);
 
     VkLayerDeviceLink* below = chain->u.pLayerInfo->pNext;
     auto d = std::make_shared<DeviceState>();
@@ -1602,10 +1851,16 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
             if (d->route.orderQueueAdded) d->gameNote += (d->gameNote.empty() ? "" : ", ") + std::string("+1 queue");
         }
     }
+    seen(r);
+    if (inst && inst->log != LogLevel::Off) logDevice(*inst, physicalDevice, pCreateInfo, *d, r);
     if (r != VK_SUCCESS) return r;
+    gExtAdded += d->gameExtAdded.size();
+    gQueuesAdded += d->route.orderQueueAdded ? 1 : 0;
+    gFeaturesAdded += d->sync2Added ? 1 : 0;
 
     d->device = *pDevice;
     d->next.fill(*pDevice, nextGdpa);
+    d->timePresents = !d->active && inst && inst->log == LogLevel::Presents;
     if (d->active) {
         d->instance = inst->instance;
         d->gamePd = physicalDevice;
@@ -1676,7 +1931,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCall
 // ---- hooks (active devices only; each one calls down with the same arguments) --
 VKAPI_ATTR void VKAPI_CALL GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue* pQueue) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.GetDeviceQueue(device, family, index, pQueue);
     if (pQueue && *pQueue) {
         std::lock_guard lk(d->m);
@@ -1686,7 +1941,7 @@ VKAPI_ATTR void VKAPI_CALL GetDeviceQueue(VkDevice device, uint32_t family, uint
 
 VKAPI_ATTR void VKAPI_CALL GetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* pQueue) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.GetDeviceQueue2(device, info, pQueue);
     if (info && pQueue && *pQueue) {
         std::lock_guard lk(d->m);
@@ -2174,40 +2429,40 @@ VkResult routedSubmit(VkQueue queue, uint32_t count, std::vector<PlanBatch>* gam
 VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* pSubmits,
                                            VkFence fence) {
     auto d = findDevice(keyOf(queue));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     std::vector<PlanBatch> game;
     std::string why;
     bool ok = d->route.state == RouteState::Off || toPlan(count, pSubmits, game, why);
-    return routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
-                        [&] { return d->next.QueueSubmit(queue, count, pSubmits, fence); });
+    return seen(routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
+                             [&] { return d->next.QueueSubmit(queue, count, pSubmits, fence); }));
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* pSubmits,
                                             VkFence fence) {
     auto d = findDevice(keyOf(queue));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     std::vector<PlanBatch> game;
     std::string why;
     bool ok = d->route.state == RouteState::Off || toPlan(count, pSubmits, game, why);
-    return routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
-                        [&] { return d->next.QueueSubmit2(queue, count, pSubmits, fence); });
+    return seen(routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
+                             [&] { return d->next.QueueSubmit2(queue, count, pSubmits, fence); }));
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2* pSubmits,
                                                VkFence fence) {
     auto d = findDevice(keyOf(queue));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     std::vector<PlanBatch> game;
     std::string why;
     bool ok = d->route.state == RouteState::Off || toPlan(count, pSubmits, game, why);
-    return routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
-                        [&] { return d->next.QueueSubmit2KHR(queue, count, pSubmits, fence); });
+    return seen(routedSubmit(queue, count, ok ? &game : nullptr, why, fence,
+                             [&] { return d->next.QueueSubmit2KHR(queue, count, pSubmits, fence); }));
 }
 
 // Both GPUs: the game's queue, the order queue, the twin's queue.
 VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {
     auto d = findDevice(keyOf(queue));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.QueueWaitIdle(queue);
     Route& rt = d->route;
     if (r == VK_SUCCESS && rt.state != RouteState::Off && queue == rt.gameQueue) {
@@ -2220,7 +2475,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {
 
 VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.DeviceWaitIdle(device);
     Route& rt = d->route;
     if (r == VK_SUCCESS && rt.state == RouteState::On) r = rt.twin.DeviceWaitIdle(d->twinDev.device);
@@ -2234,7 +2489,7 @@ VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device) {
 VKAPI_ATTR VkResult VKAPI_CALL CreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo* ci,
                                                  const VkAllocationCallbacks* pAllocator, VkCommandPool* pPool) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.CreateCommandPool(device, ci, pAllocator, pPool);
     Route& rt = d->route;
     if (r != VK_SUCCESS || rt.state != RouteState::On || ci->queueFamilyIndex != rt.family ||
@@ -2244,6 +2499,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateCommandPool(VkDevice device, const VkComman
     tci.pNext = nullptr;
     VkCommandPool tp = VK_NULL_HANDLE;
     if (rt.twin.CreateCommandPool(d->twinDev.device, &tci, nullptr, &tp) == VK_SUCCESS) {
+        gOwnPools++;
         std::lock_guard lk(d->m);
         rt.twinPools[h64(*pPool)] = tp;
     }
@@ -2253,7 +2509,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateCommandPool(VkDevice device, const VkComman
 VKAPI_ATTR void VKAPI_CALL DestroyCommandPool(VkDevice device, VkCommandPool pool,
                                               const VkAllocationCallbacks* pAllocator) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     Route& rt = d->route;
     VkCommandPool tp = VK_NULL_HANDLE;
     {
@@ -2272,7 +2528,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyCommandPool(VkDevice device, VkCommandPool poo
 
 VKAPI_ATTR VkResult VKAPI_CALL ResetCommandPool(VkDevice device, VkCommandPool pool, VkCommandPoolResetFlags flags) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.ResetCommandPool(device, pool, flags);
     Route& rt = d->route;
     VkCommandPool tp = VK_NULL_HANDLE;
@@ -2297,7 +2553,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCommandPool(VkDevice device, VkCommandPool p
 VKAPI_ATTR VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo* ai,
                                                       VkCommandBuffer* pCmd) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.AllocateCommandBuffers(device, ai, pCmd);
     Route& rt = d->route;
     if (r != VK_SUCCESS || ai->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !d->setLoaderData) return r;
@@ -2327,7 +2583,7 @@ VKAPI_ATTR VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkC
 VKAPI_ATTR void VKAPI_CALL FreeCommandBuffers(VkDevice device, VkCommandPool pool, uint32_t n,
                                               const VkCommandBuffer* pCmd) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     Route& rt = d->route;
     std::vector<VkCommandBuffer> tw;
     VkCommandPool tp = VK_NULL_HANDLE;
@@ -2367,7 +2623,7 @@ void markTwin(DeviceState& d, VkCommandBuffer cb, bool ok, bool reset) {
 
 VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo* info) {
     auto [d, tw] = twinOf(cb);
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.BeginCommandBuffer(cb, info);
     if (tw && r == VK_SUCCESS) {
         VkCommandBufferBeginInfo tb = *info;
@@ -2387,7 +2643,7 @@ VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cb, const VkCo
 
 VKAPI_ATTR VkResult VKAPI_CALL EndCommandBuffer(VkCommandBuffer cb) {
     auto [d, tw] = twinOf(cb);
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.EndCommandBuffer(cb);
     if (tw) markTwin(*d, cb, r == VK_SUCCESS && d->route.twin.EndCommandBuffer(tw) == VK_SUCCESS, false);
     return r;
@@ -2395,7 +2651,7 @@ VKAPI_ATTR VkResult VKAPI_CALL EndCommandBuffer(VkCommandBuffer cb) {
 
 VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags flags) {
     auto [d, tw] = twinOf(cb);
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.ResetCommandBuffer(cb, flags);
     if (tw) markTwin(*d, cb, d->route.twin.ResetCommandBuffer(tw, flags) == VK_SUCCESS, true);
     return r;
@@ -2404,7 +2660,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cb, VkCommandB
 VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* ci,
                                                   const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSc) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     Route& rt = d->route;
     // With routing on the link copies GPU1's frames into the swapchain's images: they need
     // transfer-destination use, if the surface allows it (otherwise no frame can cross).
@@ -2422,7 +2678,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapc
             landable = true;
         }
     }
-    VkResult r = d->next.CreateSwapchainKHR(device, use, pAllocator, pSc);
+    VkResult r = seen(d->next.CreateSwapchainKHR(device, use, pAllocator, pSc));
+    if (r == VK_SUCCESS) gSwapchains++;
     if (r == VK_SUCCESS && ci && rt.state != RouteState::Off) {
         std::lock_guard sl(rt.submit);
         if (rt.state == RouteState::On) {
@@ -2450,7 +2707,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapc
 VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapchainKHR sc,
                                                const VkAllocationCallbacks* pAllocator) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     Route& rt = d->route;
     // The link's last move into this swapchain's images lands first (own
     // timeline, with a timeout); the driver retires the swapchain and its
@@ -2490,7 +2747,7 @@ VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapchainKHR s
 VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR sc, uint32_t* pCount,
                                                      VkImage* pImages) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.GetSwapchainImagesKHR(device, sc, pCount, pImages);
     if (r == VK_SUCCESS && pImages && pCount) {  // a complete list only
         std::vector<uint64_t> imgs(*pCount);
@@ -2504,8 +2761,8 @@ VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice device, VkSwapchai
 VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImageKHR(VkDevice device, VkSwapchainKHR sc, uint64_t timeout,
                                                    VkSemaphore sem, VkFence fence, uint32_t* pIndex) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
-    VkResult r = d->next.AcquireNextImageKHR(device, sc, timeout, sem, fence, pIndex);
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    VkResult r = seen(d->next.AcquireNextImageKHR(device, sc, timeout, sem, fence, pIndex));
     if ((r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && pIndex) {
         std::lock_guard lk(d->m);
         d->book.acquired(h64(sc), *pIndex);
@@ -2520,8 +2777,8 @@ VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImageKHR(VkDevice device, VkSwapchainK
 VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR* info,
                                                     uint32_t* pIndex) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
-    VkResult r = d->next.AcquireNextImage2KHR(device, info, pIndex);
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    VkResult r = seen(d->next.AcquireNextImage2KHR(device, info, pIndex));
     if ((r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && pIndex && info) {
         std::lock_guard lk(d->m);
         d->book.acquired(h64(info->swapchain), *pIndex);
@@ -2682,9 +2939,20 @@ bool crossFrame(DeviceState& d, VkQueue presentQueue, const VkPresentInfoKHR& pi
     return true;
 }
 
+// OPEN2GPU_LOG=2 on a device without the hooks: note the time, call down.
+VKAPI_ATTR VkResult VKAPI_CALL TimedPresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) {
+    auto d = findDevice(keyOf(queue));
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    gGaps.note(nowNs());
+    VkResult r = seen(d->next.QueuePresentKHR(queue, pPresentInfo));
+    gPresents++;
+    return r;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) {
     auto d = findDevice(keyOf(queue));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
+    if (gLogTiming.load(std::memory_order_relaxed)) gGaps.note(nowNs());
     Route& rt = d->route;
     VkResult r;
     if (rt.state != RouteState::Off && pPresentInfo) {
@@ -2721,6 +2989,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
     } else {
         r = d->next.QueuePresentKHR(queue, pPresentInfo);
     }
+    seen(r);
     gPresents++;
     std::lock_guard lk(d->m);
     if (pPresentInfo && pPresentInfo->pSwapchains && pPresentInfo->pImageIndices)
@@ -2768,7 +3037,7 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
                                               uint32_t nb, const VkBufferMemoryBarrier* bb, uint32_t ni,
                                               const VkImageMemoryBarrier* ib) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.CmdPipelineBarrier(cb, s0, s1, dep, nm, mb, nb, bb, ni, ib);
     std::vector<VkImageMemoryBarrier> tb(ib, ib + ni);
     VkCommandBuffer tw;
@@ -2797,7 +3066,7 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
 
 VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo* di) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.CmdPipelineBarrier2(cb, di);  // the 1.3 name, or the KHR one (DeviceDispatch::fill)
     if (!di) return;
     std::vector<VkImageMemoryBarrier2> tb(di->pImageMemoryBarriers, di->pImageMemoryBarriers + di->imageMemoryBarrierCount);
@@ -2833,7 +3102,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage image,
                                               const VkClearColorValue* colour, uint32_t n,
                                               const VkImageSubresourceRange* ranges) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.CmdClearColorImage(cb, image, layout, colour, n, ranges);
     VkCommandBuffer tw;
     uint64_t ti;
@@ -2853,7 +3122,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColorImage(VkCommandBuffer cb, VkImage image,
 VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout srcLayout, VkImage dst,
                                         VkImageLayout dstLayout, uint32_t n, const VkImageCopy* regions) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     d->next.CmdCopyImage(cb, src, srcLayout, dst, dstLayout, n, regions);
     VkCommandBuffer tw;
     uint64_t ts, td;
@@ -2878,7 +3147,7 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImage
 VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout layout, VkBuffer buf,
                                                 uint32_t n, const VkBufferImageCopy* regions) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     {
         std::lock_guard lk(d->m);
         noteUseLocked(*d, cb, src, Use::Read);
@@ -2890,7 +3159,7 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src,
 VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout layout,
                                                 uint32_t n, const VkBufferImageCopy* regions) {
     auto d = findDevice(keyOf(cb));
-    if (!d) return;
+    if (!d) return notForwarded();
     {
         std::lock_guard lk(d->m);
         noteUseLocked(*d, cb, dst, Use::Modify);
@@ -2905,7 +3174,7 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf
 VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo* ci,
                                            const VkAllocationCallbacks* pAllocator, VkImage* pImage) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.CreateImage(device, ci, pAllocator, pImage);
     if (r != VK_SUCCESS || !ci) return r;
     constexpr VkImageCreateFlags kPlain = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT |
@@ -2913,6 +3182,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateI
     VkImage t = VK_NULL_HANDLE;
     const bool plain = !ci->pNext && !(ci->flags & ~kPlain);
     if (plain && d->route.twin.CreateImage(d->twinDev.device, ci, nullptr, &t) != VK_SUCCESS) t = VK_NULL_HANDLE;
+    if (t) gOwnImages++;
     std::lock_guard lk(d->m);
     if (t) {
         ContentBook::Image& i = d->mirror.images[h64(*pImage)];
@@ -2927,7 +3197,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateI
 
 VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks* pAllocator) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     uint64_t t = 0;
     {
         std::lock_guard lk(d->m);
@@ -2947,7 +3217,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, const Vk
 VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* ai,
                                               const VkAllocationCallbacks* pAllocator, VkDeviceMemory* pMem) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.AllocateMemory(device, ai, pAllocator, pMem);
     if (r != VK_SUCCESS || !ai) return r;
     // Memory the CPU can see gets no twin: its bytes come from the CPU, which the slice does not
@@ -2961,6 +3231,7 @@ VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAll
         VkMemoryAllocateInfo tai = *ai;
         tai.memoryTypeIndex = static_cast<uint32_t>(type);
         if (d->route.twin.AllocateMemory(d->twinDev.device, &tai, nullptr, &t) != VK_SUCCESS) t = VK_NULL_HANDLE;
+        if (t) gOwnMemory++;
     }
     std::lock_guard lk(d->m);
     if (t) {
@@ -2974,7 +3245,7 @@ VKAPI_ATTR VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAll
 
 VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice device, VkDeviceMemory mem, const VkAllocationCallbacks* pAllocator) {
     auto d = findDevice(keyOf(device));
-    if (!d) return;
+    if (!d) return notForwarded();
     uint64_t t = 0;
     {
         std::lock_guard lk(d->m);
@@ -2990,7 +3261,7 @@ VKAPI_ATTR void VKAPI_CALL FreeMemory(VkDevice device, VkDeviceMemory mem, const
 
 VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice device, VkImage image, VkDeviceMemory mem, VkDeviceSize off) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.BindImageMemory(device, image, mem, off);
     if (r != VK_SUCCESS) return r;
     uint64_t ti = 0, tm = 0;
@@ -3020,7 +3291,7 @@ VKAPI_ATTR VkResult VKAPI_CALL BindImageMemory(VkDevice device, VkImage image, V
 VKAPI_ATTR VkResult VKAPI_CALL MapMemory(VkDevice device, VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize size,
                                          VkMemoryMapFlags flags, void** pp) {
     auto d = findDevice(keyOf(device));
-    if (!d) return VK_ERROR_DEVICE_LOST;
+    if (!d) return notForwarded(VK_ERROR_DEVICE_LOST);
     VkResult r = d->next.MapMemory(device, mem, off, size, flags, pp);
     std::lock_guard lk(d->m);
     auto it = d->mirror.memory.find(h64(mem));
@@ -3115,6 +3386,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
     PFN_vkVoidFunction next = d->next.GetDeviceProcAddr(device, pName);
     if (!next) return nullptr;  // never claim a command the device below does not have
     if (PFN_vkVoidFunction own = ownDeviceProc(pName)) return own;
+    if (d->timePresents && !std::strcmp(pName, "vkQueuePresentKHR")) return FN(TimedPresent);
     if (d->active)
         if (PFN_vkVoidFunction hook = activeHook(pName)) return hook;
     if (d->active && d->route.state != RouteState::Off)

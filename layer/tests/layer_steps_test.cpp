@@ -12,6 +12,8 @@
 #include <set>
 #include <string>
 
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef O2G_LAYER_PATH
@@ -78,6 +80,7 @@ struct Options {
     bool acquireViaTransfer = false;  // rich: the transfer queue waits the acquire and hands on a semaphore A waits
     bool slowPresents = false;   // presents run only when the game acquires or waits for the device
     bool leaveSwapchain = false; // the game destroys its device with its swapchain still there
+    bool leaveInstance = false;  // the game ends without destroying anything (the process exits next)
     bool twinHangsAtEnd = false; // at the end, GPU1's queue no longer moves (host waits on it time out)
     VkResult presentResult = VK_ERROR_OUT_OF_DATE_KHR;
     bool noSync2 = false;              // the GPUs lack synchronization2
@@ -434,6 +437,10 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
         DPROC(vkQueuePresentKHR)(queue, &pi);
     }
     if (inspect) inspect(inst, dev, queue);
+    if (gOpt.leaveInstance) {
+        v.driverLog = E.joined();
+        return v;
+    }
     if (gOpt.rich && !gOpt.rudeEnd && gRich.submitErrors.empty()) destroyRich(gdpa, dev);
     if (gOpt.twinHangsAtEnd) E.hostWaitStall = {10};
     if (!gOpt.leaveSwapchain) DPROC(vkDestroySwapchainKHR)(dev, sc, nullptr);
@@ -2039,6 +2046,266 @@ void testFormats() {
     gOpt = {};
 }
 
+// ---- the "O2G:" lines (OPEN2GPU_LOG; src/log_line.h) ----------------------------
+// Runs first: the end line's counts are process-wide since the layer was
+// loaded, so this test sees them from zero, as a game would.
+std::string readFile(const std::string& path) {
+    std::string out;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    char buf[4096];
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+bool exists(const std::string& path) { return access(path.c_str(), F_OK) == 0; }
+
+// The "O2G: <kind>" lines of a text.
+std::vector<std::string> o2gLines(const std::string& text, const char* kind = nullptr) {
+    std::vector<std::string> out;
+    for (const std::string& l : lines(text))
+        if (l.rfind("O2G: ", 0) == 0 && (!kind || l.rfind(std::string("O2G: ") + kind + " ", 0) == 0)) out.push_back(l);
+    return out;
+}
+// The value of key=... in a line (quoted values keep their quotes); "?" when missing.
+std::string field(const std::string& line, const std::string& key) {
+    const std::string k = " " + key + "=";
+    size_t a = line.find(k);
+    if (a == std::string::npos) return "?";
+    a += k.size();
+    size_t b = a;
+    if (b < line.size() && line[b] == '"') {
+        for (++b; b < line.size() && line[b] != '"'; ++b)
+            if (line[b] == '\\') ++b;
+        return line.substr(a, b + 1 - a);
+    }
+    while (b < line.size() && line[b] != ' ') ++b;
+    return line.substr(a, b - a);
+}
+// A "1.234" millisecond field in microseconds; UINT64_MAX when missing or "na".
+uint64_t micros(const std::string& line, const std::string& key) {
+    const std::string v = field(line, key);
+    const size_t dot = v.find('.');
+    if (dot == std::string::npos || v.size() != dot + 4) return UINT64_MAX;
+    return std::stoull(v.substr(0, dot)) * 1000 + std::stoull(v.substr(dot + 1));
+}
+uint64_t num(const std::string& line, const std::string& key) {
+    const std::string v = field(line, key);
+    if (v.empty() || v.find_first_not_of("0123456789") != std::string::npos) return UINT64_MAX;
+    return std::stoull(v);
+}
+
+// Runs `fn` with stderr going to a file; returns what was written there.
+std::string captureStderr(const std::function<void()>& fn, const std::string& path) {
+    std::fflush(stderr);
+    const int saved = dup(2);
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f || saved < 0) return "?";
+    dup2(fileno(f), 2);
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    std::fclose(f);
+    return readFile(path);
+}
+
+void testLogLines() {
+    char dirTemplate[] = "/tmp/o2g-layer-log-XXXXXX";
+    const char* dir = mkdtemp(dirTemplate);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string d = dir;
+    const char* const kCounts[] = {"layer_objects", "own_devices", "own_semaphores", "own_pools", "own_cmdbufs",
+                                   "own_images", "own_memory", "own_links", "ext_added", "queues_added",
+                                   "features_added", "not_forwarded"};
+    auto setLog = [](const char* level, const std::string& file) {
+        if (level) setenv("OPEN2GPU_LOG", level, 1); else unsetenv("OPEN2GPU_LOG");
+        if (!file.empty()) setenv("OPEN2GPU_LOG_FILE", file.c_str(), 1); else unsetenv("OPEN2GPU_LOG_FILE");
+    };
+    gOpt = {};
+    setEnv(nullptr, nullptr);
+    unsetenv("OPEN2GPU_LOG");
+    GameView ref = play(false, "Game", 7);
+
+    // Off: OPEN2GPU_LOG unset, 0, or anything but 1/2: nothing written anywhere,
+    // the file is not even created, the driver sees what it sees without the layer.
+    for (const char* level : {(const char*)nullptr, "0", "", "yes", "11"}) {
+        gTest = std::string("log off: OPEN2GPU_LOG=") + (level ? level : "unset");
+        const std::string file = d + "/off.log";
+        setEnv("1", nullptr);
+        setLog(level, file);
+        GameView v;
+        const std::string err = captureStderr([&] { v = play(true, "Game", 7); }, d + "/off.err");
+        CHECK(err.empty());
+        CHECK(!exists(file));
+        CHECK(v.driverLog == ref.driverLog);
+    }
+
+    // Lines, gate off (OPEN2GPU_AFR=1 alone, the real-title pass-through run).
+    gTest = "log=1, gate off";
+    const std::string file1 = d + "/one.log";
+    setEnv("1", nullptr);
+    setLog("1", file1);
+    GameView v1;
+    PFN_vkVoidFunction presentGot = nullptr, presentDrv = nullptr, submitGot = nullptr, submitDrv = nullptr;
+    const std::string err1 = captureStderr([&] {
+        v1 = play(true, "Game", 7, [&](VkInstance, VkDevice dev, VkQueue) {
+            presentGot = L.gdpa(dev, "vkQueuePresentKHR");
+            presentDrv = fake::Gdpa(dev, "vkQueuePresentKHR");
+            submitGot = L.gdpa(dev, "vkQueueSubmit");
+            submitDrv = fake::Gdpa(dev, "vkQueueSubmit");
+        });
+    }, d + "/one.err");
+    const std::string out1 = readFile(file1);
+    CHECK(out1 == err1);  // the same lines on stderr and in the file
+    CHECK(o2gLines(out1).size() == 3 && lines(out1).size() == 3);
+    CHECK(presentGot == presentDrv && submitGot == submitDrv);  // no hook added
+    {
+        auto st = o2gLines(out1, "start"), dv = o2gLines(out1, "device"), en = o2gLines(out1, "end");
+        CHECK(st.size() == 1 && dv.size() == 1 && en.size() == 1);
+        if (st.size() == 1 && dv.size() == 1 && en.size() == 1) {
+            CHECK(field(st[0], "inst") == "1" && field(dv[0], "inst") == "1" && field(en[0], "inst") == "1");
+            CHECK(field(st[0], "gate") == "\"off: no OPEN2GPU_AFR_TEST_HOOKS=1\"");
+            CHECK(field(st[0], "engine") == "\"Game\"" && field(st[0], "app") == "none");
+            CHECK(field(st[0], "api") == "1.3.0" && field(st[0], "engine_version") == "0.0.0");
+            CHECK(field(st[0], "hooks") == "none" && field(st[0], "log") == "1" && field(st[0], "log_file") == "opened");
+            CHECK(field(st[0], "result") == "VK_SUCCESS" && field(st[0], "layer_interface") == "2");
+            CHECK(field(st[0], "commit") != "?" && !field(st[0], "commit").empty());
+            CHECK(num(st[0], "pid") == static_cast<uint64_t>(getpid()));
+            CHECK(field(dv[0], "gpu") == "\"fake GPU 0\"" && field(dv[0], "type") == "discrete");
+            CHECK(field(dv[0], "gpus") == "2" && field(dv[0], "index") == "0" && field(dv[0], "result") == "VK_SUCCESS");
+            CHECK(field(dv[0], "ext_requested") == "1" && field(dv[0], "ext_added") == "0");
+            CHECK(field(dv[0], "queues_added") == "0" && field(dv[0], "features_added") == "0");
+            CHECK(field(dv[0], "vendor") == "0x1ffff");
+            CHECK(field(en[0], "reason") == "destroy" && field(en[0], "scope") == "process");
+            for (const char* k : kCounts) {
+                CHECK(num(en[0], k) == 0);
+                if (num(en[0], k) != 0) std::fprintf(stderr, "  %s: %s\n", k, field(en[0], k).c_str());
+            }
+            CHECK(field(en[0], "presents") == "na" && field(en[0], "swapchains") == "na");
+            CHECK(field(en[0], "gaps") == "0" && field(en[0], "gap_median_ms") == "na");
+            CHECK(field(en[0], "not_ok") == "0" && field(en[0], "not_ok_first") == "none");
+            CHECK(field(en[0], "devices") == "6");  // process-wide: the 5 runs above went through the layer too
+        }
+    }
+    // the driver sees the game's calls plus, at vkCreateDevice, one GPU list
+    // (count, then list) and one property read for the device line
+    {
+        auto a = lines(ref.driverLog), b = lines(v1.driverLog);
+        CHECK(isSubsequence(a, b) && b.size() == a.size() + 3);
+        std::multiset<std::string> extra(b.begin(), b.end());
+        for (const std::string& l : a) extra.erase(extra.find(l));
+        for (const std::string& l : extra)
+            CHECK(l.rfind("EnumeratePhysicalDevices ", 0) == 0 || l == "GetPhysicalDeviceProperties P0");
+        CHECK(E.submitLog.size() > 0);
+    }
+
+    // Presents timed (OPEN2GPU_LOG=2), gate off: one hook on present, nothing else;
+    // the engine name with a quote and a newline comes out escaped.
+    gTest = "log=2, gate off";
+    const std::string file2 = d + "/two.log";
+    setLog("2", file2);
+    const char* oddEngine = "Game \"2\"\n";
+    GameView refOdd;
+    {
+        setEnv(nullptr, nullptr);
+        refOdd = play(false, oddEngine, 7);
+        setEnv("1", nullptr);
+    }
+    auto refSubmits = E.submitLog;
+    GameView v2;
+    captureStderr([&] {
+        v2 = play(true, oddEngine, 7, [&](VkInstance, VkDevice dev, VkQueue) {
+            presentGot = L.gdpa(dev, "vkQueuePresentKHR");
+            presentDrv = fake::Gdpa(dev, "vkQueuePresentKHR");
+            submitGot = L.gdpa(dev, "vkQueueSubmit");
+            submitDrv = fake::Gdpa(dev, "vkQueueSubmit");
+        });
+    }, d + "/two.err");
+    CHECK(presentGot != presentDrv && submitGot == submitDrv);
+    CHECK(E.submitLog == refSubmits);
+    const std::string out2 = readFile(file2);
+    auto st2 = o2gLines(out2, "start"), en2 = o2gLines(out2, "end");
+    CHECK(st2.size() == 1 && en2.size() == 1);
+    if (st2.size() == 1 && en2.size() == 1) {
+        CHECK(field(st2[0], "inst") == "2" && field(st2[0], "hooks") == "present" && field(st2[0], "log") == "2");
+        CHECK(field(st2[0], "engine") == "\"Game \\\"2\\\"\\x0a\"");
+        CHECK(field(en2[0], "presents") == "7" && field(en2[0], "presents_timed") == "7");
+        CHECK(field(en2[0], "gaps") == "6" && field(en2[0], "gap_median_ms") != "na" && field(en2[0], "gap_p99_ms") != "na");
+        CHECK(field(en2[0], "present_first_ms") != "na" && field(en2[0], "present_last_ms") != "na");
+        CHECK(micros(en2[0], "present_first_ms") <= micros(en2[0], "present_last_ms"));
+        CHECK(micros(en2[0], "gap_median_ms") <= micros(en2[0], "gap_p99_ms") &&
+              micros(en2[0], "gap_p99_ms") <= micros(en2[0], "gap_max_ms") && micros(en2[0], "gap_max_ms") != UINT64_MAX);
+        CHECK(field(en2[0], "not_ok") == "7");  // the fake driver's present answers VK_SUBOPTIMAL_KHR
+        CHECK(field(en2[0], "not_ok_first") == "VK_SUBOPTIMAL_KHR,VK_SUBOPTIMAL_KHR,VK_SUBOPTIMAL_KHR");
+        for (const char* k : kCounts) CHECK(num(en2[0], k) == 0);
+        CHECK(field(en2[0], "swapchains") == "na");
+    }
+
+    // Gate on with routing (test driver): the layer's own objects and changes show up.
+    gTest = "log=1, routing on";
+    const std::string file3 = d + "/three.log";
+    setLog("1", file3);
+    gOpt = {};
+    RouteRun rr;
+    captureStderr([&] { rr = runRoute(8); }, d + "/three.err");
+    CHECK(rr.info.routeState == 1);
+    const std::string out3 = readFile(file3);
+    auto st3 = o2gLines(out3, "start"), dv3 = o2gLines(out3, "device"), en3 = o2gLines(out3, "end");
+    CHECK(st3.size() == 1 && dv3.size() == 1 && en3.size() == 1);
+    if (st3.size() == 1 && dv3.size() == 1 && en3.size() == 1 && en2.size() == 1) {
+        CHECK(field(st3[0], "gate") == "\"on\"" && field(st3[0], "hooks") == "full");
+        CHECK(field(dv3[0], "ext_added") == "2" && field(dv3[0], "queues_added") == "1");
+        CHECK(num(en3[0], "own_devices") == 1 && num(en3[0], "own_semaphores") > 0 && num(en3[0], "own_links") == 1);
+        CHECK(num(en3[0], "own_pools") > 0 && num(en3[0], "own_cmdbufs") > 0 && num(en3[0], "own_images") == 3);
+        CHECK(num(en3[0], "layer_objects") == num(en3[0], "own_devices") + num(en3[0], "own_semaphores") +
+                                                  num(en3[0], "own_pools") + num(en3[0], "own_cmdbufs") +
+                                                  num(en3[0], "own_images") + num(en3[0], "own_memory") +
+                                                  num(en3[0], "own_links"));
+        CHECK(num(en3[0], "ext_added") == 2 && num(en3[0], "queues_added") == 1);
+        CHECK(num(en3[0], "swapchains") == 1 && num(en3[0], "presents") == 7 + 8);
+        CHECK(num(en3[0], "presents_timed") == 7 + 8);
+        CHECK(field(en3[0], "present_first_ms") != "na" && micros(en3[0], "gap_p99_ms") <= micros(en3[0], "gap_max_ms"));
+        CHECK(num(en3[0], "not_forwarded") == 0);
+    }
+
+    // A game that exits without vkDestroyInstance: the end line comes when the
+    // layer is unloaded at exit (a child process, so this one keeps its layer).
+    gTest = "log=1, exit without destroy";
+    const std::string file4 = d + "/four.log";
+    setLog("1", file4);
+    setEnv("1", nullptr);
+    std::fflush(nullptr);
+    pid_t child = fork();
+    if (child == 0) {
+        const int null = open("/dev/null", O_WRONLY);
+        if (null >= 0) dup2(null, 2);
+        gOpt = {};
+        gOpt.leaveInstance = true;
+        play(true, "Game", 3);
+        std::exit(0);  // runs the library destructors, as a game's normal exit does
+    }
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status));  // (a leak checker may set the code)
+    const std::string out4 = readFile(file4);
+    auto en4 = o2gLines(out4, "end");
+    CHECK(o2gLines(out4, "start").size() == 1 && o2gLines(out4, "device").size() == 1 && en4.size() == 1);
+    if (en4.size() == 1) CHECK(field(en4[0], "reason") == "unload" && field(en4[0], "live_instances") == "1");
+
+    setLog(nullptr, "");
+    setEnv(nullptr, nullptr);
+    gOpt = {};
+    if (std::getenv("O2G_LOG_TEST_KEEP")) {  // for a look at the lines
+        std::printf("log test files kept in %s\n", dir);
+        return;
+    }
+    for (const char* f : {"off.log", "off.err", "one.log", "one.err", "two.log", "two.err", "three.log", "three.err",
+                          "four.log"})
+        unlink((d + "/" + f).c_str());
+    rmdir(dir);
+}
+
 int main() {
     if (!L.open(O2G_LAYER_PATH)) {
         std::fprintf(stderr, "cannot open the layer: %s\n", dlerror());
@@ -2049,6 +2316,7 @@ int main() {
     std::printf("layer_steps_realtwin_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 #endif
+    testLogLines();  // first: its counts are process-wide
     testPassThroughLog();
     testTwinCreated();
     testTwinNotCreated();

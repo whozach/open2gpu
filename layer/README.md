@@ -90,6 +90,72 @@ built; it goes away when the layer really splits frames. Engine names are
 compared exactly: `dxvk`, `DXVK-native`, `vkd3d-proton` and the like count as
 ordinary games (`tests/layer_logic_test.cpp` lists the names checked).
 
+## Log lines (`OPEN2GPU_LOG`)
+
+Off by default: with `OPEN2GPU_LOG` unset (or anything but `1` or `2`) the
+layer writes nothing, opens no file and adds no hook. With it set, it writes
+`O2G:` lines to stderr and, when `OPEN2GPU_LOG_FILE=<path>` is set, also
+appends them to that file (opened at a start line, closed after the last end
+line). One line each, `key=value` fields separated by spaces; texts from the
+game or driver are quoted, with `"` and `\` escaped and other bytes outside
+printable ASCII as `\xHH`, cut at 96 bytes (`...`); a value of `none` means
+"not given", `na` means "not measured".
+
+| Value | Lines | Changes to pass-through |
+|---|---|---|
+| `1` | `start`, `device`, `end` | none on the call path; at `vkCreateDevice` the layer reads the GPU list and the chosen GPU's properties once for the device line |
+| `2` | the same, plus present timing | on a device without the AFR hooks: one hook on `vkQueuePresentKHR` that notes the CPU time and calls down |
+
+- `O2G: start` (each `vkCreateInstance`, whatever the gate says): `inst`
+  (number in this process), `pid`, `commit`, `gate` (the gate's verdict, e.g.
+  `"off: no OPEN2GPU_AFR_TEST_HOOKS=1"`), `log`, `log_file`
+  (`opened`/`failed`/`unset`), `app`, `app_version`, `engine`,
+  `engine_version`, `api` (what the game asked for), `layer_interface`,
+  `instance_ext` (extensions the game enabled), `hooks` (`none`, `present`
+  or `full`), `result`.
+- `O2G: device` (each `vkCreateDevice`): `inst`, `dev`, `result`, `gpu`
+  (name), `vendor`, `device`, `type`, `driver`, `gpus` (GPUs the driver
+  lists), `index` (the chosen one in that list), `ext_requested`, and what the
+  layer changed: `ext_added`, `queues_added`, `features_added` (all 0 when
+  the gate is off), `hooks`.
+- `O2G: end` (each `vkDestroyInstance`, or `inst=all reason=unload` when the
+  library is unloaded with a logged instance still alive): counts for the
+  whole process since the layer was loaded (`scope=process`): `devices`,
+  `presents` (`na` when no hook saw them), `presents_timed`,
+  `present_first_ms` and `present_last_ms` (since the first logged
+  `vkCreateInstance`), `gaps`, `gap_median_ms`, `gap_p99_ms`, `gap_max_ms`
+  (gaps between presents on the CPU clock; median and p99 are upper bounds
+  at 0.1 ms resolution), `swapchains` (`na` without the hooks),
+  `layer_objects` and its parts `own_devices`, `own_semaphores`, `own_pools`,
+  `own_cmdbufs`, `own_images`, `own_memory`, `own_links` (objects the layer
+  created itself), `ext_added`, `queues_added`, `features_added`, `not_ok`
+  and `not_ok_first` (results other than `VK_SUCCESS` the layer handed back
+  unchanged, and the first three), `not_forwarded` (calls the layer answered
+  without calling down: an unknown handle or a broken loader chain).
+
+For a pass-through run (`OPEN2GPU_AFR=1`, no test switch) the end line must
+show `layer_objects=0`, `ext_added=0`, `queues_added=0`, `features_added=0`
+and `not_forwarded=0`. `not_ok` counts what the driver answered (for example
+`VK_SUBOPTIMAL_KHR` from a present), which the layer passes on as it is.
+The lines look like this (fake driver, `OPEN2GPU_AFR=1 OPEN2GPU_LOG=2`, a
+game that presents 7 frames; pid and commit replaced, the end line cut):
+
+```
+O2G: start inst=1 pid=4242 commit=<hash> gate="off: no OPEN2GPU_AFR_TEST_HOOKS=1" log=2 log_file=unset app=none app_version=0.0.0 engine="Game" engine_version=0.0.0 api=1.3.0 layer_interface=2 instance_ext=0 hooks=present result=VK_SUCCESS
+O2G: device inst=1 dev=1 result=VK_SUCCESS gpu="fake GPU 0" vendor=0x1ffff device=0x2c05 type=discrete driver=0x0 gpus=2 index=0 ext_requested=1 ext_added=0 queues_added=0 features_added=0 hooks=present
+O2G: end inst=1 reason=destroy scope=process hooks=present run_ms=0.025 devices=1 presents=7 presents_timed=7 present_first_ms=0.018 present_last_ms=0.024 gaps=6 gap_median_ms=0.001 ... layer_objects=0 own_devices=0 ... ext_added=0 queues_added=0 features_added=0 not_ok=7 not_ok_first=VK_SUBOPTIMAL_KHR,VK_SUBOPTIMAL_KHR,VK_SUBOPTIMAL_KHR not_forwarded=0
+```
+
+The tests (`tests/layer_steps_test.cpp`, `testLogLines`) check: nothing
+written and no file created when off (unset, `0`, empty, `yes`, `11`), the
+driver's call log then equal to the run without the layer; with `1` and the
+gate off, the three lines on stderr and in the file, every pass-through
+count 0, the same present and submit pointers as the driver's and only the
+three extra driver calls named above; with `2`, the present hook, counts and
+gaps, an escaped engine name; with the gate on and routing, the layer's own
+objects and changes counted; the end line at unload. The formatting, the
+gap quantiles and the result record are in `tests/layer_logic_test.cpp`.
+
 ## How to turn it off
 
 Any one of these, from the narrowest to the widest:
@@ -143,7 +209,11 @@ The load test checks the first three (`no_env`, `disabled`, `loader_disable`).
     a device of its own.
   - `vkDestroyInstance` / `vkDestroyDevice`: drop the layer's state, call down.
   - Every other command: the next layer's pointer, unchanged. A command the
-    layer below does not have stays `NULL`, hook or not.
+    layer below does not have stays `NULL`, hook or not. The one exception is
+    `OPEN2GPU_LOG=2` (above), which times `vkQueuePresentKHR`.
+  - Log lines (`src/log_line.h`): the `O2G:` line format, the present-gap
+    histogram (fixed buckets, no allocation) and the record of results other
+    than `VK_SUCCESS`; pure code, tested without Vulkan.
 - Hooks, only with the gate on. Except for the GPU list and a GPU1 frame's
   present (below), each calls down with the same arguments and returns the
   driver's result:
@@ -436,7 +506,9 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   names including look-alikes), routing (loading screens, fence-only submits,
   1000 frames), swapchain book (acquire ahead, double acquire, present of an
   image not held, recreation), twin plan (one GPU, different models, missing
-  extensions), the visible GPU list, the game's extension list. No Vulkan library at all.
+  extensions), the visible GPU list, the game's extension list, the `O2G:`
+  line format (escaping, cut, versions), the present-gap quantiles and the
+  record of results that were not `VK_SUCCESS`. No Vulkan library at all.
 - `tests/layer_unit.cpp`: the test is the loader and the driver. It opens the
   layer with `dlopen`, negotiates, builds the chain info by hand and checks
   exports, chain advance, the gate, pass-through pointers for every hookable

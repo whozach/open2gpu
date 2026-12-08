@@ -3,6 +3,7 @@
 #include "chain_copy.h"
 #include "gate.h"
 #include "json_dump.h"
+#include "log_line.h"
 #include "real_twin_gate.h"
 #include "route_history.h"
 #include "routing.h"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <thread>
 #include <string>
 #include <utility>
 #include <vector>
@@ -865,6 +867,136 @@ void testRealTwinGate() {
     CHECK(!note(true, "/ok", nullptr).allowed);
 }
 
+// ---- the "O2G:" lines (src/log_line.h) ---------------------------------------
+std::string lineOf(o2g::layer::LogLine& l) {
+    size_t n = 0;
+    const char* p = l.finish(&n);
+    return std::string(p, n);
+}
+
+void testLogLine() {
+    using namespace o2g::layer;
+    gTest = "log: level";
+    CHECK(parseLogLevel(nullptr) == LogLevel::Off && parseLogLevel("") == LogLevel::Off);
+    CHECK(parseLogLevel("0") == LogLevel::Off && parseLogLevel("yes") == LogLevel::Off);
+    CHECK(parseLogLevel("1 ") == LogLevel::Off && parseLogLevel("12") == LogLevel::Off && parseLogLevel("3") == LogLevel::Off);
+    CHECK(parseLogLevel("1") == LogLevel::Lines && parseLogLevel("2") == LogLevel::Presents);
+
+    gTest = "log: fields";
+    {
+        LogLine l;
+        l.raw("O2G: start");
+        l.u("n", 18446744073709551615ull);
+        l.hex("vendor", 0x10de);
+        l.word("w", nullptr);
+        l.word("x", "abc");
+        l.version("api", VK_MAKE_API_VERSION(0, 1, 3, 280));
+        l.ms("a", true, 2061234);
+        l.ms("b", false, 5);
+        l.ms("c", true, 999);
+        CHECK(lineOf(l) == "O2G: start n=18446744073709551615 vendor=0x10de w=none x=abc api=1.3.280 a=2.061 b=na c=0.000\n");
+        CHECK(!l.cut());
+    }
+    gTest = "log: text";
+    {
+        LogLine l;
+        l.text("none", nullptr);
+        l.text("empty", "");
+        l.text("q", "a\"b\\c");
+        l.text("ctl", "x\ty\n\x7f\xc3\xa9");
+        CHECK(lineOf(l) == " none=none empty=\"\" q=\"a\\\"b\\\\c\" ctl=\"x\\x09y\\x0a\\x7f\\xc3\\xa9\"\n");
+        LogLine m;
+        std::string longName(200, 'n');
+        m.text("t", longName.c_str());
+        CHECK(lineOf(m) == " t=\"" + std::string(LogLine::kMaxText, 'n') + "...\"\n");
+        LogLine e;  // exactly the maximum: no "..."
+        std::string exact(LogLine::kMaxText, 'e');
+        e.text("t", exact.c_str());
+        CHECK(lineOf(e) == " t=\"" + exact + "\"\n");
+    }
+    gTest = "log: too long";
+    {
+        LogLine l;
+        l.raw("O2G: end");
+        for (int i = 0; i < 400; ++i) l.u("key", 1234567);
+        const std::string s = lineOf(l);
+        CHECK(l.cut());
+        CHECK(s.size() <= LogLine::kCap + 1 && s.size() > LogLine::kCap - 64);
+        CHECK(s.rfind("O2G: end", 0) == 0);
+        CHECK(s.size() > 14 && s.compare(s.size() - 13, 13, " truncated=1\n") == 0);
+        CHECK(s.find('\n') == s.size() - 1);  // still one line
+    }
+    gTest = "log: result names";
+    {
+        char tmp[16];
+        CHECK(std::string(resultName(VK_SUCCESS, tmp)) == "VK_SUCCESS");
+        CHECK(std::string(resultName(VK_SUBOPTIMAL_KHR, tmp)) == "VK_SUBOPTIMAL_KHR");
+        CHECK(std::string(resultName(VK_ERROR_DEVICE_LOST, tmp)) == "VK_ERROR_DEVICE_LOST");
+        CHECK(std::string(resultName(VK_ERROR_OUT_OF_DATE_KHR, tmp)) == "VK_ERROR_OUT_OF_DATE_KHR");
+        CHECK(std::string(resultName(static_cast<VkResult>(-1000999), tmp)) == "-1000999");
+    }
+    gTest = "log: result record";
+    {
+        ResultRecord r;
+        char names[64];
+        r.names(names, sizeof names);
+        CHECK(std::string(names) == "none" && r.count == 0);
+        r.note(VK_SUCCESS);
+        CHECK(r.count == 0);
+        r.note(VK_SUBOPTIMAL_KHR);
+        r.note(VK_ERROR_OUT_OF_DATE_KHR);
+        r.names(names, sizeof names);
+        CHECK(std::string(names) == "VK_SUBOPTIMAL_KHR,VK_ERROR_OUT_OF_DATE_KHR" && r.count == 2);
+        r.note(VK_ERROR_DEVICE_LOST);
+        r.note(VK_TIMEOUT);  // counted, not kept
+        r.names(names, sizeof names);
+        CHECK(std::string(names) == "VK_SUBOPTIMAL_KHR,VK_ERROR_OUT_OF_DATE_KHR,VK_ERROR_DEVICE_LOST" && r.count == 4);
+        char small[20];
+        r.names(small, sizeof small);
+        CHECK(std::string(small) == "VK_SUBOPTIMAL_KHR");  // cut at a name, never in one
+        ResultRecord t;  // from threads: every note counted, three kept
+        std::vector<std::thread> ts;
+        for (int k = 0; k < 4; ++k)
+            ts.emplace_back([&] {
+                for (int i = 0; i < 10000; ++i) t.note(VK_NOT_READY);
+            });
+        for (auto& th : ts) th.join();
+        t.names(names, sizeof names);
+        CHECK(t.count == 40000 && std::string(names) == "VK_NOT_READY,VK_NOT_READY,VK_NOT_READY");
+    }
+    gTest = "log: present gaps";
+    {
+        PresentGaps g;
+        uint64_t q = 0;
+        CHECK(!g.quantile(0.5, &q) && g.gaps() == 0);
+        g.note(1000000000);  // first present: no gap yet
+        CHECK(g.presents == 1 && g.gaps() == 0 && g.firstNs == 1000000000);
+        // 98 gaps of 12.12 ms, then one of 50 ms and one of 300 ms (overflow)
+        uint64_t t = 1000000000;
+        for (int i = 0; i < 98; ++i) g.note(t += 12120000);
+        g.note(t += 50000000);
+        g.note(t += 300000000);
+        CHECK(g.presents == 101 && g.gaps() == 100 && g.lastNs == t && g.firstNs == 1000000000);
+        CHECK(g.maxGapNs == 300000000);
+        CHECK(g.quantile(0.5, &q) && q == 12200000);   // bucket [12.1, 12.2) ms: upper edge
+        CHECK(g.quantile(0.98, &q) && q == 12200000);  // rank 98
+        CHECK(g.quantile(0.99, &q) && q == 50100000);  // rank 99: the 50 ms gap
+        CHECK(g.quantile(1.0, &q) && q == 300000000);  // the overflow bucket reports the largest gap
+        PresentGaps h;  // a gap smaller than its bucket's edge: never above the largest gap
+        h.note(5);
+        h.note(5 + 40000);
+        CHECK(h.quantile(0.5, &q) && q == 40000 && h.maxGapNs == 40000);
+        PresentGaps z;  // time 0 still counts as a present
+        z.note(0);
+        z.note(0);
+        CHECK(z.presents == 2 && z.gaps() == 1 && z.quantile(0.5, &q) && q == 0);
+        PresentGaps back;  // a later stamp below the last one (two threads crossing): a gap of 0
+        back.note(2000);
+        back.note(1000);
+        CHECK(back.gaps() == 1 && back.maxGapNs == 0);
+    }
+}
+
 int main() {
     testRealTwinGate();
     testGateEnv();
@@ -879,6 +1011,7 @@ int main() {
     testTwinContent();
     testFrameTrack();
     testRouteHistory();
+    testLogLine();
     std::printf("layer_logic_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 }

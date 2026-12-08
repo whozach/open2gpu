@@ -124,6 +124,7 @@ if(BUILD_TESTING)
   add_executable(layer_logic_test tests/layer_logic_test.cpp)
   target_include_directories(layer_logic_test PRIVATE src ${VULKAN_HEADERS_DIR})
   target_compile_options(layer_logic_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_libraries(layer_logic_test PRIVATE Threads::Threads)
   add_test(NAME layer_logic COMMAND layer_logic_test)
 
   # The submit plan on two simulated GPUs, random completion orders (no Vulkan).
