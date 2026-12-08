@@ -119,6 +119,10 @@ struct Cross {
 };
 struct Detection {
     bool on = false;
+    // The run used logical owners on one GPU (O2G_AFR=logical, docs/logical-owner-mode.md): the
+    // "detection on" line says "logical owners", or an "O2G: step F owners: logical" line. Such a
+    // log is for diagnosis only: buildTitle writes no entry from it.
+    bool logical = false;
     int summaries = 0;        // number of summary lines (one process = one)
     int brokenSummaries = 0;  // summary lines that could not be read
     uint64_t resources = 0, framesWith = 0, frames = 0, maxReads = 0;
@@ -148,7 +152,7 @@ struct BuildResult {
     Title title;
 };
 // One entry from one run's detection. Fails (no entry) on simulated input, a log
-// without detection or summary, more than one summary, fewer than kMinDetectFrames
+// from logical owners on one GPU, a log without detection or summary, more than one summary, fewer than kMinDetectFrames
 // frames, or crossing lines that disagree with the summary's resource count.
 BuildResult buildTitle(const BuildInput&, const Detection&);
 

@@ -134,7 +134,8 @@ o2g_profile build --runs-root RUNS --run p2/title-r4 --id title-id --name "Title
 
 The tool reads every `*.log` below the run folder that has step F lines and
 needs exactly one summary line, at least 100 frames, and one crossing line per
-counted resource. It writes `allowed` when nothing crossed or `max_copy_mib`
+counted resource. A log from logical owners on one GPU (`O2G_AFR=logical`,
+docs/logical-owner-mode.md) gives no entry: its counts are for diagnosis. It writes `allowed` when nothing crossed or `max_copy_mib`
 fits the budget; otherwise `refused`, with the numbers in the reason. Classes
 seen crossing get `copy`, the others `recompute`. `--budget-mib none` writes
 `null` (0). `--into` replaces an entry with the same id and keeps the others;
@@ -186,9 +187,9 @@ simulated, 64 usage.
 
 `ctest`: `o2g_profile_tests` (the case files, SHA-256 known answers, round
 trips, the log reader on lines from a real detection run, the builder's
-decisions and refusals, the SIMULATED rule, the size and depth limits, 20,000
+decisions and refusals, the SIMULATED rule, logical-owner logs, the size and depth limits, 20,000
 randomly mutated files and every truncation: no crash, and an accepted file
 always passes the entry rules and round-trips), `o2g_profile_cli` (the tool
 on fake run folders: build, merge, evidence check, edited or missing logs,
-three kinds of SIMULATED marker, usage) and `o2g_profile_mutants` (40 broken
+three kinds of SIMULATED marker, a logical-owner log, usage) and `o2g_profile_mutants` (43 broken
 versions of the loader and builder; the tests must fail on each).
