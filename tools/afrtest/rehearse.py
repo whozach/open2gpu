@@ -101,7 +101,7 @@ def find_simrun(path):
 class Stage:
     """The stand-ins for the GPU side, in a temporary folder."""
 
-    def __init__(self, simrun, ramp_s="0.2"):
+    def __init__(self, simrun, ramp_s="1.5"):  # the runners' default; PREREG-1 amendment 2 pins it in claim series
         self.tmp = tempfile.mkdtemp(prefix="o2g-rehearsal-")
         self.bin = os.path.join(self.tmp, "bin")
         self.guard = os.path.join(self.tmp, "testing", "tools", "guard")

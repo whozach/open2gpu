@@ -68,6 +68,8 @@ MUTANTS = [  # name, original (must occur exactly once), replacement
     ("missing run-meta accepted", '            return "run-meta.json missing or unreadable (GPU1 polling not recorded)"', '            pass'),
     ("gpu1_interval_ms read as falsy", "if not isinstance(p, int) or isinstance(p, bool) or p != 0:", "if p:"),
     ("gpu1_interval_ms false taken as 0", "if not isinstance(p, int) or isinstance(p, bool) or p != 0:", "if not isinstance(p, int) or p != 0:"),
+    ("the simulated transport accepted in any run", 'if k == "transport" and have == "simulated" and ALLOW_SIM[0] and simulated_reasons(run, os.path.dirname(run)):',
+     'if k == "transport" and have == "simulated":'),
 ]
 
 

@@ -633,6 +633,11 @@ def run_invalid(run, want, cost=None):
                     same = float(have) == float(v)
                 elif str(v).endswith("*"):
                     same = isinstance(have, str) and have.startswith(str(v)[:-1])
+                    # o2g_simrun's model link: accepted only for a simulated run under --allow-simulated (the
+                    # rehearsal's claim rows); such output is never a verdict (exit 8), and without the flag a
+                    # simulated run is invalid before this check
+                    if k == "transport" and have == "simulated" and ALLOW_SIM[0] and simulated_reasons(run, os.path.dirname(run)):
+                        same = True
                 else:
                     same = str(have) == str(v)
             except (TypeError, ValueError):

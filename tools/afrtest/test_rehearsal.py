@@ -151,6 +151,17 @@ def tree_checks(name, tree, sim_modes):
         check(rc == 8 and v == [v[-1]] and v[-1].startswith("Verdict: SIMULATED") and "NOT an acceptance" in v[-1]
               and out.startswith("SIMULATED INPUT"),
               f"{name}: p1b_report {mode} --allow-simulated: exit 8, one verdict line: {v[-1] if v else '-'}")
+        if mode.startswith("claim-"):
+            # the rehearsal runs a claim series as the runner would (PREREG-1 amendment 2 pins included), so every
+            # pair is valid and the claim rows are computed; a dropped pair here means the runner and the rules differ
+            dropped = [x for x in out.splitlines() if "pair dropped" in x]
+            check(not dropped and "INCOMPLETE" not in out and all(f"| {c} |" in out for c in ("6ms", "12ms", "24ms")),
+                  f"{name}: p1b_report {mode} --allow-simulated: 5 valid pairs at every cost, claim rows computed"
+                  + (f" (dropped: {dropped[:2]})" if dropped else ""))
+    if any(m.startswith("claim-") for m in sim_modes):
+        rc, out = run([sys.executable, REPORT, "--verdict", tree, "--allow-simulated"])
+        check(rc == 8 and "rules computed" in out and "pair dropped" not in out and "NO VERDICT" not in out,
+              f"{name}: --verdict --allow-simulated computes the rules on every pair (exit {rc})")
 
 
 def mixed_check(tree, tmp):

@@ -274,6 +274,10 @@ def no_summary(root):
     os.unlink(f"{root}/repeat/12ms-afr-2-3-ema-r4/summary.json")
 
 
+def sim_transport(root):  # a run that is not marked simulated but names o2g_simrun's model link
+    patch_json(f"{root}/split/12ms-afr-2-3-r3/app/summary.json", lambda d: d["config"].update(transport="simulated"))
+
+
 def patch_json(path, fn):
     with open(path) as f:
         d = json.load(f)
@@ -480,6 +484,8 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
     ("verdict: a broken run-meta.json makes the run invalid", with_extra(build_split_claims,
      broken_meta("split/6ms-afr-1-1-r2")), {}, [], 2,
      ["- 6ms r2: pair dropped (run-meta.json missing or unreadable"], [VERDICT_OK]),
+    ("verdict: transport 'simulated' in a real run is invalid", with_extra(build_split_claims, sim_transport), {}, [], 2,
+     ["- 12ms r3: pair dropped (config transport=simulated (the series fixes link-*))"], [VERDICT_OK]),
     ("verdict: an unreadable guard.rc makes the run invalid", with_extra(build_pacer_claims, bad_guard_rc), {}, [], 2,
      ["- 6ms r3: pair dropped (guard.rc missing or unreadable)"], [VERDICT_OK]),
     ("verdict: bench exit 0 but app exit 137", with_extra(build_pacer_claims, app_exit(137)), {}, [], 2,

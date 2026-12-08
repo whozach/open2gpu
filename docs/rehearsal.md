@@ -106,9 +106,16 @@ GPU data; the bench with no NVML (`GPU_SAMPLING=none`); a guard that checks
 nothing and says so in each run folder; a stop file path in a temporary
 folder that is never created; an `nvidia-smi` on `PATH` that only counts
 calls (any call fails the rehearsal); the Vulkan loader pointed at no driver.
-The gaps between runs are cut short (`IDLE_GAP=0`, `RAMP_S=0.2`,
-`BENCH_IDLE_S=0.1`, `PAUSE=0`). The real stop file is never read or
-written; no GPU is used, so none is needed.
+The gaps between runs are cut short (`IDLE_GAP=0`, `BENCH_IDLE_S=0.1`,
+`PAUSE=0`); the load ramp stays at the runners' 1.5 s (simulated time, no
+wall-clock cost), because PREREG-1 amendment 2 pins it in the claim series.
+With `--allow-simulated`, `p1b_report.py` accepts o2g_simrun's transport
+`simulated` in place of the pinned link transport (only in a run marked
+simulated), so the claim series' pairs are valid and the claim rows are
+computed; the test checks that no pair is dropped. Without the flag such a
+run is refused, and a run not marked simulated that names that transport is
+invalid. The real stop file is never read or written; no GPU is used, so
+none is needed.
 
 Each series writes the runner's own tree, `rehearsal-runner.log` and
 `rehearsal-report.txt` (the reports with `--allow-simulated`). A runner's own
