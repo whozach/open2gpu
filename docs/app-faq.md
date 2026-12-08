@@ -24,7 +24,7 @@ file is removed.
 ### "Games are paused. The file <path> exists, which tells Open2GPU that the second graphics card belongs to a virtual machine."
 The second card is lent to a virtual machine (for example a Windows VM). You make and delete the file
 yourself; Open2GPU never does. While it exists, the app reads the first card only, and even a game
-started with Open2GPU off is refused, because such a game still loads graphics libraries that list
+started with Open2GPU off is refused, because such a game may still load graphics libraries that list
 both cards. When the card is back with the NVIDIA driver and the file is gone, both cards are read
 again.
 
@@ -117,7 +117,8 @@ disk, or a run folder that cannot be written. The Health check's "Space for run 
 here.
 
 ### "Starting games on Windows is not available yet: the app's Windows process backend is not written (see docs/app-windows.md)."
-The app runs on Windows, but it cannot start games there yet. See [app-windows.md](app-windows.md).
+The app has not been run on Windows yet (only its Python code, under Wine), and it cannot start games
+there. See [app-windows.md](app-windows.md).
 
 ## Profiles and settings
 

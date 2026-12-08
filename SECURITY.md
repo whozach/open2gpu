@@ -33,15 +33,11 @@ Report a problem if Open2GPU itself could:
 
 ## How to report
 
-Use **private** reporting:
+Use GitHub's **private** vulnerability reporting: on the repository's **Security** tab, choose
+**Advisories**, then **Report a vulnerability**. Only you and the project see the report. No e-mail
+address or name is needed beyond your GitHub account.
 
-- TODO-SECURITY-CONTACT: GitHub private vulnerability reporting for this repository ("Security" tab,
-  "Report a vulnerability"), or a project address made for this. To be set up before the repository is
-  public.
-
-Until then, open a **public issue that says only "I have a security problem, please give me a private
-channel"**. Do not put the details, an exploit, files or logs in a public issue, pull request or
-comment.
+Do not put the details, an exploit, files or logs in a public issue, pull request or comment.
 
 Please include:
 
@@ -55,13 +51,13 @@ send game files or other people's data.
 
 ## What to expect
 
-- We read every report. TODO-REPLY-TIME: a reply target the project can keep (this is a small
-  project, so it promises no more than that).
-- We will tell you if we think it is not a security problem, and why.
-- We fix in private when we can, then publish the fix and say what changed. We credit you by the name
-  you choose, unless you ask us not to.
-- Please give us TODO-DAYS days before you publish details. If we are silent, say so in the report
-  and we will agree on a date.
+This is a small volunteer project. Everything here is best effort, with no guaranteed reply time.
+
+- We try to read every report and to tell you if we think it is not a security problem, and why.
+- When we can, we fix in private, then publish the fix and say what changed. If you like, we credit you
+  by the name you choose.
+- Please give us reasonable time to fix a problem before you publish details. If we are silent, say so
+  in the report and we will try to agree on a date.
 
 ## Supported versions
 

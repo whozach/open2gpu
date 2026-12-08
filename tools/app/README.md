@@ -52,7 +52,8 @@ The menu entry points at this folder; run the installer again if the folder move
 2. **Games → Add → Smoke test**, then **Run test**. It renders d3d11smoke with Open2GPU on inside a
    headless gamescope (nothing shows on any screen) at 60 fps, and the Live page shows both GPUs,
    FPS, frame times and how many frames each GPU rendered.
-3. **Games → Add → Windows game** for a real game: pick its `.exe`, set the split, Launch.
+3. **Games → Add → Windows game** for a real game: pick its `.exe`, set the split, Launch. This needs the
+   modified DXVK build, which is not published yet, and no real game has run on two GPUs so far.
 
 ## Profiles
 

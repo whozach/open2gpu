@@ -15,7 +15,7 @@ is $O2G_GPU_STOP_FILE, else `GPU_STOP` in the folder above the guard's own folde
 
 GPU1_IN_VM: while it exists, GPU1 is handed to a virtual machine. No run starts (as with GPU_STOP), and
 `o2g-bench gpus` lists GPU0 alone: no NVML call names GPU1 and no sysfs file of it is read. Its place is
-$O2G_GPU1_IN_VM_FILE, else next to GPU_STOP. Only the person in charge of the machine makes and removes it.
+$O2G_GPU1_IN_VM_FILE, else next to GPU_STOP. Only whoever runs the machine makes and removes it; the tools never do.
 """
 import os
 import subprocess

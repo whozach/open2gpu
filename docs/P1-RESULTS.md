@@ -1,5 +1,8 @@
 # P1 results (synthetic AFR)
 
+Measured 2026-12-05 and 2026-12-06 on one Linux PC with two identical NVIDIA cards (cards, driver and
+slots in [P0-RESULTS.md](P0-RESULTS.md)). Not repeated since.
+
 Pacer in all runs below: `ema` (`FramePacer`; then called "pacer on"), or `off` where a
 run says so. The default is now `tick` (docs/afr-design.md section 5); it has no two-GPU measurement yet.
 

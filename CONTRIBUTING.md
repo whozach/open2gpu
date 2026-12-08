@@ -40,7 +40,8 @@ Longer runs by hand: `build/afrtest/core/o2g_soak --minutes 600`,
 `build/afrtest/core/o2g_split_property_tests --seeds 3000`,
 `python3 tools/afrtest/test_reader_fuzz.py --cases 1000 --seed 7`.
 
-Runs on GPUs are not part of CI. They need two GPUs, the GPU guard and the run
+Runs on GPUs are not part of CI. They need two GPUs, a GPU guard if you have one (none ships with
+Open2GPU) and the run
 plan in `tools/afrtest/GPU-PLAN.md`; please describe what you ran and attach
 the numbers.
 
@@ -66,7 +67,7 @@ the numbers.
 
 ## Reporting problems and asking for features
 
-Use the issue tracker (TODO-ISSUES-LINK, to be filled in before the repository is public). Before you
+Use the repository's **Issues** tab. Before you
 file, read "Reporting a problem" and "What we do not support" in the [README](README.md). A report is
 easiest to act on with a diagnostics zip (Help, Save diagnostics), the exact steps, and whether it also
 happens with Open2GPU off. For a feature, say which game or situation it is for and what you measured.
@@ -76,7 +77,7 @@ without discussion.
 ## Pull requests
 
 - Keep a pull request to one change. Say what you ran (the tests in "Test" above), and attach GPU
-  numbers only if you ran on two GPUs under the guard (see "Test").
+  numbers only if you ran on two GPUs, under a GPU guard if you have one (see "Test").
 - By sending it you confirm that you wrote it or have the right to send it under the terms of the files
   it changes (see "Terms for contributions"). No sign-off line and no separate agreement are needed.
 - Changes to DXVK or vkd3d-proton themselves go to those projects by their own rules, sent by a person.

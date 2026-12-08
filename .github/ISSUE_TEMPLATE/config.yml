@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Issue chooser: only the forms in this folder, no blank issues.
-# TODO(maintainer): once private vulnerability reporting is on, add a first contact link
-#   "Security problem (private)" -> <repository URL>/security/advisories/new (see SECURITY.md).
+# Security problems go to GitHub's private vulnerability reporting (Security tab, Advisories, Report a
+# vulnerability; see SECURITY.md), never to an issue.
 blank_issues_enabled: false
 contact_links:
   - name: Problem in DXVK itself

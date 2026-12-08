@@ -2,7 +2,7 @@
 <!-- One change per pull request: say what problem it solves. -->
 
 ## What I ran
-<!-- The tests named in CONTRIBUTING "Test"; paste the last line of each. GPU numbers only if you ran on two GPUs under a GPU guard. -->
+<!-- The tests named in CONTRIBUTING "Test"; paste the last line of each. GPU numbers only if you ran on two GPUs (under a GPU guard if you have one). -->
 
 ## Checklist
 - [ ] I wrote this, or I have the right to send it under the terms of the files it changes (see CONTRIBUTING "Terms for contributions").

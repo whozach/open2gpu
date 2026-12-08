@@ -27,7 +27,7 @@ Open2GPU is several pieces, and each one has different needs:
 | Can place the render build's DLLs into any game or prefix folder | ✓ | ✓ | — (only folders the sandbox was given) |
 | Can start Steam's or a system Wine, and gamescope | ✓ | ✓ | — (they are outside the sandbox) |
 | Reads sysfs and starts NVML | ✓ | ✓ | Partly (unverified) |
-| Works on other distributions | — (Arch only) | ✓ (needs FUSE 2, or an extract-and-run fallback) | ✓ |
+| Works on other distributions | — (Arch only) | untested: designed to (needs FUSE 2, or an extract-and-run fallback); not run on another distribution yet | untested: designed to; no run yet |
 | Updates | pacman / the AUR | by hand, or a separate update tool | flatpak update |
 
 ### Arch PKGBUILD

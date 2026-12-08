@@ -195,4 +195,4 @@ frame readers · `o2gbench/stats.py` statistics + compare · `o2gbench/report.py
 
 ## GravityMark
 
-No GravityMark numbers, screenshots or result files are published or committed (rule set by the maintainer; local reference runs only). Run folders are ignored by git.
+No GravityMark numbers, screenshots or result files are published or committed (project rule; local reference runs only). Run folders are ignored by git.

@@ -47,7 +47,8 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 - **The second slot limits the result.** On the test PC the second slot is PCIe Gen4 x4, so only small
   amounts of data can cross between the cards each frame.
 - **Light frames can get worse.** When one GPU already renders a frame in about 3 to 4 ms or less, two
-  GPUs can raise the average frame rate but lower the 1% lows. One GPU is then the better choice.
+  GPUs can raise the average frame rate but lower the 1% lows (measured on the synthetic scene at 3, 4.5
+  and 6 ms per frame only). One GPU may then be the better choice.
 - **Effects that reuse previous frames are hard.** TAA and DLSS/FSR upscalers depend on the last frame,
   which sits on the other card.
 - **CPU-bound games do not get faster.**
@@ -72,7 +73,7 @@ Open2GPU is early (see Status above), so please check these first:
 2. In the app, open Help (F1) and use **Save diagnostics** (or run `open2gpu diagnostics`). It writes a zip
    that the app has already cleaned of home paths, user and host names and e-mail addresses. Read it before
    you attach it; if you find something private in it, tell us instead of posting it.
-3. Open an issue at TODO-ISSUES-LINK (to be filled in before the repository is public) and say:
+3. Open an issue on the repository's **Issues** tab and say:
    - what you did and what you expected;
    - what happened (error text, log lines);
    - the Open2GPU version or commit, the Linux distribution and the NVIDIA driver version;
@@ -86,9 +87,8 @@ files. Do not attach benchmark numbers from games whose terms forbid publishing 
 belong to those projects. Do not report problems of Open2GPU's forks to them: the forks are not made,
 supported or endorsed by DXVK or vkd3d-proton.
 
-**Security problems:** see [SECURITY.md](SECURITY.md) (the private way to report is still a TODO, to be
-set up before the repository is public). Until then, open an issue without exploit details and ask for a
-private channel.
+**Security problems:** do not open a public issue. Report them privately: on the repository's
+**Security** tab, choose **Advisories**, then **Report a vulnerability**. See [SECURITY.md](SECURITY.md).
 
 ## What we do not support
 
@@ -96,11 +96,16 @@ private channel.
   Open2GPU does not hide from, spoof or bypass anti-cheat, and we will not help with that.
 - **Account bans, kicks or lost saves** from using Open2GPU in any game (see Warning above).
 - **Pirated or cracked games.** We will not help with copies of games you do not own.
-- **Mixed GPU vendors, AMD or Intel cards.** Two NVIDIA cards on Linux for now; Windows comes later.
+- **Mixed GPU vendors, AMD or Intel cards.** Only two identical NVIDIA cards on Linux have been tried.
+  Nothing has been run on Windows.
 - **Direct3D 12 and native Vulkan games.** Not working yet; Direct3D 11 through the DXVK fork comes first.
   No game runs on both GPUs yet.
-- **Changing your system for you.** Open2GPU does not install drivers, change kernel settings or touch a
-  GPU that is handed to a virtual machine. We will not ask you to turn off security features.
+- **Changing your system for you.** Open2GPU does not install drivers or change kernel settings. We will
+  not ask you to turn off security features.
+- **Finding a GPU handed to a virtual machine by itself.** The app keeps away from such a card only while
+  a marker file exists at a place it knows: `$O2G_GPU1_IN_VM_FILE`, or next to the stop file when a GPU
+  guard is set in Settings (see [docs/app-faq.md](docs/app-faq.md)). Without it the app cannot tell and
+  reads both cards.
 - **SLI/NVLink bridges, overclocking, flashing or undervolting.** Not part of this project.
 - **Guaranteed speed-ups.** Results depend on the game, resolution, frame rate and the second card's PCIe
   link (see Known limits). CPU-bound games get nothing.

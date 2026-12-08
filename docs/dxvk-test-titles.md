@@ -44,4 +44,4 @@ Any title other than d3d11smoke; installer switches; Heaven/Valley command-line 
 
 ## GravityMark rule
 
-GravityMark: no numbers, screenshots or result files are published or committed (rule set by the maintainer; the licence terms are unsettled). Local reference runs only.
+GravityMark: no numbers, screenshots or result files are published or committed (project rule; the licence terms are unsettled). Local reference runs only.

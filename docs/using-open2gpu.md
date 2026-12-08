@@ -22,7 +22,7 @@ same section applies to the `ema` pacer below.
 | Need | Why |
 |---|---|
 | Linux with Vulkan 1.4 (the only version tested) | everything runs on Vulkan; Windows comes later |
-| Two GPUs of the same vendor; NVIDIA first | the only setup tested so far is two identical NVIDIA cards |
+| Two identical NVIDIA cards (the only setup tested) | AMD, Intel and mixed pairs are untested |
 | A display on one of the cards | that card ("GPU0", the display GPU) shows every frame; the other one ("GPU1") renders every other frame |
 | A GPU-bound game | AFR adds GPU work per second; it cannot make the CPU faster (see [troubleshooting](troubleshooting.md#no-speed-up-cpu-bound-game)) |
 | Wine or Proton for Windows games | Direct3D 11 games are meant to run through the modified DXVK under Wine (so far only our own test program has) |

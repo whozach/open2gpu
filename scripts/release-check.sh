@@ -20,6 +20,7 @@
 #   leaks    the tarball's files searched for home paths, e-mail addresses, the local user and host
 #            names, the private blocklist, and patent or legal wording (only the approved EMA sentence
 #            and the checkers' own rule lines may name it)
+#            and TODO- or TODO( placeholders in README, CONTRIBUTING, SECURITY and the .github forms
 #
 # No step touches a GPU: the Vulkan loader is pointed at no driver, Qt draws in software offscreen,
 # and the app and bench tests use fake GPU data. Each step below says whether it needs a GPU (none
@@ -166,6 +167,18 @@ step_leaks() {
   # license text itself
   hits "patent or legal wording" 'patent|infring|lawsuit' -i \
     '/LICENSE:[0-9]+:|third-party patent|patent or legal wording|patent\|infring|assertIn\("patent", self\.b\.pacerNote\("ema"\)\)'
+  # placeholders in the public front files (README, CONTRIBUTING, SECURITY, the .github forms): none may ship
+  local pub
+  # (read from the clean clone: the .github forms are public on the forge but not in the tarball)
+  pub=$(find "$SRC" -maxdepth 1 -type f \( -name 'README*' -o -name 'CONTRIBUTING*' -o -name 'SECURITY*' \) 2>/dev/null
+        [ -d "$SRC/.github" ] && find "$SRC/.github" -type f -not -path '*/workflows/*')
+  if [ -n "$pub" ]; then
+    local ph
+    ph=$(xargs -d '\n' grep -InHE 'TODO(-[A-Z]|\()' <<< "$pub" 2>/dev/null)
+    if [ -n "$ph" ]; then
+      echo "LEAK placeholder in a public file:"; printf '%s\n' "$ph" | head -n 10 | sed "s|^$SRC/||" | cut -c1-200; rc=1
+    fi
+  fi
   local w
   for w in "$(id -un)" "$(hostname 2>/dev/null)" "$(git -C "$REPO" config user.name 2>/dev/null)"; do
     [ ${#w} -ge 3 ] && hits "local identity" "\\b$w\\b"

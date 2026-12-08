@@ -13,7 +13,7 @@
 
 ## Scope and anti-cheat
 
-The project aims to cover many games: Direct3D 9/10/11 (DXVK), Direct3D 12 (VKD3D-Proton), native Vulkan (an implicit layer), later OpenGL, then Windows. Direct3D 11 comes first.
+The project aims to cover many games: Direct3D 9/10/11 (DXVK), Direct3D 12 (VKD3D-Proton), native Vulkan (an implicit layer), later OpenGL, then Windows. Direct3D 11 comes first. Only Direct3D 11 on our own test program has run; nothing else is tested.
 
 Games with anti-cheat are a possible later target, but only the legitimate way, and none is tested for now. This project never hides from, spoofs, bypasses or tampers with anti-cheat, and it is not tested with accounts of games whose anti-cheat does not allow it. Possible paths, none confirmed: upstream acceptance (DXVK, VKD3D-Proton, Proton), a vendor's own process, or a per-game opt-in by the developers. No vendor has approved this. The desktop app does not launch a game where it finds anti-cheat (see the warning below for what that check covers).
 

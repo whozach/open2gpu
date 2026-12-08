@@ -128,6 +128,9 @@ class ReleaseCheck(unittest.TestCase):
         legal = "pat" + "ent in" + "fringement claim"
         (self.repo / "docs" / "planted.md").write_text(
             f"Saved at {home}.\nWrite to {mail}.\nA {legal}.\nBuilt by zorb" + "lax.\n")
+        (self.repo / "SECURITY.md").write_text("Write to TODO" + "-SECURITY-CONTACT.\n")
+        (self.repo / ".github").mkdir(exist_ok=True)
+        (self.repo / ".github" / "config.yml").write_text("# TODO" + "(maintainer): a link\n")
         self.commit("planted")
         info = Path(sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir",
                        cwd=self.repo).stdout.strip()) / "info"
@@ -141,6 +144,9 @@ class ReleaseCheck(unittest.TestCase):
         for label in ("home path", "e-mail address", "patent or legal wording", "blocklist: Made-up name"):
             self.assertIn(f"LEAK {label}:", log)
         self.assertEqual(log.count("docs/planted.md"), 4, log)
+        self.assertIn("LEAK placeholder in a public file:", log)
+        self.assertIn("SECURITY.md:1:", log)
+        self.assertIn(".github/config.yml:1:", log)
         self.assertIn("release-check: FAIL", r.stdout)
 
     def test_gpu_stop_does_not_stop_cpu_steps(self):

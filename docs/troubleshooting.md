@@ -18,8 +18,8 @@ What to check:
 - For the DXVK build: its log names the GPU it picked as the second one. Set
   `O2G_GPU1` to the other card's PCI address if it picked the wrong one; both
   cards may have the same name, so the address is what counts.
-- Mixed vendors are not supported yet: the DXVK build only pairs GPUs of the
-  same vendor.
+- Only two NVIDIA cards have been tried. Mixed vendors are not supported; AMD
+  and Intel pairs are untested.
 
 ## No speed-up (CPU-bound game)
 
