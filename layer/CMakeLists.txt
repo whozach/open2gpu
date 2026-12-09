@@ -17,7 +17,7 @@ find_path(VULKAN_HEADERS_DIR vulkan/vk_layer.h REQUIRED)
 set(O2G_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 find_package(Threads REQUIRED)
 set(O2G_LAYER_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/afr_layer.cpp
-  ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/link_device.cpp
+  ${O2G_CORE_DIR}/link/frame_link.cpp ${O2G_CORE_DIR}/link/host_relay.cpp ${O2G_CORE_DIR}/link/link_device.cpp
   ${O2G_CORE_DIR}/vk/check.cpp ${O2G_CORE_DIR}/metrics/submit_trace.cpp ${O2G_CORE_DIR}/platform/clock.cpp
   ${O2G_CORE_DIR}/platform/host_memory.cpp)
 # The source commit (src/source_commit.h): generated at every build into
@@ -55,6 +55,13 @@ add_library(VkLayer_open2gpu_afr SHARED ${O2G_LAYER_SOURCES})
 target_include_directories(VkLayer_open2gpu_afr PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
 add_dependencies(VkLayer_open2gpu_afr o2g_source_commit)
 target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LINK_NO_CORE)
+# The host-relay hand-off (src/sem_handoff.h): the CPU carries each signal
+# between the GPUs. Off by default on every platform; the Windows default stays
+# the stub (routing off) until the relay has run on Windows.
+option(O2G_LAYER_HOST_RELAY "Hand-off between the GPUs through a host relay thread" OFF)
+if(O2G_LAYER_HOST_RELAY)
+  target_compile_definitions(VkLayer_open2gpu_afr PRIVATE O2G_LAYER_HOST_RELAY)
+endif()
 target_link_libraries(VkLayer_open2gpu_afr PRIVATE Threads::Threads)
 set_target_properties(VkLayer_open2gpu_afr PROPERTIES
   CXX_VISIBILITY_PRESET hidden
@@ -157,13 +164,35 @@ if(BUILD_TESTING)
   add_dependencies(layer_steps_win32_handoff_test o2g_layer_win32_handoff_test)
   add_test(NAME layer_steps_win32_handoff COMMAND layer_steps_win32_handoff_test)
 
-  # The GPU hand-off seam (src/sem_handoff.h) for both backends: no Vulkan driver.
-  foreach(v sync_fd win32)
+  # Test only: the layer built with the host-relay hand-off (O2G_LAYER_HOST_RELAY),
+  # its relay run in the calling thread (O2G_LAYER_HOST_RELAY_MANUAL: the fake
+  # driver is single-threaded). Not installed.
+  add_library(o2g_layer_host_relay_test SHARED ${O2G_LAYER_SOURCES})
+  target_include_directories(o2g_layer_host_relay_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
+  add_dependencies(o2g_layer_host_relay_test o2g_source_commit)
+  target_compile_definitions(o2g_layer_host_relay_test PRIVATE O2G_LINK_NO_CORE O2G_LAYER_HOST_RELAY
+    O2G_LAYER_HOST_RELAY_MANUAL)
+  target_link_libraries(o2g_layer_host_relay_test PRIVATE Threads::Threads)
+  set_target_properties(o2g_layer_host_relay_test PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_compile_options(o2g_layer_host_relay_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_executable(layer_steps_host_relay_test tests/layer_steps_test.cpp)
+  target_include_directories(layer_steps_host_relay_test PRIVATE src tests ${VULKAN_HEADERS_DIR})
+  target_compile_definitions(layer_steps_host_relay_test PRIVATE O2G_STEPS_HOST_RELAY
+    O2G_LAYER_PATH="$<TARGET_FILE:o2g_layer_host_relay_test>")
+  target_compile_options(layer_steps_host_relay_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_libraries(layer_steps_host_relay_test PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(layer_steps_host_relay_test o2g_layer_host_relay_test)
+  add_test(NAME layer_steps_host_relay COMMAND layer_steps_host_relay_test)
+
+  # The GPU hand-off seam (src/sem_handoff.h) for every backend: no Vulkan driver.
+  foreach(v sync_fd win32 host_relay)
     add_executable(handoff_test_${v} tests/handoff_test.cpp)
     target_include_directories(handoff_test_${v} PRIVATE src ${VULKAN_HEADERS_DIR})
     target_compile_options(handoff_test_${v} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     if(v STREQUAL "win32")
       target_compile_definitions(handoff_test_${v} PRIVATE O2G_LAYER_HANDOFF_FORCE_WIN32)
+    elseif(v STREQUAL "host_relay")
+      target_compile_definitions(handoff_test_${v} PRIVATE O2G_LAYER_HOST_RELAY)
     endif()
     add_test(NAME layer_handoff_${v} COMMAND handoff_test_${v})
   endforeach()
@@ -191,7 +220,9 @@ if(BUILD_TESTING)
             $<TARGET_FILE:probe_logic_test> $<TARGET_FILE:layer_probe_test>
             $<TARGET_FILE:o2g_layer_realtwin_test> $<TARGET_FILE:layer_steps_realtwin_test>
             $<TARGET_FILE:o2g_layer_win32_handoff_test> $<TARGET_FILE:layer_steps_win32_handoff_test>
-            $<TARGET_FILE:handoff_test_sync_fd> $<TARGET_FILE:handoff_test_win32>)
+            $<TARGET_FILE:handoff_test_sync_fd> $<TARGET_FILE:handoff_test_win32>
+            $<TARGET_FILE:o2g_layer_host_relay_test> $<TARGET_FILE:layer_steps_host_relay_test>
+            $<TARGET_FILE:handoff_test_host_relay>)
 
   # The system Vulkan loader with a fake driver and this layer only, in a
   # sandbox without GPU device nodes (tests/run_loader_test.sh).

@@ -69,7 +69,9 @@ bool run() {
 
 void testChoices() {
     using namespace o2g::layer;
-#if defined(_WIN32) || defined(O2G_LAYER_HANDOFF_FORCE_WIN32)
+#if defined(O2G_LAYER_HOST_RELAY)
+    CHECK(kHandoffBackend == HandoffBackend::HostRelay);
+#elif defined(_WIN32) || defined(O2G_LAYER_HANDOFF_FORCE_WIN32)
     CHECK(kHandoffBackend == HandoffBackend::Win32);
 #else
     CHECK(kHandoffBackend == HandoffBackend::SyncFd);
@@ -78,8 +80,37 @@ void testChoices() {
     CHECK(std::string(handoffExtension(HandoffBackend::Win32)) == "VK_KHR_external_semaphore_win32");
     CHECK(handoffHandleType(HandoffBackend::SyncFd) == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
     CHECK(handoffHandleType(HandoffBackend::Win32) == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT);
-    // the twin requests the platform's hand-off extension (twin_plan.h keeps its own copy of the choice)
-    CHECK(linkOptionalExtensions().size() == 1 && linkOptionalExtensions()[0] == handoffExtension(kHandoffBackend));
+    CHECK(handoffExtension(HandoffBackend::HostRelay) == nullptr && handoffHandleType(HandoffBackend::HostRelay) == 0);
+    CHECK(std::string(handoffName(HandoffBackend::SyncFd)) == "sync_fd" &&
+          std::string(handoffName(HandoffBackend::Win32)) == "win32-stub" &&
+          std::string(handoffName(HandoffBackend::HostRelay)) == "host-relay");
+    // the twin requests the platform's hand-off extension, the host relay none (twin_plan.h keeps its own copy
+    // of the choice)
+    if (handoffExtension(kHandoffBackend))
+        CHECK(linkOptionalExtensions().size() == 1 && linkOptionalExtensions()[0] == handoffExtension(kHandoffBackend));
+    else
+        CHECK(linkOptionalExtensions().empty());
+
+    // the commands each hand-off needs on a device
+    DeviceDispatch none, fd, relay;
+    fd.GetSemaphoreFdKHR = getFd;
+    fd.ImportSemaphoreFdKHR = importFd;
+    relay.WaitSemaphores = reinterpret_cast<PFN_vkWaitSemaphores>(+[](VkDevice, const VkSemaphoreWaitInfo*, uint64_t) {
+        return VK_SUCCESS;
+    });
+    relay.SignalSemaphore = reinterpret_cast<PFN_vkSignalSemaphore>(+[](VkDevice, const VkSemaphoreSignalInfo*) {
+        return VK_SUCCESS;
+    });
+    CHECK(canHandOff(HandoffBackend::SyncFd, fd) && !canHandOff(HandoffBackend::SyncFd, relay) &&
+          !canHandOff(HandoffBackend::SyncFd, none));
+    CHECK(canHandOff(HandoffBackend::HostRelay, relay) && !canHandOff(HandoffBackend::HostRelay, fd) &&
+          !canHandOff(HandoffBackend::HostRelay, none));
+    DeviceDispatch waitOnly = relay;
+    waitOnly.SignalSemaphore = nullptr;
+    CHECK(!canHandOff(HandoffBackend::HostRelay, waitOnly));
+    CHECK(!canHandOff(HandoffBackend::Win32, fd) && !canHandOff(HandoffBackend::Win32, relay));
+    // the host relay needs no extension: never blocked by the twin's list (its commands are checked at setup)
+    CHECK(handoffBlocker(HandoffBackend::HostRelay, {}).empty());
 
     // SyncFd: on when the twin's list has the fd extension, else the reason
     const std::vector<std::string> withFd = {"VK_KHR_swapchain", "VK_KHR_external_semaphore_fd"};

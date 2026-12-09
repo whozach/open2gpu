@@ -32,6 +32,7 @@
 #include "route_history.h"
 #include "source_commit.h"
 #include "link/frame_link.h"
+#include "link/host_relay.h"
 #include "platform/host_memory.h"
 #include "vk/check.h"
 #include "routing.h"
@@ -156,6 +157,12 @@ struct Route {
     DeviceDispatch twin;                 // the twin device's commands
     VkSemaphore done0 = VK_NULL_HANDLE, twinSeen = VK_NULL_HANDLE, twinDone = VK_NULL_HANDLE;
     SemPool bridgeSrc, bridgeDst, handSrc, handDst;  // game, twin, twin, game
+    // the host-relay hand-off (src/sem_handoff.h, HostRelay): one timeline per side and direction,
+    // valued by the plan's marker numbers (bridge number GPU0 -> GPU1, GPU1 batch number GPU1 -> GPU0)
+    VkSemaphore relayOut0 = VK_NULL_HANDLE, relayIn1 = VK_NULL_HANDLE;  // game, twin
+    VkSemaphore relayOut1 = VK_NULL_HANDLE, relayIn0 = VK_NULL_HANDLE;  // twin, game
+    std::unique_ptr<o2g::link::HostRelay> relay;  // also carries the present path's link hand-offs
+    uint64_t relayPostFailed = 0;                 // posts refused (relay stopped): the plan fell back
     SubmitPlanner planner;
     std::mutex submit;  // one routed submission at a time (the game syncs its queue; this covers the order lane)
     // twin command buffers (guarded by DeviceState::m)
@@ -275,6 +282,7 @@ struct DeviceState {
     Route route;
     // the content slice (OPEN2GPU_AFR_CONTENT=1, test driver only; src/twin_content.h), under m
     bool content = false;
+    std::string d3d12Fence = "not queried";  // the gated D3D12_FENCE query (probeD3d12Fence)
     std::string contentNote;                        // why it is off; or the first command that blocked a twin
     std::string contentStop;                        // set: every twin command buffer is blocked from now on
     VkPhysicalDeviceMemoryProperties gameMemory{};  // the game GPU's memory types
@@ -1124,7 +1132,8 @@ H fromH64(uint64_t v) {
 // the routed family, the family the game renders and presents in, so the
 // swapchain image needs no ownership transfer. The caller holds route.submit,
 // which covers both queues; FrameLink submits from the calling thread
-// (sync_fd hand-off only).
+// (sync_fd hand-off, or the host relay, whose worker only signals: never its
+// CPU-wait mode, whose worker would submit to the order queue).
 
 // Bytes per texel of the swapchain formats the link packs; 0 = not handled.
 // The link copies the image into a host ring slot and back, tightly packed
@@ -1200,16 +1209,22 @@ public:
         o2g::link::FrameLinkConfig cfg;
         cfg.slotBytes = VkDeviceSize(extent.width) * extent.height * bpp;
         cfg.slots = 3;
-        cfg.sync = o2g::link::SyncMode::SyncFd;
+        constexpr bool kRelay = kHandoffBackend == HandoffBackend::HostRelay;
+        cfg.sync = kRelay ? o2g::link::SyncMode::HostRelay : o2g::link::SyncMode::SyncFd;
+        cfg.relay = rt.relay.get();  // the route's: stopped after every link (teardownRoute)
         cfg.timestamps = false;
+        if (kRelay && !cfg.relay) {
+            why = "no host relay";
+            return false;
+        }
         try {
             fl_ = std::make_unique<o2g::link::FrameLink>(side(true), side(false), cfg);
         } catch (const std::exception& e) {
             why = e.what();
             return false;
         }
-        if (fl_->syncMode() != o2g::link::SyncMode::SyncFd) {
-            // a worker thread would submit to the order queue outside route.submit
+        if (fl_->syncMode() != cfg.sync) {
+            // the CPU-wait fallback: a worker thread would submit to the order queue outside route.submit
             why = "no GPU-side hand-off (sync_fd) between the GPUs";
             fl_->shutdown();
             fl_.reset();
@@ -1266,6 +1281,7 @@ public:
             return false;
         }
         d_.route.linkCopies++;
+        if (d_.route.relay) d_.route.relay->runPending();  // Manual mode (tests) only
         out = {t.dstTimeline, t.dstValue};
         last_ = t.dstValue;
         // this frame crosses; if its image cannot go back to the frame's layout the next ones do not
@@ -1275,6 +1291,7 @@ public:
 
     bool drain(uint64_t value, uint64_t timeoutNs) override {
         if (!fl_) return true;
+        if (d_.route.relay) d_.route.relay->runPending();  // Manual mode (tests) only
         try {
             if (value ? fl_->wait(value, timeoutNs) != VK_SUCCESS : !fl_->drain(timeoutNs)) return false;
         } catch (const std::exception&) {
@@ -1633,6 +1650,43 @@ std::string shutdownPresentPath(DeviceState& d) {
     return steps;
 }
 
+// The gated second step of the Windows route (docs/windows-link.md): do both
+// GPUs report timeline D3D12_FENCE semaphores as exportable and importable?
+// Only queried, and only by builds whose hand-off is not sync_fd: an import
+// across the two GPUs (the spec ties D3D12_FENCE to one deviceUUID) is not
+// tried without a run on Windows. OPAQUE_WIN32 is not queried at all.
+std::string probeD3d12Fence(const InstanceState& inst, const DeviceState& d) {
+    if constexpr (kHandoffBackend == HandoffBackend::SyncFd) {
+        (void)inst, (void)d;
+        return "not queried (sync_fd build)";
+    } else {
+        if (!d.twin.planned || d.twin.twinIndex >= d.physicalDevices.size() || !d.gamePd)
+            return "not queried (no second GPU)";
+        auto fn = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphoreProperties>(
+            inst.next.GetInstanceProcAddr(inst.instance, "vkGetPhysicalDeviceExternalSemaphoreProperties"));
+        if (!fn) return "not queried (no vkGetPhysicalDeviceExternalSemaphoreProperties)";
+        auto reports = [&](VkPhysicalDevice pd) {
+            VkSemaphoreTypeCreateInfo type{};
+            type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+            type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+            VkPhysicalDeviceExternalSemaphoreInfo in{};
+            in.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+            in.pNext = &type;
+            in.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+            VkExternalSemaphoreProperties out{};
+            out.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+            fn(pd, &in, &out);
+            const VkExternalSemaphoreFeatureFlags both =
+                VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+            return (out.externalSemaphoreFeatures & both) == both;
+        };
+        const bool g0 = reports(d.gamePd), g1 = reports(d.physicalDevices[d.twin.twinIndex]);
+        if (g0 && g1) return "reported by both GPUs; an import across them is not tried (no Windows run)";
+        return std::string("not reported by ") + (!g0 && !g1 ? "either GPU" : !g0 ? "GPU0" : "GPU1") +
+               ": no D3D12 fence step";
+    }
+}
+
 void setupRoute(DeviceState& d) {
     Route& rt = d.route;
     if (!rt.orderQueueAdded) return;  // the note says why
@@ -1649,6 +1703,10 @@ void setupRoute(DeviceState& d) {
         rt.note = "off: a command the routing needs is missing below the layer";
         return;
     }
+    if (!canHandOff(kHandoffBackend, d.next) || !canHandOff(kHandoffBackend, rt.twin)) {
+        rt.note = std::string("off: a command the ") + handoffName(kHandoffBackend) + " hand-off needs is missing below the layer";
+        return;
+    }
     d.next.GetDeviceQueue(d.device, rt.family, rt.orderIndex, &rt.orderQueue);
     if (!rt.orderQueue || d.setLoaderData(d.device, rt.orderQueue) != VK_SUCCESS) {
         rt.note = "off: the order queue has no dispatch pointer";
@@ -1661,6 +1719,21 @@ void setupRoute(DeviceState& d) {
     if (!rt.done0 || !rt.twinSeen || !rt.twinDone) {
         rt.note = "off: creating the layer's timeline semaphores failed";
         return;  // teardownRoute destroys what exists
+    }
+    if constexpr (kHandoffBackend == HandoffBackend::HostRelay) {
+        rt.relayOut0 = makeSemaphore(d.next, d.device, true, false);
+        rt.relayIn0 = makeSemaphore(d.next, d.device, true, false);
+        rt.relayOut1 = makeSemaphore(rt.twin, d.twinDev.device, true, false);
+        rt.relayIn1 = makeSemaphore(rt.twin, d.twinDev.device, true, false);
+        if (!rt.relayOut0 || !rt.relayIn0 || !rt.relayOut1 || !rt.relayIn1) {
+            rt.note = "off: creating the host relay's timeline semaphores failed";
+            return;
+        }
+#ifdef O2G_LAYER_HOST_RELAY_MANUAL  // tests: the single-threaded fake driver runs the relay in the caller's thread
+        rt.relay = std::make_unique<o2g::link::HostRelay>(o2g::link::HostRelay::Mode::Manual);
+#else
+        rt.relay = std::make_unique<o2g::link::HostRelay>();
+#endif
     }
     rt.planner = SubmitPlanner(
         LayerSems{h64(rt.done0), h64(rt.twinSeen), h64(rt.twinDone), kHandOut1, kHandIn0, kHandOut0, kHandIn1});
@@ -1687,8 +1760,9 @@ void setupRoute(DeviceState& d) {
 // Wait (own semaphores, with a timeout) for everything the layer submitted,
 // then destroy its objects. If the wait fails nothing the GPUs may still use
 // is destroyed (core/link/teardown.h rule 2). The caller holds route.submit
-// and then DeviceState::m.
-void teardownRoute(DeviceState& d) {
+// and then DeviceState::m. `presentDrained`: the present path's links drained
+// (else the host relay releases their copy-ins at once instead of waiting).
+void teardownRoute(DeviceState& d, bool presentDrained) {
     Route& rt = d.route;
     const uint64_t kTimeout = 5'000'000'000ull;
     bool drained = true;
@@ -1701,12 +1775,20 @@ void teardownRoute(DeviceState& d) {
         wi.pValues = &v;
         if (dd.WaitSemaphores(dev, &wi, kTimeout) != VK_SUCCESS) drained = false;
     };
+    if (rt.relay) rt.relay->runPending();  // Manual mode (tests): what the last calls posted
     // the values submitted batches signal (a plan that failed part-way skips values)
     waitFor(d.next, d.device, rt.done0, rt.done0Submitted);
     // GPU1 batches the twin's queue took; their relays on the order lane follow them
     waitFor(rt.twin, d.twinDev.device, rt.twinDone, rt.twinSubmitted);
     waitFor(d.next, d.device, rt.twinSeen, rt.twinSeenSubmitted);
     if (rt.orderQueue && drained && rt.state != RouteState::Off) d.next.QueueWaitIdle(rt.orderQueue);
+    // the relay: drained, nothing is pending and it stops at once; not drained, every value still
+    // pending is signalled now (forced, counted), so no queue keeps waiting on the host
+    if (rt.relay) {
+        rt.relay->stop(!drained || !presentDrained);
+        if (rt.relay->stats().forced) rt.note += "; teardown: the host relay signalled " +
+                                                 std::to_string(rt.relay->stats().forced) + " value(s) without their source";
+    }
     if (!drained) {
         rt.note += "; teardown: not drained, the layer's semaphores and twin pools are left in place";
     } else {
@@ -1718,6 +1800,11 @@ void teardownRoute(DeviceState& d) {
         if (rt.done0) d.next.DestroySemaphore(d.device, rt.done0, nullptr);
         if (rt.twinSeen) d.next.DestroySemaphore(d.device, rt.twinSeen, nullptr);
         if (rt.twinDone) rt.twin.DestroySemaphore(d.twinDev.device, rt.twinDone, nullptr);
+        if (rt.relayOut0) d.next.DestroySemaphore(d.device, rt.relayOut0, nullptr);
+        if (rt.relayIn0) d.next.DestroySemaphore(d.device, rt.relayIn0, nullptr);
+        if (rt.relayOut1) rt.twin.DestroySemaphore(d.twinDev.device, rt.relayOut1, nullptr);
+        if (rt.relayIn1) rt.twin.DestroySemaphore(d.twinDev.device, rt.relayIn1, nullptr);
+        rt.relayOut0 = rt.relayIn0 = rt.relayOut1 = rt.relayIn1 = VK_NULL_HANDLE;
     }
     rt.twinPools.clear();
     rt.twinCmds.clear();
@@ -1908,6 +1995,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physicalDevice, con
                 pCreateInfo->pNext, VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO, VK_LOADER_DATA_CALLBACK))
             d->setLoaderData = cb->u.pfnSetDeviceLoaderData;
         createTwin(*inst, pCreateInfo, *d);
+        d->d3d12Fence = probeD3d12Fence(*inst, *d);
         d->routing = RoutingTable(d->twin.planned);
         setupRoute(*d);
         // the content slice: only with routing on, on the test driver, with its own switch
@@ -1957,7 +2045,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCall
         std::lock_guard lk(d->m);
         if (d->route.done0) {  // routing was set up: record the order of its teardown
             std::string steps = shutdownPresentPath(*d);
-            teardownRoute(*d);
+            teardownRoute(*d, steps.find("abandoned") == std::string::npos && steps.find("failed") == std::string::npos);
             steps += ", routing, twin";
             std::lock_guard tl(gTeardownLock);
             gLastTeardown = steps;
@@ -2089,11 +2177,24 @@ VkResult replayOnOrder(DeviceState& d, const std::vector<PlanBatch>& game, VkFen
 }
 
 // Make the plan's submits. Hand-off markers become pooled binary semaphores;
-// a hand-off is exported right after the submit that signals it.
+// a hand-off is exported right after the submit that signals it. With the
+// host relay (src/sem_handoff.h) they become the relay's timelines at the
+// marker's number instead, and the hand-off is posted to the relay right
+// after the submit that signals it (the waiting side is submitted later in
+// this call, waiting before the signal).
+VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& game, VkFence fence);
+VkResult emitPlanOnce(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& game, VkFence fence);
 VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& game, VkFence fence) {
+    const VkResult r = emitPlanOnce(d, p, game, fence);
+    if (d.route.relay) d.route.relay->runPending();  // Manual mode (tests) only; the worker thread does it otherwise
+    return r;
+}
+VkResult emitPlanOnce(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& game, VkFence fence) {
+    constexpr bool kRelay = kHandoffBackend == HandoffBackend::HostRelay;
     Route& rt = d.route;
     VkDevice twinDev = d.twinDev.device;
     std::unordered_map<uint64_t, VkSemaphore> out0, in1, out1, in0;
+    std::unordered_set<uint64_t> relayedTo0;  // host relay: GPU1 -> GPU0 values posted (else the host waited)
     std::unordered_map<uint64_t, uint64_t> bridgeUser;  // bridge number -> GPU1 batch number that waits it
     for (const LaneSubmit& ls : p.submits)
         if (ls.lane == Lane::Twin)
@@ -2169,19 +2270,32 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
             SubmitStore::One o;
             for (const SemOp& w : b.waits) {
                 VkSemaphore s = fromH64<VkSemaphore>(w.sem);
-                if (w.sem == kHandIn1) s = in1[w.value];
-                if (w.sem == kHandIn0) {
+                const bool marker = w.sem == kHandIn1 || w.sem == kHandIn0;
+                if (kRelay && marker) {
+                    if (w.sem == kHandIn0 && !relayedTo0.count(w.value)) continue;  // not posted: the host waited
+                    s = w.sem == kHandIn1 ? rt.relayIn1 : rt.relayIn0;
+                } else if (w.sem == kHandIn1) {
+                    s = in1[w.value];
+                } else if (w.sem == kHandIn0) {
                     auto it = in0.find(w.value);
                     if (it == in0.end()) continue;  // hand-off failed: the host waited for GPU1 instead
                     s = it->second;
                 }
                 o.waitSems.push_back(s);
-                o.waitVals.push_back(w.sem == kHandIn1 || w.sem == kHandIn0 ? 0 : w.value);
+                o.waitVals.push_back(marker && !kRelay ? 0 : w.value);
                 o.stages.push_back(stage32(w.stages));
             }
             for (uint64_t c : b.cmdbufs) o.cbs.push_back(fromH64<VkCommandBuffer>(c));
             for (const SemOp& sg : b.signals) {
                 VkSemaphore s = fromH64<VkSemaphore>(sg.sem);
+                if (kRelay && (sg.sem == kHandOut0 || sg.sem == kHandOut1)) {
+                    s = sg.sem == kHandOut0 ? rt.relayOut0 : rt.relayOut1;
+                    exportsHere.push_back({sg.value, VK_NULL_HANDLE});
+                    handOut1Here |= sg.sem == kHandOut1;
+                    o.sigSems.push_back(s);
+                    o.sigVals.push_back(sg.value);
+                    continue;
+                }
                 if (sg.sem == kHandOut0) {
                     s = takeSemaphore(d.next, d.device, rt.bridgeSrc, true, VK_NULL_HANDLE);
                     out0[sg.value] = s;
@@ -2193,7 +2307,8 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
                     handOut1Here = true;
                 }
                 if (!s) {
-                    for (auto& [x, e] : exportsHere) (ls.lane == Lane::Twin ? rt.handSrc : rt.bridgeSrc).free.push_back(e);
+                    for (auto& [x, e] : exportsHere)
+                        if (e) (ls.lane == Lane::Twin ? rt.handSrc : rt.bridgeSrc).free.push_back(e);
                     if (ls.lane == Lane::Twin) {
                         setRoute(rt, RouteState::Gpu0Only);
                         rt.note = "GPU0 only: no hand-off semaphore on GPU1";
@@ -2213,7 +2328,8 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
         if (ls.lane == Lane::Twin) {
             VkResult r = rt.twin.QueueSubmit(d.twinDev.queue, n, st.infos.data(), VK_NULL_HANDLE);
             if (r != VK_SUCCESS) {
-                for (auto& [x, s] : exportsHere) rt.handSrc.free.push_back(s);  // never signalled
+                for (auto& [x, s] : exportsHere)
+                    if (s) rt.handSrc.free.push_back(s);  // never signalled
                 setRoute(rt, RouteState::Gpu0Only);
                 rt.note = "GPU0 only: the twin's submit failed (VkResult " + std::to_string(r) + ")";
                 return replay(true);
@@ -2226,7 +2342,8 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
             VkQueue q = ls.lane == Lane::Game ? rt.gameQueue : rt.orderQueue;
             VkResult r = d.next.QueueSubmit(q, n, st.infos.data(), f);
             if (r != VK_SUCCESS) {
-                for (auto& [x, s] : exportsHere) rt.bridgeSrc.free.push_back(s);  // never signalled
+                for (auto& [x, s] : exportsHere)
+                    if (s) rt.bridgeSrc.free.push_back(s);  // never signalled
                 return gpu0Failed(ls, r, st, f);
             }
             anySubmitted = true;
@@ -2239,6 +2356,38 @@ VkResult emitPlan(DeviceState& d, const Plan& p, const std::vector<PlanBatch>& g
         }
         // hand-offs signalled by this submit
         for (auto& [num, src] : exportsHere) {
+            if constexpr (kRelay) {
+                using o2g::link::RelayEnd;
+                const RelayEnd g0out{d.device, rt.relayOut0, d.next.WaitSemaphores, d.next.SignalSemaphore};
+                const RelayEnd g0in{d.device, rt.relayIn0, d.next.WaitSemaphores, d.next.SignalSemaphore};
+                const RelayEnd g1out{twinDev, rt.relayOut1, rt.twin.WaitSemaphores, rt.twin.SignalSemaphore};
+                const RelayEnd g1in{twinDev, rt.relayIn1, rt.twin.WaitSemaphores, rt.twin.SignalSemaphore};
+                const bool posted = rt.relay && (handOut1Here ? rt.relay->post(g1out, num, g0in, num)
+                                                              : rt.relay->post(g0out, num, g1in, num));
+                if (!posted) rt.relayPostFailed++;
+                if (!posted && !handOut1Here) {
+                    setRoute(rt, RouteState::Gpu0Only);
+                    rt.note = "GPU0 only: the host relay took no hand-off to GPU1";
+                    return replay(true);
+                }
+                if (!posted) {  // GPU1 -> GPU0: wait on the host, as after a failed hand-off below
+                    VkSemaphoreWaitInfo wi{};
+                    wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+                    wi.semaphoreCount = 1;
+                    wi.pSemaphores = &rt.twinDone;
+                    wi.pValues = &num;
+                    if (rt.twin.WaitSemaphores(twinDev, &wi, 5'000'000'000ull) != VK_SUCCESS) {
+                        setRoute(rt, RouteState::Gpu0Only);
+                        rt.note = "GPU0 only: GPU1 did not finish a batch after a failed hand-off";
+                        return replay(true);
+                    }
+                    rt.note = "on (a hand-off to GPU0 failed once; the host waited)";
+                    continue;
+                }
+                if (handOut1Here) relayedTo0.insert(num);
+                rt.handoffs++;
+                continue;
+            }
             if (!handOut1Here) {  // bridge: GPU0 -> GPU1
                 VkSemaphore dst = takeSemaphore(rt.twin, twinDev, rt.bridgeDst, false, rt.twinDone);
                 if (!dst || !handOff(d.next, d.device, src, rt.twin, twinDev, dst)) {
@@ -3904,6 +4053,33 @@ O2G_LAYER_EXPORT int o2gAfrLayerFrameInfo(void* device, O2gAfrFrameInfo* out) {
     return 0;
 }
 
+namespace {
+// The device's hand-off for the dump (not exported: O2gAfrDeviceInfo keeps its layout).
+bool handoffDumpOf(void* device, o2g::layer::HandoffDump& h) {
+    auto d = findDevice(keyOf(device));
+    if (!d) return false;
+    std::lock_guard sl(d->route.submit);  // lock order: submit, then m
+    std::lock_guard lk(d->m);
+    const Route& rt = d->route;
+    h.backend = o2g::layer::handoffName(o2g::layer::kHandoffBackend);
+    h.d3d12Fence = d->d3d12Fence;
+    h.relayPostFailed = rt.relayPostFailed;
+    if (rt.relay) {
+        const o2g::link::RelayStats st = rt.relay->stats();
+        h.relay = true;
+        h.relayPosted = st.posted;
+        h.relayRelayed = st.relayed;
+        h.relayForced = st.forced;
+        h.relaySignalErrors = st.signalErrors;
+        h.relayPending = st.pending;
+        h.relayWakeToSignalNsSum = st.wakeToSignalNsSum;
+        h.relayWakeToSignalNsMax = st.wakeToSignalNsMax;
+        h.relayLastError = st.lastError;
+    }
+    return true;
+}
+}  // namespace
+
 O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* buf, size_t size) {
     O2gAfrLayerCounters c{};
     o2gAfrLayerCounters(&c);
@@ -3918,10 +4094,12 @@ O2G_LAYER_EXPORT size_t o2gAfrLayerDumpJson(void* instance, void* device, char* 
     O2gAfrFrameInfo fi{};
     const bool haveFrames = haveDev && o2gAfrLayerFrameInfo(device, &fi) == 0;
     try {
+        o2g::layer::HandoffDump ho;
+        const bool haveHandoff = haveDev && handoffDumpOf(device, ho);
         return o2g::layer::copyOut(
             o2g::layer::dumpJson(c, haveInst ? &ii : nullptr, haveDev ? &di : nullptr, haveHist ? &rh : nullptr,
                                  o2g::sourceCommitOf(kSourceCommitMarker), haveContent ? &ci : nullptr,
-                                 haveFrames ? &fi : nullptr),
+                                 haveFrames ? &fi : nullptr, haveHandoff ? &ho : nullptr),
             buf, size);
     } catch (...) {  // out of memory: no exception crosses into the caller
         if (buf && size) buf[0] = 0;

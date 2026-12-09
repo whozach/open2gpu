@@ -8,7 +8,8 @@ Background and numbers: `docs/P0-RESULTS.md`.
 | File | What |
 |---|---|
 | `link_device.h` | `LinkDevice`: the non-owning view of one GPU the link runs on, made from a `core::Device` or an `ExternalDevice` (raw handles + your `vkGetDeviceProcAddr`). All link Vulkan calls go through its function table |
-| `frame_link.h` | `FrameLink`: send a finished image/buffer from GPU1 to GPU0 through a ring of pinned host slots imported into both GPUs; copy-engine queues on both sides; sync_fd hand-off (or CPU-wait fallback); GPU timestamps per transfer |
+| `frame_link.h` | `FrameLink`: send a finished image/buffer from GPU1 to GPU0 through a ring of pinned host slots imported into both GPUs; copy-engine queues on both sides; sync_fd hand-off (or CPU-wait fallback, or the host relay); GPU timestamps per transfer |
+| `host_relay.h` | `HostRelay`: carries a signal from one GPU to the other through the CPU without a shared semaphore. The destination's work is submitted at once, waiting on a timeline of its own device; one worker thread waits for the source value, then signals the destination value with `vkSignalSemaphore` (never submits). FIFO; a failed or stopped source is signalled anyway and counted (`forced`); wake-up to signal measured per hand-off. `Mode::Manual` runs it in the caller's thread (tests). `FrameLink` uses it in `SyncMode::HostRelay`, the layer for its hand-offs when built with it (`docs/windows-link.md`) |
 | `paired_alloc.h` | for mirrored resources, raw `VkDevice` + function pointers (DXVK-friendly): `allocatePairedChunk()` = same device address on both GPUs (capture/replay); `PairedHostHeap` = one host mmap imported into both, sub-allocated. Rules and numbers: `docs/link-paired-alloc.md` |
 | `keep_alive.h` | `KeepAlive`: tiny GPU job every 1-2 ms that stops GPU1's link from dropping to Gen2 when GPU1 is lightly busy (opt-in; `docs/link-gen2-dip.md`) |
 | `gpu_monitor.h` | sysfs + NVML sampler (`GpuMonitor`, `MonitorOptions`): by default the link state only, from the PCIe port above each GPU at most once a second, and no NVML (not loaded); NVML (util, VRAM, power, optional PCIe TX/RX) per GPU only with an interval of at least `minNvmlIntervalMs` (5 s), counted by `Nvml::calls()`. `readLink()` (one-off) and `LinkReader` (repeated: the maximum once, the current state at most once per interval) never read the GPU's own `current_link_*`. NVML from `libnvidia-ml.so.1` or `nvml.dll` |
@@ -131,6 +132,7 @@ Set these in `VkDeviceCreateInfo` of **both** GPUs' devices (FrameLink):
 | a **transfer queue** + its family index | the link's copies (`ExternalDevice::transferQueue/Family`) | throws `LinkDevice(gpu1): missing transfer queue + family index` |
 | graphics family index | link images shared with the graphics queue | throws `missing graphics queue family index` |
 | optional: extension `VK_KHR_external_semaphore_fd` (both) | GPU-side hand-off GPU1→GPU0 (`SyncMode::SyncFd`) | **no error**: the link uses `SyncMode::CpuWait` (a worker thread waits for GPU1, then submits GPU0); `describe()` says `cpu-wait` |
+| only for `SyncMode::HostRelay`: `vkWaitSemaphores` on GPU1, `vkSignalSemaphore` on GPU0 (core 1.2, or the KHR names) | the host relay (no extension) | throws `FrameLink: host relay needs vkWaitSemaphores on gpu1 and vkSignalSemaphore on gpu0` |
 | optional: feature `hostQueryReset` + extension `VK_KHR_calibrated_timestamps` (or EXT) | `FrameLink::timing()` GPU timestamps | no error: timing() returns no GPU times (`describe()` has no "timestamps") |
 | only for `allocatePairedChunk()`: features `bufferDeviceAddress` + `bufferDeviceAddressCaptureReplay` | same device address on both GPUs | `allocatePairedChunk` returns the failing VkResult |
 
@@ -161,7 +163,8 @@ anything on the device, so nothing is left behind (`o2g_link_test ext-check`:
 
 The link code compiles for Windows with llvm-mingw (`x86_64-w64-mingw32-g++`):
 the host ring uses `VirtualAlloc` there, and sync_fd is off (Linux handle
-type), so the link uses the CPU-wait hand-off. If you include `windows.h`
+type), so the link uses the CPU-wait hand-off, or the host relay when asked
+for (`FrameLinkConfig::sync = SyncMode::HostRelay`). If you include `windows.h`
 before calling `LinkFns::CreateSemaphore` directly, `#undef CreateSemaphore`
 first (Win32 macro); the link's own headers handle it.
 Not run yet under Wine/Proton: whether Wine's Vulkan layer gives

@@ -122,6 +122,7 @@ struct Env {
     bool noSync2 = false;             // the GPUs do not support synchronization2 (configuration per game)
     bool surfaceNoTransferDst = false;  // the surface does not allow transfer-destination swapchain images
     int failHostImportOnDevice = -1;  // vkGetMemoryHostPointerPropertiesEXT fails on this device
+    uint32_t d3d12FenceMask = 0;      // bit i: GPU i reports D3D12_FENCE semaphores as exportable and importable
     const void* belowLink = nullptr;  // the device link of the "layer below" the tested layer (set per game)
 
     void reset() {
@@ -167,6 +168,7 @@ struct Env {
         copyLog.clear();
         noSync2 = surfaceNoTransferDst = false;
         failHostImportOnDevice = -1;
+        d3d12FenceMask = 0;
         gameAllocated = false;
         images.clear();
         memory.clear();
@@ -979,8 +981,17 @@ inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice p,
     }
 }
 inline VKAPI_ATTR void VKAPI_CALL GetPhysicalDeviceExternalSemaphoreProperties(
-    VkPhysicalDevice, const VkPhysicalDeviceExternalSemaphoreInfo* in, VkExternalSemaphoreProperties* out) {
+    VkPhysicalDevice p, const VkPhysicalDeviceExternalSemaphoreInfo* in, VkExternalSemaphoreProperties* out) {
     out->exportFromImportedHandleTypes = out->compatibleHandleTypes = out->externalSemaphoreFeatures = 0;
+    if (in->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT) {
+        logf(E.log, "GetPhysicalDeviceExternalSemaphoreProperties P%d D3D12_FENCE", pdIndex(p));
+        if ((E.d3d12FenceMask >> pdIndex(p)) & 1) {
+            out->compatibleHandleTypes = out->exportFromImportedHandleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+            out->externalSemaphoreFeatures =
+                VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+        }
+        return;
+    }
     if (in->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT) {
         out->compatibleHandleTypes = out->exportFromImportedHandleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
         out->externalSemaphoreFeatures =

@@ -33,7 +33,7 @@ TESTS=(edge_tests soak split_property_tests submit_trace_tests frame_ring_tests 
 TOOLS=(frame_ring_tool wait_jitter)  # built, run below (not pass/fail tests)
 # Vulkan parts: syntax check only (no Vulkan loader in the cross build).
 VKSRC=(core/vk/check.cpp core/vk/instance.cpp core/vk/device.cpp core/vk/resources.cpp
-       core/afr/cpu_transport.cpp core/link/keep_alive.cpp core/link/frame_link.cpp core/link/paired_alloc.cpp
+       core/afr/cpu_transport.cpp core/link/keep_alive.cpp core/link/frame_link.cpp core/link/host_relay.cpp core/link/paired_alloc.cpp
        core/link/link_device.cpp core/link/present.cpp core/link/teardown.cpp tools/afrtest/src/main.cpp)
 # The link's GPU monitor and health sources need no Vulkan: built and tested
 # against a fake NVML DLL (core/link/tests/fake_nvml.cpp), never a real one.

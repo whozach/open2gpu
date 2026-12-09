@@ -229,9 +229,47 @@ inline void jsonFrames(std::string& out, bool& first, const O2gAfrFrameInfo& fi)
     out += '}';
 }
 
+// The GPU hand-off (src/sem_handoff.h) of one device. Only in the dump: the
+// exported structs keep their layout.
+#define O2G_DUMP_HANDOFF(X) \
+    X(relayPosted)          \
+    X(relayRelayed)         \
+    X(relayForced)          \
+    X(relaySignalErrors)    \
+    X(relayPending)         \
+    X(relayPostFailed)      \
+    X(relayWakeToSignalNsSum) \
+    X(relayWakeToSignalNsMax)
+struct HandoffDump {
+    std::string backend;     // "sync_fd", "win32-stub" or "host-relay"
+    bool relay = false;      // a host relay runs (routing was set up with it)
+#define O2G_X(k) uint64_t k = 0;
+    O2G_DUMP_HANDOFF(O2G_X)
+#undef O2G_X
+    std::string relayLastError;
+    std::string d3d12Fence;  // the gated D3D12_FENCE query
+};
+inline void jsonHandoff(std::string& out, bool& first, const HandoffDump& h) {
+    jsonKey(out, first, "handoff");
+    out += '{';
+    bool f = true;
+    jsonKey(out, f, "backend");
+    jsonString(out, h.backend.c_str(), h.backend.size());
+    jsonField(out, f, "relay", h.relay ? 1 : 0);
+#define O2G_X(k) jsonField(out, f, #k, h.k);
+    O2G_DUMP_HANDOFF(O2G_X)
+#undef O2G_X
+    jsonKey(out, f, "relayLastError");
+    jsonString(out, h.relayLastError.c_str(), h.relayLastError.size());
+    jsonKey(out, f, "d3d12Fence");
+    jsonString(out, h.d3d12Fence.c_str(), h.d3d12Fence.size());
+    out += '}';
+}
+
 inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceInfo* inst, const O2gAfrDeviceInfo* dev,
                             const O2gAfrRouteHistory* hist = nullptr, const char* commit = nullptr,
-                            const O2gAfrContentInfo* content = nullptr, const O2gAfrFrameInfo* frames = nullptr) {
+                            const O2gAfrContentInfo* content = nullptr, const O2gAfrFrameInfo* frames = nullptr,
+                            const HandoffDump* handoff = nullptr) {
     std::string out = "{\"format\":\"o2g-afr-layer-dump\",\"version\":1,\"counters\":{";
     bool first = true;
 #define O2G_X(f) jsonField(out, first, #f, static_cast<uint64_t>(c.f));
@@ -270,6 +308,7 @@ inline std::string dumpJson(const O2gAfrLayerCounters& c, const O2gAfrInstanceIn
         jsonString(out, dev->routeNote, sizeof dev->routeNote);
         jsonKey(out, first, "twinNote");
         jsonString(out, dev->twinNote, sizeof dev->twinNote);
+        if (handoff) jsonHandoff(out, first, *handoff);
         if (hist) jsonRouteHistory(out, first, *hist);
         if (content) jsonContent(out, first, *content);
         if (frames) jsonFrames(out, first, *frames);

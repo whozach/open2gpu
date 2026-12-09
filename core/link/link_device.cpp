@@ -37,7 +37,7 @@ LinkFns LinkFns::load(PFN_vkGetDeviceProcAddr gdpa, VkDevice dev) {
 
 std::vector<std::string> LinkFns::missingCore() const {
     std::vector<std::string> out;
-    static const char* ext[] = {"GetMemoryHostPointerPropertiesEXT", "GetSemaphoreFdKHR", "ImportSemaphoreFdKHR",
+    static const char* ext[] = {"SignalSemaphore", "GetMemoryHostPointerPropertiesEXT", "GetSemaphoreFdKHR", "ImportSemaphoreFdKHR",
                                 "GetCalibratedTimestampsKHR"};
 #define O2G_X(name, alt)                                                                            \
     if (!name && std::none_of(std::begin(ext), std::end(ext), [](const char* e) { return !strcmp(e, #name); })) \

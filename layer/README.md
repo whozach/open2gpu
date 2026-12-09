@@ -315,9 +315,23 @@ lanes; `afr_layer.cpp` makes them.
   once. Acquire semaphores are never waited on GPU1; their wait moves to the
   order lane. Hand-off semaphores are pooled and reused only once the layer's
   counters show their wait ran.
+- **Host relay instead** (built with `-DO2G_LAYER_HOST_RELAY=ON`, off by
+  default; `src/sem_handoff.h`, `core/link/host_relay.h`): no semaphore
+  crosses. A hand-off becomes a value on one of four layer timelines (per GPU
+  and direction, valued by the plan's marker numbers): the signalling batch
+  signals its GPU's timeline, the layer posts the hand-off to the device's
+  relay after that submit, and the waiting batch is submitted at once,
+  waiting on its own GPU's timeline, which the relay's worker signals from
+  the host once the source value is reached. The present path's link posts to
+  the same relay. No extension is needed beyond timeline semaphores; routing
+  then also needs `vkSignalSemaphore` on both devices. The JSON dump's
+  device `handoff` section counts what the relay did (posted, relayed,
+  forced, wake-up to signal in ns). The Windows build keeps the stub
+  (routing off) by default until the relay has run on Windows
+  (docs/windows-link.md).
 - **Routing is on only with** the gate on, a live twin with its queue, the
   game enabling timeline semaphores itself, `VK_KHR_external_semaphore_fd` on
-  both GPUs, a spare queue in the routed family (the family of the game's
+  both GPUs (with the host relay: `vkSignalSemaphore` instead), a spare queue in the routed family (the family of the game's
   first queue) and every command it needs below the layer. Otherwise it stays
   off and the game's submissions reach the driver unchanged; the device
   info's route note says why. The routed queue is the first queue of that
@@ -331,7 +345,9 @@ lanes; `afr_layer.cpp` makes them.
   GPU1's batch once, then the order lane goes on without it. A command
   buffer without a twin: that submit stays on GPU0 (counted as a fallback).
 - **Teardown** at `vkDestroyDevice`, before the twin goes: wait (5 s each,
-  on the layer's own semaphores) for everything the layer submitted, then
+  on the layer's own semaphores) for everything the layer submitted, stop the
+  host relay if there is one (values still pending after a failed wait are
+  signalled, counted as forced, so no queue keeps waiting on the host), then
   destroy its semaphores and twin pools. If that wait fails nothing the GPUs
   may still use is destroyed (core/link/teardown rule 2).
 - **Not yet** (outside the content slice below): the commands recorded into
@@ -641,10 +657,12 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
 - `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
   programs (the probe's too) shows no Vulkan loader or GPU driver library;
   the layer exports exactly its eight symbols and imports no `vk*` symbol.
-- `handoff_test_sync_fd`, `handoff_test_win32` (`tests/handoff_test.cpp`,
-  the second built with `O2G_LAYER_HANDOFF_FORCE_WIN32`): the GPU hand-off
-  seam `src/sem_handoff.h` on both backends: the extension, the export handle
-  type, why a backend cannot hand off (the Windows stub always says why), and
+- `handoff_test_sync_fd`, `handoff_test_win32`, `handoff_test_host_relay`
+  (`tests/handoff_test.cpp`, built with `O2G_LAYER_HANDOFF_FORCE_WIN32` and
+  `O2G_LAYER_HOST_RELAY`): the GPU hand-off seam `src/sem_handoff.h` on every
+  backend: the extension, the export handle type, the commands each needs on
+  a device (`canHandOff`), why a backend cannot hand off (the Windows stub
+  always says why), and
   the sync_fd hand-off's calls on stand-in commands (one export, one temporary
   import that owns the fd; a failed import closes the fd once, -1 is never
   closed, a failed export imports nothing).
@@ -653,7 +671,15 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
   `o2g_layer_win32_handoff_test` library, the layer with the Windows
   hand-off): the twin is made, routing stays off with the stub's note, and
   the game's submissions reach the fake driver byte for byte as with no layer
-  (docs/windows-link.md).
+  (docs/windows-link.md); the D3D12 fence query runs and finds nothing.
+- `layer_steps_host_relay_test` (the same source, built with
+  `O2G_STEPS_HOST_RELAY` against the test-only `o2g_layer_host_relay_test`
+  library: the layer with the host relay, run in the calling thread through
+  `O2G_LAYER_HOST_RELAY_MANUAL` since the fake driver is single-threaded):
+  routing and the present path on, strict order and crossings as with
+  sync_fd, no semaphore exported or imported, every posted value relayed and
+  none forced (`handoff` section of the dump), and the D3D12 fence answer for
+  each combination of GPUs that report it.
 - `layer_steps_realtwin_test` (the same source, built with
   `O2G_STEPS_REAL_TWIN` against the test-only `o2g_layer_realtwin_test`
   library): on a real-vendor fake GPU every switch of `src/real_twin_gate.h`

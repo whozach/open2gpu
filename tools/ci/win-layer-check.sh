@@ -54,7 +54,7 @@ if [ "${#cmds[@]}" -lt 100 ]; then echo "FAIL found only ${#cmds[@]} vkCmd* in v
 
 FLAGS=(-std=c++17 -O2 -g0 -Wall -Wextra -Wno-missing-field-initializers -DO2G_LINK_NO_CORE
        -I"$R/layer/src" -I"$R/core" -I"$OUT/gen" -isystem "$OUT/vkinc")
-SRC=(layer/src/afr_layer.cpp core/link/frame_link.cpp core/link/link_device.cpp core/vk/check.cpp
+SRC=(layer/src/afr_layer.cpp core/link/frame_link.cpp core/link/host_relay.cpp core/link/link_device.cpp core/vk/check.cpp
      core/metrics/submit_trace.cpp core/platform/clock.cpp core/platform/host_memory.cpp)
 objs=() warn=0
 for s in "${SRC[@]}"; do
@@ -109,6 +109,26 @@ check_dll() {
 }
 
 check_dll "$DLL" "$OUT"
+
+# The layer built with the host-relay hand-off (-DO2G_LAYER_HOST_RELAY=ON, off by
+# default; layer/src/sem_handoff.h): the same link and the same checks.
+mkdir -p "$OUT/relay"
+RO="$OUT/relay/afr_layer.o"
+if ! log=$(nice -n 19 "$CXX" "${FLAGS[@]}" -DO2G_LAYER_HOST_RELAY -c "$R/layer/src/afr_layer.cpp" -o "$RO" 2>&1); then
+    echo "FAIL compile layer/src/afr_layer.cpp (host relay)"; echo "$log" | grep -E "error" | head -5; fail=1
+else
+    w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+    [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+    RDLL="$OUT/relay/VkLayer_open2gpu_afr.dll"  # objs[0] is afr_layer.o (SRC's first): replaced by $RO
+    if ! log=$(nice -n 19 "$CXX" -shared -static -pthread -o "$RDLL" "$RO" "${objs[@]:1}" "$R/layer/src/exports.def" \
+               -Wl,--no-undefined 2>&1); then
+        echo "FAIL link (host relay)"; echo "$log" | grep -vE "^\s*$" | head -10; fail=1
+    else
+        w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+        echo "ok   link $(basename "$RDLL") with the host relay ($(stat -c %s "$RDLL") bytes)"
+        check_dll "$RDLL" "$OUT/relay"
+    fi
+fi
 
 # The same layer through layer/CMakeLists.txt as a Windows build: the DLL's name
 # (no "lib" prefix), the build-folder manifest's library_path, and the same checks.

@@ -80,6 +80,8 @@ std::vector<std::string> optionalDeviceExtensions();
     X(CmdCopyImageToBuffer, nullptr)                                    \
     X(CmdCopyBufferToImage, nullptr)                                    \
     X(CmdCopyBuffer, nullptr)                                           \
+    /* optional: only the host-relay sync mode needs it (checked there) */ \
+    X(SignalSemaphore, "vkSignalSemaphoreKHR")                          \
     /* extension functions (null when the extension is not enabled) */  \
     X(GetMemoryHostPointerPropertiesEXT, nullptr)                       \
     X(GetSemaphoreFdKHR, nullptr)                                       \

@@ -78,7 +78,7 @@ while IFS= read -r f; do
   tus=$((tus + 1))
   check_one "$rel" "$f"
 done < <({ find "$R/layer/src" "$R/layer/tests" "$R/tools/layerprobe" -name '*.cpp'
-           printf '%s\n' "$R/core/link/frame_link.cpp" "$R/core/link/link_device.cpp"; } | sort)
+           printf '%s\n' "$R/core/link/frame_link.cpp" "$R/core/link/host_relay.cpp" "$R/core/link/link_device.cpp"; } | sort)
 while IFS= read -r h; do
   rel=${h#"$R"/}
   hdrs=$((hdrs + 1))

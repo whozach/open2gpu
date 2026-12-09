@@ -42,6 +42,14 @@ struct Fake {
     std::vector<std::string> log;             // Destroy<kind>@<dev>, DeviceWaitIdle@<dev>, QueueWaitIdle@<dev>
     std::vector<std::string> errors;
     int submits = 0;
+    // submits whose timeline waits are not met yet; per queue in order (a blocked one blocks later ones)
+    struct Pending {
+        uintptr_t queue;
+        std::vector<std::pair<uintptr_t, uint64_t>> waits, signals;
+        uintptr_t fence;
+    };
+    std::vector<Pending> pending;
+    bool noSignalSemaphore = false;  // the driver does not offer vkSignalSemaphore
 } F;
 using Lock = std::lock_guard<std::recursive_mutex>;
 
@@ -133,17 +141,55 @@ VKAPI_ATTR void VKAPI_CALL fGetDeviceQueue(VkDevice d, uint32_t fam, uint32_t i,
     *q = reinterpret_cast<VkQueue>(U(d) + 0x1 + fam * 4 + i);  // devices are 0x10 apart: no clash for i < 4
     F.queueDev[U(*q)] = devOf(d);
 }
-void signalAll(const std::string& dev, uint32_t n, const VkSemaphoreSubmitInfo* s) {
-    if (isHung(dev)) return;  // a hung GPU never completes anything
-    for (uint32_t i = 0; i < n; i++) F.sem[U(s[i].semaphore)] = std::max(F.sem[U(s[i].semaphore)], s[i].value);
+// Runs every queued submit whose waits are met, in queue order, until nothing changes.
+// A hung GPU never completes anything.
+void pump() {
+    for (bool again = true; again;) {
+        again = false;
+        std::set<uintptr_t> blocked;
+        for (size_t i = 0; i < F.pending.size();) {
+            Fake::Pending& p = F.pending[i];
+            const std::string dev = F.queueDev[p.queue];
+            const bool met = std::all_of(p.waits.begin(), p.waits.end(), [](auto& w) { return F.sem[w.first] >= w.second; });
+            if (blocked.count(p.queue) || !met || isHung(dev)) {
+                blocked.insert(p.queue);
+                i++;
+                continue;
+            }
+            for (auto& sg : p.signals) F.sem[sg.first] = std::max(F.sem[sg.first], sg.second);
+            if (p.fence) F.fence[p.fence] = true;
+            F.pending.erase(F.pending.begin() + long(i));
+            again = true;
+        }
+    }
+}
+size_t pendingOn(const std::string& dev) {
+    Lock l(F.mu);
+    return size_t(std::count_if(F.pending.begin(), F.pending.end(), [&](auto& p) { return F.queueDev[p.queue] == dev; }));
 }
 VKAPI_ATTR VkResult VKAPI_CALL fQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence fe) {
     Lock l(F.mu);
     const std::string dev = F.queueDev[U(q)];
     if (isLost(dev)) return VK_ERROR_DEVICE_LOST;
     F.submits++;
-    for (uint32_t i = 0; i < n; i++) signalAll(dev, si[i].signalSemaphoreInfoCount, si[i].pSignalSemaphoreInfos);
-    if (fe && !isHung(dev)) F.fence[U(fe)] = true;
+    for (uint32_t i = 0; i < n; i++) {
+        Fake::Pending p{U(q), {}, {}, i + 1 == n ? U(fe) : 0};
+        for (uint32_t k = 0; k < si[i].waitSemaphoreInfoCount; k++)
+            p.waits.push_back({U(si[i].pWaitSemaphoreInfos[k].semaphore), si[i].pWaitSemaphoreInfos[k].value});
+        for (uint32_t k = 0; k < si[i].signalSemaphoreInfoCount; k++)
+            p.signals.push_back({U(si[i].pSignalSemaphoreInfos[k].semaphore), si[i].pSignalSemaphoreInfos[k].value});
+        F.pending.push_back(std::move(p));
+    }
+    if (!n && fe) F.pending.push_back({U(q), {}, {}, U(fe)});
+    pump();
+    return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL fSignalSemaphore(VkDevice d, const VkSemaphoreSignalInfo* si) {
+    Lock l(F.mu);
+    if (isLost(devOf(d))) return VK_ERROR_DEVICE_LOST;
+    F.log.push_back("HostSignal@" + devOf(d));
+    F.sem[U(si->semaphore)] = std::max(F.sem[U(si->semaphore)], si->value);
+    pump();
     return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL fQueueSubmit(VkQueue q, uint32_t, const VkSubmitInfo*, VkFence fe) {
@@ -295,6 +341,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fGdpa(VkDevice, const char* n) {
     O2G_FAKE(FreeMemory, fFreeMem) O2G_FAKE(CmdWriteTimestamp, fCmdTs) O2G_FAKE(CmdPipelineBarrier2, fCmdBarrier2)
     O2G_FAKE(CmdCopyImageToBuffer, fCmdImgToBuf) O2G_FAKE(CmdCopyBufferToImage, fCmdBufToImg) O2G_FAKE(CmdCopyBuffer, fCmdCopyBuf)
     O2G_FAKE(GetMemoryHostPointerPropertiesEXT, fHostPtrProps)
+    if (!F.noSignalSemaphore) { O2G_FAKE(SignalSemaphore, fSignalSemaphore) O2G_FAKE(SignalSemaphoreKHR, fSignalSemaphore) }
     return nullptr;  // sync_fd, calibrated timestamps: not offered
 }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fGipa(VkInstance, const char* n) {
@@ -310,6 +357,8 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fGipa(VkInstance, const char* n) {
 void resetFake(std::set<std::string> hung = {}, std::set<std::string> lost = {}) {
     Lock l(F.mu);
     F.live.clear(); F.sem.clear(); F.fence.clear(); F.queueDev.clear(); F.log.clear(); F.errors.clear();
+    F.pending.clear();
+    F.noSignalSemaphore = false;
     F.devName = {{kDev0, "gpu0"}, {kDev1, "gpu1"}};
     F.hung = std::move(hung);
     F.lost = std::move(lost);
@@ -492,6 +541,122 @@ void testKeepAliveShared() {
     CHECK(countLog("DeviceWaitIdle") == 0);
 }
 
+// 5. host relay: the copy-in is submitted at once and waits on a GPU0 timeline the relay signals
+FrameLinkConfig relayCfg(HostRelay* relay) {
+    FrameLinkConfig c = linkCfg();
+    c.sync = SyncMode::HostRelay;
+    c.relay = relay;
+    return c;
+}
+Ticket sendOne(FrameLink& fl) {
+    return fl.send(reinterpret_cast<VkImage>(0x51), VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE, 0, reinterpret_cast<VkImage>(0x52),
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, {64, 64}, VK_FORMAT_R8G8B8A8_UNORM);
+}
+uint64_t semValue(VkSemaphore s) {
+    Lock l(F.mu);
+    return F.sem[U(s)];
+}
+void testRelayWaitsOnRelay() {
+    printf("host relay: the copy-in waits for the relay's host signal, then completes\n");
+    resetFake();
+    {
+        HostRelay relay(HostRelay::Mode::Manual);
+        FrameLink fl(ext(1), ext(0), relayCfg(&relay));
+        CHECK(contains(fl.describe(), "host-relay"));
+        const int s0 = submitsNow();
+        Ticket t1 = sendOne(fl), t2 = sendOne(fl);  // 2 < 3 slots: send() does not wait
+        CHECK(submitsNow() - s0 == 4);              // copy-out and copy-in both submitted by send()
+        CHECK(semValue(t2.dstTimeline) < t1.dstValue);  // copy-ins blocked: nobody signalled yet
+        CHECK(pendingOn("gpu0") == 2 && pendingOn("gpu1") == 0);
+        CHECK(countLog("HostSignal") == 0);
+        relay.runPending();
+        CHECK(semValue(t2.dstTimeline) >= t2.dstValue);
+        CHECK(pendingOn("gpu0") == 0);
+        CHECK(countLog("HostSignal@gpu0") == 2);
+        RelayStats st = relay.stats();
+        CHECK(st.posted == 2 && st.relayed == 2 && st.forced == 0 && st.pending == 0);
+        TeardownReport r = fl.shutdown();
+        CHECK(r.drained && r.released);
+    }
+    Lock l(F.mu);
+    CHECK(F.errors.empty());
+    CHECK(F.live.empty());  // incl. the relay timeline
+}
+void testRelayHealthy(bool ownRelay) {
+    printf("host relay (%s), healthy: every value relayed, nothing forced, all destroyed\n", ownRelay ? "own" : "shared");
+    resetFake();
+    {
+        HostRelay shared;
+        FrameLink fl(ext(1), ext(0), relayCfg(ownRelay ? nullptr : &shared));
+        sendSome(fl, 7);  // wraps the 3 slots twice: send() waits for the relay
+        ShutdownConfig cfg;
+        cfg.quietMs = 1;
+        ShutdownReport r = shutdownLinkStack(&fl, nullptr, cfg);
+        CHECK(r.clean);
+        if (!ownRelay) {
+            RelayStats st = shared.stats();
+            CHECK(st.posted == 7 && st.relayed == 7 && st.forced == 0 && st.signalErrors == 0 && st.pending == 0);
+            CHECK(st.wakeToSignalNsMax >= st.wakeToSignalNsSum / 7);
+        }
+    }
+    Lock l(F.mu);
+    CHECK(F.errors.empty());
+    CHECK(F.live.empty());
+    CHECK(F.pending.empty());
+    CHECK(countLog("HostSignal@gpu0") == 7);
+    CHECK(countLog("DeviceWaitIdle") == 0);
+}
+void testRelayHung(bool ownRelay) {
+    printf("host relay (%s), GPU1 hung: not drained, nothing destroyed, no copy-in left waiting\n", ownRelay ? "own" : "shared");
+    resetFake();
+    {
+        HostRelay shared(HostRelay::Mode::Thread, 10'000'000ull);  // 10 ms slices
+        FrameLink fl(ext(1), ext(0), relayCfg(ownRelay ? nullptr : &shared));
+        {
+            Lock l(F.mu);
+            F.hung.insert("gpu1");
+        }
+        sendSome(fl, 2);
+        CHECK(pendingOn("gpu0") == 2);  // waiting on values GPU1 never reaches
+        const auto t0 = std::chrono::steady_clock::now();
+        ShutdownConfig cfg;
+        cfg.drainTimeoutNs = 200'000'000ull;
+        ShutdownReport r = shutdownLinkStack(&fl, nullptr, cfg);
+        CHECK(!r.clean);
+        CHECK(contains(r.detail, "timeout"));
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 2.0);
+        if (!ownRelay) {
+            CHECK(pendingOn("gpu0") == 2);  // a shared relay is stopped by its owner
+            shared.stop(true);
+            RelayStats st = shared.stats();
+            CHECK(st.forced == 2 && st.relayed == 0 && st.pending == 0);
+        }
+        CHECK(pendingOn("gpu0") == 0);  // forced: GPU0's queue is not left waiting
+        CHECK(pendingOn("gpu1") == 2);
+    }
+    Lock l(F.mu);
+    CHECK(F.errors.empty());
+    CHECK(countLog("Destroy") == 0);
+    CHECK(countLog("DeviceWaitIdle") == 0);
+}
+void testRelayNeedsSignal() {
+    printf("host relay without vkSignalSemaphore: refused, nothing created\n");
+    resetFake();
+    {
+        Lock l(F.mu);
+        F.noSignalSemaphore = true;
+    }
+    std::string err;
+    try {
+        FrameLink fl(ext(1), ext(0), relayCfg(nullptr));
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    CHECK(contains(err.c_str(), "host relay needs") && contains(err.c_str(), "vkSignalSemaphore"));
+    Lock l(F.mu);
+    CHECK(F.live.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -501,6 +666,12 @@ int main() {
     testHung("GPU1 hung after setup", {"gpu1"}, {}, "timeout");
     testHung("GPU1 device lost", {}, {"gpu1"}, "device lost");
     testKeepAliveShared();
+    testRelayWaitsOnRelay();
+    testRelayHealthy(false);
+    testRelayHealthy(true);
+    testRelayHung(false);
+    testRelayHung(true);
+    testRelayNeedsSignal();
     printf(failures ? "FAILED: %d check(s)\n" : "all teardown checks passed\n", failures);
     return failures ? 1 : 0;
 }

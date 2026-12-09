@@ -16,6 +16,15 @@
 // another route (a device group, or a CPU wait between the GPUs); see
 // docs/portability.md.
 //
+// HostRelay (build option O2G_LAYER_HOST_RELAY, off by default on every
+// platform): no semaphore crosses. The signalling GPU signals a timeline of its
+// own device; the waiting GPU's batch is submitted at once and waits on a
+// timeline of its device, which a worker thread signals from the host once
+// the first value is reached (core/link/host_relay.h; spec-legal: a timeline
+// wait may be submitted before its signal, and vkSignalSemaphore is core 1.2).
+// It costs a CPU wake-up per hand-off, which the layer counts. Not run on
+// Windows yet: the Windows default stays the stub until a real run exists.
+//
 // O2G_LAYER_HANDOFF_FORCE_WIN32 (tests only) builds the Windows choice on
 // Linux, so the fake driver can show that the layer then stays off.
 // SPDX-License-Identifier: MIT
@@ -35,23 +44,43 @@
 
 namespace o2g::layer {
 
-enum class HandoffBackend : uint8_t { SyncFd, Win32 };
+enum class HandoffBackend : uint8_t { SyncFd, Win32, HostRelay };
 
-#if defined(_WIN32) || defined(O2G_LAYER_HANDOFF_FORCE_WIN32)
+#if defined(O2G_LAYER_HOST_RELAY)
+inline constexpr HandoffBackend kHandoffBackend = HandoffBackend::HostRelay;
+#elif defined(_WIN32) || defined(O2G_LAYER_HANDOFF_FORCE_WIN32)
 inline constexpr HandoffBackend kHandoffBackend = HandoffBackend::Win32;
 #else
 inline constexpr HandoffBackend kHandoffBackend = HandoffBackend::SyncFd;
 #endif
 
-// The device extension the hand-off needs on both GPUs.
-inline const char* handoffExtension(HandoffBackend b) {
-    return b == HandoffBackend::Win32 ? "VK_KHR_external_semaphore_win32" : "VK_KHR_external_semaphore_fd";
+inline const char* handoffName(HandoffBackend b) {
+    return b == HandoffBackend::Win32 ? "win32-stub" : b == HandoffBackend::HostRelay ? "host-relay" : "sync_fd";
 }
 
-// The handle type hand-off semaphores are made exportable with.
-inline VkExternalSemaphoreHandleTypeFlagBits handoffHandleType(HandoffBackend b) {
-    return b == HandoffBackend::Win32 ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT
-                                      : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+// The device extension the hand-off needs on both GPUs (null: none; the host
+// relay needs only timeline semaphores, which routing needs anyway).
+inline const char* handoffExtension(HandoffBackend b) {
+    return b == HandoffBackend::Win32       ? "VK_KHR_external_semaphore_win32"
+           : b == HandoffBackend::HostRelay ? nullptr
+                                            : "VK_KHR_external_semaphore_fd";
+}
+
+// The handle type hand-off semaphores are made exportable with (0: none are).
+inline VkExternalSemaphoreHandleTypeFlags handoffHandleType(HandoffBackend b) {
+    return b == HandoffBackend::Win32       ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT
+           : b == HandoffBackend::HostRelay ? 0
+                                            : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+}
+
+// The commands the hand-off needs on one device (besides DeviceDispatch::canRoute()).
+inline bool canHandOff(HandoffBackend b, const DeviceDispatch& dd) {
+    switch (b) {
+        case HandoffBackend::SyncFd: return dd.GetSemaphoreFdKHR && dd.ImportSemaphoreFdKHR;
+        case HandoffBackend::HostRelay: return dd.WaitSemaphores && dd.SignalSemaphore;
+        case HandoffBackend::Win32: return false;  // the stub
+    }
+    return false;
 }
 
 // Why the two GPUs cannot hand semaphores to each other ("" = they can).
@@ -61,6 +90,7 @@ inline std::string handoffBlocker(HandoffBackend b, const std::vector<std::strin
     if (b == HandoffBackend::Win32)
         return "no GPU-side hand-off between two GPUs on Windows (every Win32 semaphore handle type needs the "
                "same deviceUUID on both sides; the Windows hand-off is a stub)";
+    if (b == HandoffBackend::HostRelay) return {};  // no extension; the commands are checked at setup (canHandOff)
     for (const std::string& e : twinRequested)
         if (e == handoffExtension(b)) return {};
     return std::string(handoffExtension(b)) + " is not on both GPUs";
@@ -99,9 +129,13 @@ inline bool handOffWin32(VkDevice /*fromDev*/, VkSemaphore /*src*/, VkDevice /*t
 }
 
 // The platform's hand-off from `from`'s device to `to`'s.
+// The host relay does not come through here (the layer posts to its relay).
 inline bool handOff(const DeviceDispatch& from, VkDevice fromDev, VkSemaphore src, const DeviceDispatch& to,
                     VkDevice toDev, VkSemaphore dst) {
-    if constexpr (kHandoffBackend == HandoffBackend::Win32) {
+    if constexpr (kHandoffBackend == HandoffBackend::HostRelay) {
+        (void)from, (void)fromDev, (void)src, (void)to, (void)toDev, (void)dst;
+        return false;
+    } else if constexpr (kHandoffBackend == HandoffBackend::Win32) {
         (void)from;
         (void)to;
         return handOffWin32(fromDev, src, toDev, dst);

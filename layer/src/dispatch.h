@@ -68,6 +68,7 @@ struct DeviceDispatch {
     PFN_vkDestroySemaphore DestroySemaphore = nullptr;
     PFN_vkGetSemaphoreCounterValue GetSemaphoreCounterValue = nullptr;
     PFN_vkWaitSemaphores WaitSemaphores = nullptr;
+    PFN_vkSignalSemaphore SignalSemaphore = nullptr;  // the host-relay hand-off (src/sem_handoff.h)
     PFN_vkGetSemaphoreFdKHR GetSemaphoreFdKHR = nullptr;
     PFN_vkImportSemaphoreFdKHR ImportSemaphoreFdKHR = nullptr;
     PFN_vkCreateCommandPool CreateCommandPool = nullptr;
@@ -103,10 +104,10 @@ struct DeviceDispatch {
     PFN_vkCmdFillBuffer CmdFillBuffer = nullptr;
     PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT = nullptr;  // optional: sharing
 
-    // Every command the routing path needs is there.
+    // Every command the routing path needs is there (the hand-off's own: canHandOff(), src/sem_handoff.h).
     bool canRoute() const {
         return QueueSubmit && QueueWaitIdle && DeviceWaitIdle && CreateSemaphore && DestroySemaphore &&
-               GetSemaphoreCounterValue && WaitSemaphores && GetSemaphoreFdKHR && ImportSemaphoreFdKHR &&
+               GetSemaphoreCounterValue && WaitSemaphores &&
                CreateCommandPool && DestroyCommandPool && ResetCommandPool && AllocateCommandBuffers &&
                FreeCommandBuffers && BeginCommandBuffer && EndCommandBuffer && ResetCommandBuffer;
     }
@@ -145,6 +146,7 @@ struct DeviceDispatch {
         O2G_D(DestroySemaphore);
         O2G_D(GetSemaphoreCounterValue);
         O2G_D(WaitSemaphores);
+        O2G_D(SignalSemaphore);
         O2G_D(GetSemaphoreFdKHR);
         O2G_D(ImportSemaphoreFdKHR);
         O2G_D(CreateCommandPool);
@@ -185,6 +187,8 @@ struct DeviceDispatch {
                 reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(gdpa(device, "vkGetSemaphoreCounterValueKHR"));
         if (!WaitSemaphores)
             WaitSemaphores = reinterpret_cast<PFN_vkWaitSemaphores>(gdpa(device, "vkWaitSemaphoresKHR"));
+        if (!SignalSemaphore)
+            SignalSemaphore = reinterpret_cast<PFN_vkSignalSemaphore>(gdpa(device, "vkSignalSemaphoreKHR"));
     }
 };
 

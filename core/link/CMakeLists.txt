@@ -5,6 +5,7 @@ find_package(Threads REQUIRED)
 
 add_library(o2g_link STATIC
   frame_link.cpp
+  host_relay.cpp
   gpu_monitor.cpp
   keep_alive.cpp
   link_health.cpp
@@ -50,12 +51,19 @@ endif()
 option(O2G_LINK_UNIT "Build the GPU-free link unit test" ON)
 if(O2G_LINK_UNIT)
   enable_testing()
-  add_executable(o2g_link_unit tests/teardown_unit.cpp frame_link.cpp link_device.cpp keep_alive.cpp teardown.cpp ../vk/check.cpp ../metrics/submit_trace.cpp ../platform/clock.cpp ../platform/host_memory.cpp)
+  add_executable(o2g_link_unit tests/teardown_unit.cpp frame_link.cpp host_relay.cpp link_device.cpp keep_alive.cpp teardown.cpp ../vk/check.cpp ../metrics/submit_trace.cpp ../platform/clock.cpp ../platform/host_memory.cpp)
   target_compile_definitions(o2g_link_unit PRIVATE O2G_LINK_NO_CORE)
   target_include_directories(o2g_link_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS})
   target_link_libraries(o2g_link_unit PRIVATE Threads::Threads)
   target_compile_options(o2g_link_unit PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   add_test(NAME o2g_link_unit COMMAND o2g_link_unit)
+
+  # The host relay (link/host_relay.h) against a thread-safe fake timeline.
+  add_executable(o2g_link_host_relay tests/host_relay_test.cpp host_relay.cpp)
+  target_include_directories(o2g_link_host_relay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS})
+  target_link_libraries(o2g_link_host_relay PRIVATE Threads::Threads)
+  target_compile_options(o2g_link_host_relay PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_test(NAME o2g_link_host_relay COMMAND o2g_link_host_relay)
 
   # Link health sources, the NVML loader and the GPU monitor against a fake
   # NVML library and a fake sysfs tree. Not linked to libvulkan or NVML; the

@@ -8,7 +8,9 @@
 //   * The source GPU's copy-engine queue copies image/buffer -> slot.
 //   * The destination GPU's copy-engine queue waits for it and copies
 //     slot -> image/buffer. Hand-off by sync_fd semaphore (GPU waits, no CPU in
-//     the loop) or, as a fallback, a CPU thread that waits and submits.
+//     the loop), or a CPU thread: one that waits and submits (CpuWait), or one
+//     that waits and signals a timeline the copy-in already waits on (HostRelay,
+//     link/host_relay.h: the copy-in is submitted by send() itself).
 //
 // Threading: one FrameLink must be used from one thread. It submits to the
 // transfer() queue of both devices; the caller must not submit to those two
@@ -20,6 +22,7 @@
 //   GPU0 work that reads dstImage waits on ticket.dstTimeline >= ticket.dstValue.
 #pragma once
 
+#include "link/host_relay.h"
 #include "link/link_device.h"
 #include "link/teardown.h"
 
@@ -40,6 +43,9 @@ namespace o2g::link {
 enum class SyncMode {
     SyncFd,   // exported sync_fd semaphore, GPU0 waits on the GPU (default)
     CpuWait,  // worker thread waits for GPU1, then submits GPU0 (portable fallback)
+    HostRelay,  // send() submits GPU0's copy-in at once, waiting on a GPU0 timeline that a
+                // worker signals from the host once GPU1's copy-out is done (no worker submit;
+                // the Windows route, docs/windows-link.md)
 };
 
 struct FrameLinkConfig {
@@ -47,6 +53,9 @@ struct FrameLinkConfig {
     uint32_t slots = 3;           // 2..8
     SyncMode sync = SyncMode::SyncFd;
     bool timestamps = true;       // GPU timestamps around both copies (for timing())
+    // HostRelay: the relay to post to (its owner stops it after this link's
+    // shutdown); null = the link runs its own.
+    HostRelay* relay = nullptr;
 };
 
 struct Ticket {
@@ -130,6 +139,9 @@ private:
     VkDeviceMemory srcHostMem_ = VK_NULL_HANDLE, dstHostMem_ = VK_NULL_HANDLE;
     VkCommandPool srcPool_ = VK_NULL_HANDLE, dstPool_ = VK_NULL_HANDLE;
     VkSemaphore srcTl_ = VK_NULL_HANDLE, dstTl_ = VK_NULL_HANDLE;
+    VkSemaphore relayTl_ = VK_NULL_HANDLE;  // HostRelay: on dst, value id = copy-out done (host-signalled)
+    std::unique_ptr<HostRelay> ownRelay_;
+    HostRelay* relay_ = nullptr;
     VkQueryPool srcQp_ = VK_NULL_HANDLE, dstQp_ = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Slot>> slots_;
     uint64_t nextId_ = 1;

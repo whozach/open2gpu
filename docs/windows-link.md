@@ -16,8 +16,8 @@ host memory) and `gpu_monitor` (NVML and link state), plus `link_health`
 | Part | Linux today | Windows needs | State |
 |---|---|---|---|
 | Pinned host memory (`frame_link`'s ring, `paired_alloc`'s host heap) | `mmap(MAP_ANONYMOUS \| MAP_POPULATE)`, imported with `VK_EXT_external_memory_host` | `VirtualAlloc`, every page touched; `VirtualLock` only if a driver wants it, after raising the working-set minimum | **done**: `core/platform/host_memory.h`; both users switched. Tested on Linux and under Wine |
-| Hand-off between the GPUs (`frame_link`) | sync_fd: the copy-out's semaphore exported, imported on GPU0, GPU0 waits on the GPU | no GPU-side hand-off between two different GPUs is allowed by the spec (below); the CPU-wait worker instead | **already there**: `SyncMode::CpuWait`, chosen by itself where sync_fd is missing |
-| Hand-offs in the layer (`layer/`) | sync_fd for every cross-GPU wait of the game's submits, and for the link | the same limit: a CPU wait per cross-GPU dependency | **seam built, Windows side a stub**: `layer/src/sem_handoff.h` keeps routing off on Windows; the CPU-wait path is design only (below) |
+| Hand-off between the GPUs (`frame_link`) | sync_fd: the copy-out's semaphore exported, imported on GPU0, GPU0 waits on the GPU | no GPU-side hand-off between two different GPUs is allowed by the spec (below); a CPU in between instead | **already there**: `SyncMode::CpuWait` (chosen by itself where sync_fd is missing) and `SyncMode::HostRelay` (`core/link/host_relay.h`); CPU tests only |
+| Hand-offs in the layer (`layer/`) | sync_fd for every cross-GPU wait of the game's submits, and for the link | the same limit: a CPU step per cross-GPU dependency | **seam built; host relay built behind a build option, off by default**: the Windows default stays the stub (routing off) until the relay has run on Windows (below) |
 | NVML (`gpu_monitor`) | `dlopen("libnvidia-ml.so.1")` | `nvml.dll`: the system folder (current drivers), then the NVSMI folder of older ones; never the current or program folder | **done**: `core/platform/dynlib.h`, `defaultNvmlLibraries()`. Tested against a fake NVML DLL under Wine |
 | Link generation and width | sysfs: `current_link_*` of the port above the GPU, `max_link_*` of the GPU capped by the port's | NVML: `nvmlDeviceGetCurrPcieLinkGeneration/Width`, `...MaxPcieLink...` | **done**: `Nvml::link()`; `GpuMonitor` uses it where sysfs has no answer |
 | PCIe error counters (AER), the stop rule | sysfs `aer_dev_*` of the GPU and of the port above it | no user-mode AER source; replacements below | **partly done**: `link_health` (sysfs on Linux, NVML replay counter on Windows); event log reading is design only |
@@ -59,47 +59,104 @@ Two physical GPUs have different `deviceUUID`s, so sharing a semaphore by
 handle between them is outside the spec on Windows (earlier notes listed
 `OPAQUE_WIN32` as an option; it is not one). What stays:
 
-- **CPU wait** (`SyncMode::CpuWait`, in `frame_link` today): a worker thread
+- **CPU wait** (`SyncMode::CpuWait`, in `frame_link`): a worker thread
   waits for the copy-out's timeline value on GPU1 (in 100 ms slices, so a
   shutdown can stop it) and then submits the copy-in on GPU0. No export, no
   import. `frame_link` picks it by itself when sync_fd is missing
   (`syncFdSupported()` is false on Windows). Cost: one thread wake-up per
   frame; the Wine runs of the DXVK fork in this mode measured about 0.1 ms of
   application-thread time per GPU1 frame (not a Windows measurement).
+- **Host relay** (`SyncMode::HostRelay`, `core/link/host_relay.h`): the
+  copy-in is submitted at once by `send()`, waiting on a timeline semaphore of
+  GPU0 for a value nobody has signalled yet (a wait before its signal, which
+  timeline semaphores allow). A worker thread waits on the CPU for the
+  copy-out's value on GPU1 and then signals that GPU0 value with
+  `vkSignalSemaphore` (core in Vulkan 1.2). The worker never submits, so it
+  needs no queue and no lock of the caller. Jobs run in the order they were
+  posted, one worker. A destination value whose source fails (device lost, or
+  no progress for 10 s) or that is still pending at a forced stop is signalled
+  anyway, so no queue keeps waiting on the host; such values are counted
+  (`forced`), never hidden: the work behind them may read incomplete data. The
+  CPU's share is measured per hand-off: from the moment the source wait
+  returned to the moment `vkSignalSemaphore` returned (sum and maximum, ns).
 - A GPU-side wait on a value in host memory would need an extension neither
   GPU offers for this; not pursued.
 
 **The layer** (`layer/`) uses sync_fd for more than the link: every
 cross-GPU dependency of the game's submits (a frame on GPU1 that waits for
-GPU0's work and the way back) is a sync_fd hand-off, and the layer refuses
-the link's CPU-wait mode because that worker would submit to the order queue
-outside the layer's submit lock. On Windows the layer would need:
+GPU0's work, and the way back) is a sync_fd hand-off. The layer refuses the
+link's CPU-wait mode, because that worker would submit to the order queue
+outside the layer's submit lock. The host relay has no such worker submit, so
+the layer can use it for both:
 
-1. a host wait per cross-GPU dependency (the layer already has the host-wait
-   path for a failed hand-off: wait the source timeline, then submit), done
-   on a worker that takes the layer's submit lock before it submits, so the
-   strict app order holds;
-2. the link's CPU-wait worker under the same lock (a callback into the
-   layer, or the layer drives the copy-in itself).
+- `layer/src/sem_handoff.h` holds the hand-off per build (`kHandoffBackend`):
+  `SyncFd` on Linux, `Win32` (the stub) on Windows, and `HostRelay` when the
+  layer is built with `-DO2G_LAYER_HOST_RELAY=ON` (CMake option, off by
+  default on every platform). The layer asks it which extension the twin
+  requests (none for the relay), which handle type its hand-off semaphores are
+  exported with, whether the two GPUs can hand off at all (`handoffBlocker`),
+  which commands a device needs for it (`canHandOff`: for the relay
+  `vkWaitSemaphores` and `vkSignalSemaphore`), and to do a sync_fd hand-off
+  (`handOff`).
+- With the relay, the plan's hand-off markers (`src/submit_plan.h`) become four
+  timelines of the layer, one per GPU and direction, valued by the marker's
+  number (the bridge number GPU0 to GPU1, the GPU1 batch number back). The
+  signalling batch signals its GPU's timeline; right after that submit the
+  layer posts the hand-off to the device's relay; the waiting batch, submitted
+  later in the same call, waits on the other GPU's timeline. The present
+  path's `FrameLink` posts to the same relay (`FrameLinkConfig::relay`). The
+  route's relay is stopped at device teardown after the links: drained, it
+  stops at once; not drained, the values still pending are signalled
+  (forced) so no queue of the game's device keeps waiting.
+- The JSON dump (`o2gAfrLayerDumpJson`) has a `handoff` section in the device
+  object: the backend, whether a relay runs, its counters (`relayPosted`,
+  `relayRelayed`, `relayForced`, `relaySignalErrors`, `relayPending`,
+  `relayPostFailed`, `relayWakeToSignalNsSum`, `relayWakeToSignalNsMax`),
+  its last error and the D3D12 fence query below. The exported structs keep
+  their layout.
+- The Windows stub stays the Windows default: `handoffBlocker` answers "no
+  GPU-side hand-off between two GPUs on Windows (every Win32 semaphore handle
+  type needs the same deviceUUID on both sides; the Windows hand-off is a
+  stub)", the layer stays off and the game runs on GPU0 as without it. The
+  relay becomes the Windows default only after it has run there.
 
-Both cost a thread wake-up per crossing and add latency; neither is built.
+The gated second step: builds whose hand-off is not sync_fd (the stub and the
+relay) ask `vkGetPhysicalDeviceExternalSemaphoreProperties` on both GPUs
+whether timeline `D3D12_FENCE` semaphores are exportable and importable, and
+record the answer in the dump (`handoff.d3d12Fence`: "reported by both
+GPUs; ..." or "not reported by GPU0 / GPU1 / either GPU"). Only a "both"
+answer would justify trying a cross-adapter D3D12 fence imported as a
+timeline; that import is not built and not tried without a run on Windows
+(the spec's compatibility table still ties `D3D12_FENCE` to one
+`deviceUUID`). `OPAQUE_WIN32` across two GPUs is not tried at all.
 
-What is built is the seam: `layer/src/sem_handoff.h` holds the hand-off per
-platform (`kHandoffBackend`: `SyncFd` on Linux, `Win32` on Windows). The
-layer asks it which extension the twin requests, which handle type its
-hand-off semaphores are exported with, whether the two GPUs can hand off at
-all (`handoffBlocker`), and to do a hand-off (`handOff`). The Windows backend
-is a stub: `handoffBlocker` always answers "no GPU-side hand-off between two
-GPUs on Windows (every Win32 semaphore handle type needs the same deviceUUID
-on both sides; the Windows hand-off is a stub)", so a Windows build of the
-layer stays off and the game runs on GPU0 as without it, and `handOff` calls
-nothing. `handoff_test_sync_fd` and `handoff_test_win32` test both backends'
-answers and the sync_fd hand-off's calls on stand-in commands;
-`layer_steps_win32_handoff_test` runs the layer built with the Windows choice
-(`O2G_LAYER_HANDOFF_FORCE_WIN32`, test only) on the fake loader and driver:
-routing off with that note, the game's submissions byte for byte as with no
-layer, no semaphore fd command called. `tools/ci/win-layer-check.sh` links the
-Windows DLL. The CPU-wait backend (points 1 and 2) would replace the stub.
+Tests (CPU only, no GPU):
+
+- `o2g_link_host_relay` (`core/link/tests/host_relay_test.cpp`): the relay
+  against a thread-safe fake timeline: order, a source that fails, the 10 s
+  give-up (shortened), forced stop, a stop that waits, the destructor, a
+  signal error, the manual mode. Also run under ASan/UBSan and TSan.
+- `o2g_link_unit` (`core/link/tests/teardown_unit.cpp`): `FrameLink` in
+  `HostRelay` mode on the fake driver, whose submits now wait until their
+  timeline waits are met: the copy-in stays blocked until the relay's host
+  signal; a healthy link relays every value, forces none and destroys
+  everything; with GPU1 hung the link is not drained, nothing is destroyed,
+  and the stop forces the values so GPU0's queue is not left waiting (shared
+  relay and the link's own); without `vkSignalSemaphore` the link refuses.
+- `layer_steps_host_relay` (`layer/tests/layer_steps_test.cpp`): the layer
+  built with the relay, run in the calling thread
+  (`O2G_LAYER_HOST_RELAY_MANUAL`: the fake driver is single-threaded), on the
+  fake loader and driver: routing and the present path on, the strict app
+  order and the crossings as with sync_fd, no semaphore exported or imported,
+  every posted value relayed, none forced; and the D3D12 fence answer for
+  each combination of GPUs reporting it.
+- `layer_handoff_{sync_fd,win32,host_relay}`: each backend's answers.
+- `layer_steps_win32_handoff`: the stub keeps routing off; the D3D12 query
+  runs and finds nothing on the fake driver.
+
+Not known without a Windows run: whether the NVIDIA Windows driver honours a
+wait submitted before its signal across this path without stalls, and what the
+relay's wake-up adds per hand-off there (the counters above measure it).
 Native Windows games use D3D, not Vulkan, so the layer only reaches Vulkan
 games there; the DXVK path runs under Wine on Linux and keeps sync_fd.
 

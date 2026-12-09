@@ -204,6 +204,9 @@ void FrameLink::init() {
                                          " (enable o2g::link::requiredDeviceExtensions() when creating the device)");
     if (cfg_.sync == SyncMode::SyncFd && !(syncFdSupported(src_, true) && syncFdSupported(dst_, false)))
         cfg_.sync = SyncMode::CpuWait;  // describe() says so
+    if (cfg_.sync == SyncMode::HostRelay && !(src_.fn().WaitSemaphores && dst_.fn().SignalSemaphore))
+        throw std::runtime_error("FrameLink: host relay needs vkWaitSemaphores on " + src_.label() +
+                                 " and vkSignalSemaphore on " + dst_.label());
     if (cfg_.timestamps && !(hostQueryReset(src_) && hostQueryReset(dst_) && src_.hasCalibratedClock() &&
                              dst_.hasCalibratedClock()))
         cfg_.timestamps = false;
@@ -228,6 +231,7 @@ void FrameLink::init() {
         dstPool_ = makePool(dst_, dst_.transfer().family);
         srcTl_ = makeTimeline(src_);
         dstTl_ = makeTimeline(dst_);
+        if (cfg_.sync == SyncMode::HostRelay) relayTl_ = makeTimeline(dst_);
         if (cfg_.timestamps) {
             srcQp_ = makeQp(src_, 2 * cfg_.slots);
             dstQp_ = makeQp(dst_, 2 * cfg_.slots);
@@ -256,6 +260,10 @@ void FrameLink::init() {
     history_.resize(cfg_.slots * 4);
     historyId_.assign(cfg_.slots * 4, 0);
     if (cfg_.sync == SyncMode::CpuWait) worker_ = std::thread([this] { workerLoop(); });
+    if (cfg_.sync == SyncMode::HostRelay) {
+        if (!cfg_.relay) ownRelay_ = std::make_unique<HostRelay>();
+        relay_ = cfg_.relay ? cfg_.relay : ownRelay_.get();
+    }
 }
 
 FrameLink::~FrameLink() { shutdown(); }
@@ -301,6 +309,12 @@ TeardownReport FrameLink::shutdown(uint64_t timeoutNs) {
     TeardownReport r;
     std::string why;
     r.drained = drain(timeoutNs, &why);
+    if (ownRelay_) ownRelay_->stop(!r.drained);  // not drained: pending copy-ins are released, not left waiting
+    // a shared relay may still be inside vkSignalSemaphore on relayTl_: wait until it is idle before destroying
+    if (r.drained && relay_ && !ownRelay_ && !relay_->drain(timeoutNs)) {
+        r.drained = false;
+        why = "the shared host relay is not idle";
+    }
     if (worker_.joinable()) {
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -327,7 +341,7 @@ void FrameLink::abandonAll() {
     for (auto& s : slots_) s->srcBin = s->dstBin = VK_NULL_HANDLE;
     slots_.clear();
     srcQp_ = dstQp_ = VK_NULL_HANDLE;
-    srcTl_ = dstTl_ = VK_NULL_HANDLE;
+    srcTl_ = dstTl_ = relayTl_ = VK_NULL_HANDLE;
     srcPool_ = dstPool_ = VK_NULL_HANDLE;
     srcHostBuf_ = dstHostBuf_ = VK_NULL_HANDLE;
     srcHostMem_ = dstHostMem_ = VK_NULL_HANDLE;
@@ -346,6 +360,7 @@ void FrameLink::destroyAll() {
     if (dstQp_) df.DestroyQueryPool(dst_.handle(), dstQp_, nullptr);
     if (srcTl_) sf.DestroySemaphore(src_.handle(), srcTl_, nullptr);
     if (dstTl_) df.DestroySemaphore(dst_.handle(), dstTl_, nullptr);
+    if (relayTl_) df.DestroySemaphore(dst_.handle(), relayTl_, nullptr);
     if (srcPool_) sf.DestroyCommandPool(src_.handle(), srcPool_, nullptr);
     if (dstPool_) df.DestroyCommandPool(dst_.handle(), dstPool_, nullptr);
     if (srcHostBuf_) sf.DestroyBuffer(src_.handle(), srcHostBuf_, nullptr);
@@ -355,7 +370,7 @@ void FrameLink::destroyAll() {
     // memory must be freed on both devices before the pages go away
     if (host_) hostFree(host_, hostBytes_);
     srcQp_ = dstQp_ = VK_NULL_HANDLE;
-    srcTl_ = dstTl_ = VK_NULL_HANDLE;
+    srcTl_ = dstTl_ = relayTl_ = VK_NULL_HANDLE;
     srcPool_ = dstPool_ = VK_NULL_HANDLE;
     srcHostBuf_ = dstHostBuf_ = VK_NULL_HANDLE;
     srcHostMem_ = dstHostMem_ = VK_NULL_HANDLE;
@@ -363,7 +378,7 @@ void FrameLink::destroyAll() {
 }
 
 std::string FrameLink::describe() const {
-    return std::string(cfg_.sync == SyncMode::SyncFd ? "sync_fd" : "cpu-wait") + ", " + std::to_string(cfg_.slots) +
+    return std::string(cfg_.sync == SyncMode::SyncFd ? "sync_fd" : cfg_.sync == SyncMode::HostRelay ? "host-relay" : "cpu-wait") + ", " + std::to_string(cfg_.slots) +
            " slots x " + std::to_string(stride_ >> 10) + " KiB pinned host ring (" + std::to_string(hostBytes_ >> 20) +
            " MiB), " + src_.label() + " -> " + dst_.label() + (cfg_.timestamps ? ", timestamps" : "");
 }
@@ -467,6 +482,15 @@ void FrameLink::submitSrc(Slot& s, uint64_t id, VkSemaphore srcWait, uint64_t sr
         }
         submitDst(s, id);
         dstStep_ = false;
+    } else if (cfg_.sync == SyncMode::HostRelay) {
+        // posted before the copy-in is submitted: a copy-in never waits on a value nobody will signal
+        const RelayEnd from{src_.handle(), srcTl_, src_.fn().WaitSemaphores, src_.fn().SignalSemaphore};
+        const RelayEnd to{dst_.handle(), relayTl_, dst_.fn().WaitSemaphores, dst_.fn().SignalSemaphore};
+        if (!relay_ || !relay_->post(from, id, to, id))
+            throw std::runtime_error("FrameLink: the host relay is stopped (transfer " + std::to_string(id) + ")");
+        dstStep_ = true;
+        submitDst(s, id);
+        dstStep_ = false;
     } else {
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -506,6 +530,8 @@ void FrameLink::submitDst(Slot& s, uint64_t id) {
     uint32_t nw = 0;
     if (cfg_.sync == SyncMode::SyncFd)
         waits[nw++] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, s.dstBin, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0};
+    if (cfg_.sync == SyncMode::HostRelay)  // a wait before its signal: the relay signals id once the copy-out is done
+        waits[nw++] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, relayTl_, id, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0};
     if (s.dstWait)
         waits[nw++] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, s.dstWait, s.dstWaitValue,
                        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0};

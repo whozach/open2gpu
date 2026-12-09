@@ -92,6 +92,7 @@ struct Options {
     bool presentViaTransfer = false;   // rich: the game presents from its transfer queue (another family)
     bool acquireInPresent = false;     // rich: no submit waits the acquire; the present does
     VkFormat swapFormat = VK_FORMAT_B8G8R8A8_UNORM;  // the game's swapchain format
+    uint32_t d3d12FenceMask = 0;       // bit i: GPU i reports D3D12_FENCE semaphores (export and import)
 };
 Options gOpt;
 
@@ -317,6 +318,7 @@ GameView play(bool viaLayer, const char* engine, int frames = 4, const Inspect& 
     E.noSync2 = gOpt.noSync2;
     E.surfaceNoTransferDst = gOpt.surfaceNoTransferDst;
     E.failHostImportOnDevice = gOpt.failHostImportOnDevice;
+    E.d3d12FenceMask = gOpt.d3d12FenceMask;
     GameView v;
     PFN_vkGetInstanceProcAddr gipa = viaLayer ? L.gipa : fake::Gipa;
 
@@ -1025,13 +1027,17 @@ RouteRun runRoute(int frames, const char* engine = "Game") {
         if (l.rfind("Q10 ", 0) == 0 && contains(l, "copyImageToBuffer")) r.copyOutCbs.insert(cb);
         if (l.rfind("Q100 ", 0) == 0 && contains(l, "copyBufferToImage")) r.copyInCbs.insert(cb);
     }
-    // twins: each game allocation (D0) is followed by its twin allocation (D1)
-    // (the link's own command buffers on GPU1 come without a game allocation before them)
-    int slot = 0;
-    bool afterGame = false;
+    // twins: each game allocation (D0, the frame slot's command buffers) is followed by its twin
+    // allocation (D1). The link's own command buffers come one per call on both GPUs, and without a
+    // semaphore of their own between them (host relay) a GPU0 one can stand right before a GPU1 one:
+    // so the D0 line must hold a slot's command buffers.
+    int slotBefore = -1;
     for (const std::string& l : lines(r.v.driverLog)) {
-        if (l.rfind("AllocateCommandBuffers D1 -> ", 0) == 0 && afterGame && slot < 3) r.twinCb[slot++] = cbIds(l);
-        afterGame = l.rfind("AllocateCommandBuffers D0 -> ", 0) == 0;
+        if (l.rfind("AllocateCommandBuffers D1 -> ", 0) == 0 && slotBefore >= 0) r.twinCb[slotBefore] = cbIds(l);
+        slotBefore = -1;
+        if (l.rfind("AllocateCommandBuffers D0 -> ", 0) == 0)
+            for (int k = 0; k < 3; ++k)
+                if (!r.gameCb[k].empty() && cbIds(l) == r.gameCb[k]) slotBefore = k;
         if (l.rfind("CreateSemaphore", 0) == 0) r.semCreated++;
         if (l.rfind("DestroySemaphore", 0) == 0) r.semDestroyed++;
     }
@@ -1441,6 +1447,7 @@ void checkJsonDump(const RouteRun& r) {
     CHECK(jsonHas(r.jsonAfter, "counters", "lastTeardown", "\"" + r.lastTeardown + "\""));
 }
 
+#ifdef O2G_STEPS_WIN32_HANDOFF
 // The layer built with the Windows hand-off (O2G_LAYER_HANDOFF_FORCE_WIN32, the
 // stub of src/sem_handoff.h) on the fake driver: the twin is made, routing
 // stays off with the stub's reason, and the game's submissions reach the
@@ -1469,8 +1476,77 @@ void testWin32Handoff() {
         CHECK(contains(r.v.driverLog, "CreateDevice P1 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host]"));
         CHECK(!contains(r.v.driverLog, "external_semaphore_fd]") && !contains(r.v.driverLog, "GetDeviceQueue D0 0 1 -> Q100"));
         CHECK(!contains(r.v.driverLog, "GetSemaphoreFdKHR") && !contains(r.v.driverLog, "ImportSemaphoreFdKHR"));
+        // the gated D3D12_FENCE query runs (the fake driver reports none) and nothing is imported
+        CHECK(jsonHas(r.json, "handoff", "backend", "\"win32-stub\""));
+        CHECK(jsonHas(r.json, "handoff", "relay", "0,"));
+        CHECK(jsonHas(r.json, "handoff", "d3d12Fence", "\"not reported by either GPU: no D3D12 fence step\""));
+        CHECK(contains(r.v.driverLog, "GetPhysicalDeviceExternalSemaphoreProperties P0 D3D12_FENCE") &&
+              contains(r.v.driverLog, "GetPhysicalDeviceExternalSemaphoreProperties P1 D3D12_FENCE"));
     }
 }
+#endif  // O2G_STEPS_WIN32_HANDOFF
+
+#ifdef O2G_STEPS_HOST_RELAY
+// The layer built with the host-relay hand-off (O2G_LAYER_HOST_RELAY; its relay
+// runs in the calling thread, O2G_LAYER_HOST_RELAY_MANUAL) on the fake driver:
+// routing and the present path as with sync_fd, strict order kept, no
+// semaphore crosses between the GPUs, and every hand-off (the plan's and the
+// link's) is posted to the relay and relayed, none forced.
+void testHostRelay() {
+    const int frames = 12;
+    for (int submit2 = 0; submit2 < 2; ++submit2)
+        for (unsigned seed = 1; seed <= 6; ++seed) {
+            gTest = std::string("host relay: on, seed ") + std::to_string(seed) + (submit2 ? ", vkQueueSubmit2" : "");
+            gOpt = {};
+            gOpt.seed = seed;
+            gOpt.submit2 = submit2;
+            RouteRun r = runRoute(frames);
+            checkClean(r);
+            CHECK(r.info.routeState == 1 && std::string(r.info.routeNote) == "on");
+            if (std::string(r.info.routeNote) != "on") std::fprintf(stderr, "  note: %s (state %u)\n", r.info.routeNote, r.info.routeState);
+            CHECK(histIs(r.hist, 1, 1, 1, 0) && r.hist.kept == 0);
+            CHECK(r.routeHooks);
+            CHECK(r.info.routedGpu1 == 2 * (frames / 2) && r.info.routedGpu0 == 2 * (frames - frames / 2));
+            CHECK(r.info.bridges == frames / 2);
+            CHECK(r.info.handoffs == 3 * (frames / 2));  // per GPU1 frame: 2 back to GPU0, 1 bridge
+            CHECK(r.info.fallbacks == 0 && r.info.linkCopies == uint64_t(frames / 2));
+            checkStrict(r, frames, frames / 2);
+            // nothing crosses as a semaphore: no export, no import, no semaphore extension asked for
+            CHECK(!contains(r.v.driverLog, "GetSemaphoreFdKHR") && !contains(r.v.driverLog, "ImportSemaphoreFdKHR"));
+            CHECK(contains(r.v.driverLog, "CreateDevice P0 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host] queues=[0:2,1:1]"));
+            CHECK(!contains(r.v.driverLog, "external_semaphore_fd"));
+            // the relay: the plan's hand-offs plus one per link copy, all relayed while the game ran
+            const std::string want = std::to_string(r.info.handoffs + r.info.linkCopies) + ",";
+            CHECK(jsonHas(r.json, "handoff", "backend", "\"host-relay\""));
+            CHECK(jsonHas(r.json, "handoff", "relay", "1,"));
+            CHECK(jsonHas(r.json, "handoff", "relayPosted", want));
+            CHECK(jsonHas(r.json, "handoff", "relayRelayed", want));
+            CHECK(jsonHas(r.json, "handoff", "relayForced", "0,") && jsonHas(r.json, "handoff", "relayPending", "0,"));
+            CHECK(jsonHas(r.json, "handoff", "relaySignalErrors", "0,") && jsonHas(r.json, "handoff", "relayPostFailed", "0,"));
+            CHECK(jsonHas(r.json, "handoff", "relayLastError", "\"\""));
+            CHECK(jsonHas(r.json, "handoff", "d3d12Fence", "\"not reported by either GPU: no D3D12 fence step\""));
+            if (!jsonHas(r.json, "handoff", "relayRelayed", want)) std::fprintf(stderr, "  json: %s\n", r.json.c_str());
+        }
+
+    // the gated D3D12_FENCE query: what each GPU reports; never an import
+    const std::pair<uint32_t, const char*> masks[] = {
+        {0, "not reported by either GPU: no D3D12 fence step"},
+        {1, "not reported by GPU1: no D3D12 fence step"},
+        {2, "not reported by GPU0: no D3D12 fence step"},
+        {3, "reported by both GPUs; an import across them is not tried (no Windows run)"}};
+    for (auto& [mask, text] : masks) {
+        gTest = "host relay: D3D12_FENCE query, mask " + std::to_string(mask);
+        gOpt = {};
+        gOpt.seed = 1;
+        gOpt.d3d12FenceMask = mask;
+        RouteRun r = runRoute(4);
+        checkClean(r);
+        CHECK(r.info.routeState == 1);  // the relay stays the hand-off either way
+        CHECK(jsonHas(r.json, "handoff", "d3d12Fence", std::string("\"") + text + "\""));
+        CHECK(!contains(r.v.driverLog, "Win32Handle"));
+    }
+}
+#endif  // O2G_STEPS_HOST_RELAY
 
 void testPresentPath() {
     const int frames = 12;
@@ -2567,6 +2643,11 @@ int main() {
 #ifdef O2G_STEPS_REAL_TWIN
     testRealTwinGate();
     std::printf("layer_steps_realtwin_test: %d checks, %d failed\n", gChecks, gFailed);
+    return gFailed ? 1 : 0;
+#endif
+#ifdef O2G_STEPS_HOST_RELAY
+    testHostRelay();
+    std::printf("layer_steps_host_relay_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 #endif
 #ifdef O2G_STEPS_WIN32_HANDOFF
