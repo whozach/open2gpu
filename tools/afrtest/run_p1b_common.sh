@@ -174,6 +174,9 @@ guard_post() {  # dir: rc 2 = correctable AER only (logged), rc >= 3 = stop the 
   LAST_END=$(date +%s)
   if [ "$rc" -ge 3 ]; then echo "STOP: guard rc=$rc after $1 - stopping the series: $(tr '\n' ' ' < "$1/guard.post.txt")"; exit 3; fi
   if [ "$rc" -eq 2 ]; then echo "note: correctable AER during $1 (guard rc=2, logged)"; fi
+  # PREREG-1 amendment 3: guard.noise (NVIDIA flip-timeout lines in the kernel log) = INVALID-noise: the report
+  # excludes and counts the run; not a GPU fault, so the series goes on and the file stays
+  if [ -e "$1/guard.noise" ]; then echo "note: INVALID-noise during $1 ($(wc -l < "$1/guard.noise") NVIDIA flip-timeout line(s) in guard.noise); the report excludes it, the series goes on"; fi
   return 0
 }
 

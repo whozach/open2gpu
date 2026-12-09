@@ -15,8 +15,8 @@ Rules for the rules:
 - A change to any number or rule after the first GPU run of a series is a new
   version (`PREREG-2`), committed before the first run of the series it
   applies to. A series is judged only by the version committed before its
-  first run. Before any GPU run of either series, PREREG-1 was amended twice
-  (see "Amendments"); the criteria fingerprint every verdict prints tells the
+  first run. Before any GPU run of either series, PREREG-1 was amended three
+  times (see "Amendments"); the criteria fingerprint every verdict prints tells the
   states apart.
 - Only the claims below can be made from these series. A finding outside
   them (another metric, a subset of runs, another cost) is reported as an
@@ -56,6 +56,13 @@ Rules for the rules:
      invalid);
    - the GPU guard after it returned 2 or more (`guard.rc`), or `guard.rc` is
      missing or unreadable;
+   - its folder holds a `guard.noise` file (INVALID-noise, amendment 3): the
+     guard found NVIDIA display-engine flip-timeout lines in the run's kernel
+     log (`Flip event timeout`, `Pageflip timed out`, `nv_flip`, `Idling
+     display engine`). Not a GPU fault (the guard's rc is unchanged and the
+     runner does not stop the series), not a clean run either. The file
+     counts whatever it holds, even empty. The report prints how many run
+     folders of the series hold one, used or not;
    - its folder is marked `DISTURBED` (someone used the desktop, a note in
      the session log);
    - its folder holds a `GPU1_IN_VM` file, or its `run-meta.json` has
@@ -186,6 +193,7 @@ Decided before any GPU data, checked against the code by the docs test:
 | `guard_rc_missing` | invalid |
 | `gpu1_in_vm` | invalid |
 | `gpu1_nvml` | invalid |
+| `guard_noise` | invalid |
 | `fixed_hash_every` | 0 |
 | `fixed_warmup` | 30 |
 | `fixed_ramp_s` | 1.5 |
@@ -221,13 +229,25 @@ Decided before any GPU data, checked against the code by the docs test:
   unpolled by NVML is invalid (`gpu1_nvml`: NVML polling of GPU1 is a
   suspected crash trigger and is off by default, so a run with it is outside
   the plan). The numbers did not change.
+- 2026-12-08 (amendment 3), before any GPU run of either series, decided by
+  the lead project manager after the research lead's review of the present
+  path on this machine's driver (display-engine flip timeouts on GPU0): a
+  run whose folder holds the guard's `guard.noise` file is INVALID-noise
+  (`guard_noise`). It is excluded like any invalid run (its pair is dropped
+  and may be replaced by repeats 6 and 7 only), it does not stop the series,
+  and the report and the verdict print how many run folders of the series
+  hold one. The numbers did not change.
 
 ## What the report prints
 
 `claims.txt` in the series folder: one row per cost for every claim, every
 rail and every opposite claim that holds (HOLDS / FAILS, SUPPORTED / NOT
 SUPPORTED, with the median, the number of pairs favouring B and p); the
-pairs not used and why; one line per claim saying where it may be stated;
+pairs not used and why; the line `Runs excluded as NVIDIA flip-timeout
+noise (guard.noise, amendment 3): N (labels)`, always printed (also with
+N = 0), which counts the INVALID-noise runs of the pairs the report examined
+(used or dropped; pairs after the 5th valid pair are never read); one line
+per claim saying where it may be stated;
 and the verdict: COMPLETE (exit 0: these rows are the result, nothing else
 may be claimed from the series) or INCOMPLETE (exit 2: not enough valid
 pairs, no claim). The report never reads a number to decide which runs to
@@ -250,6 +270,9 @@ the folder and fails closed:
   broken;
 - exit 7 simulated input, exit 8 with `--allow-simulated` (rules computed,
   never a verdict).
+
+A verdict line of a computed series ends with `INVALID-noise runs: N`
+(amendment 3).
 
 Every verdict starts with `Criteria: PREREG-1, fingerprint <16 hex digits>`:
 the SHA-256 of the constants above as the report holds them, so two verdicts

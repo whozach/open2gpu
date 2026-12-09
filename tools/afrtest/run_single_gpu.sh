@@ -343,6 +343,10 @@ EOF
   if [ -z "$dpci" ] && [ "$arc" = 0 ]; then
     echo "STOP (stop-class: tell the test lead and the system owner): $s/$n exited 0 without recording its device; the series stops"; exit 3; fi
   if [ "$prc" -ge 3 ]; then echo "STOP: guard post rc $prc after $s/$n: $(tr '\n' ' ' < "$run/guard.post.txt")"; exit 3; fi
+  # PREREG-SINGLE amendment v9 (= PREREG-1 amendment 3): the guard's guard.noise (NVIDIA flip-timeout lines) makes
+  # the run INVALID-noise; the report excludes and counts it; it is not a GPU fault, so the series goes on (the file
+  # stays in the run folder; any file or link of that name counts, as in the report)
+  if [ -e "$run/guard.noise" ] || [ -L "$run/guard.noise" ]; then echo "note: $s/$n INVALID-noise ($(wc -l < "$run/guard.noise" 2>/dev/null || echo 0) NVIDIA flip-timeout line(s) in guard.noise); the report excludes it, the series goes on"; fi
   if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then echo "STOP: $s/$n marked invalid ($(cat "$run/guard.invalid" 2>/dev/null)); the series stops"; exit 3; fi
   if [ "$termed" = 1 ]; then echo "STOP: $s/$n timed out"; exit 3; fi
   if [ "$arc" != 0 ]; then echo "FAILED: $s/$n exit $arc (see $run/loader.log); the series stops"; exit 1; fi

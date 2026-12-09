@@ -72,6 +72,18 @@ MUTANTS = [  # single_report.py: name, original (exactly once), replacement
     ("a running VM accepted", 'if vm != "no":', "if False:"),
     ("VM state at the end ignored", 'for name in ("guard.vm_running", "guard.vm_running.post") if', 'for name in ("guard.vm_running",) if'),
     ("marks ignored", 'for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):', "for mark in ():"),
+    # amendment v9 (= PREREG-1 amendment 3): guard.noise = INVALID-noise, counted and listed
+    ("guard.noise accepted", 'if os.path.lexists(os.path.join(run, "guard.noise")):   # amendment v9', "if False:   #"),
+    ("guard.noise only in timing runs", 'if os.path.lexists(os.path.join(run, "guard.noise")):   # amendment v9',
+     'if kind == "perf" and os.path.lexists(os.path.join(run, "guard.noise")):   #'),
+    ("an empty guard.noise accepted", 'if os.path.lexists(os.path.join(run, "guard.noise")):   # amendment v9',
+     'if os.path.isfile(os.path.join(run, "guard.noise")) and os.path.getsize(os.path.join(run, "guard.noise")):   #'),
+    ("noise runs not counted", 'if os.path.lexists(os.path.join(d, r, "guard.noise"))]', "if False]"),
+    ("C0' noise runs not counted", 'for stage in ("g3", "g5", "c0"):', 'for stage in ("g3", "g5"):'),
+    ("the claim without the noise count", '+ f"; INVALID-noise runs: {len(noisy)}")', ")"),
+    ("the noise line left out when N = 0", 'print(f"{NOISE_LINE}: {len(noisy)}"', 'noisy and print(f"{NOISE_LINE}: {len(noisy)}"'),
+    ("the noise line without the labels", """+ (f" ({', '.join(noisy)})" if noisy else ""))""", ")"),
+    ("noise labels without the series name", '(os.path.basename(os.path.normpath(a)) + ":" if len(args) > 1 else "") + x', "x"),
     ("guard rc 3 accepted", "if g not in (0, 2):", "if g > 3:"),
     ("guard pre rc ignored", '(("guard.pre.rc", (0,)), ("guard.post.rc", (0, 2)))', '(("guard.post.rc", (0, 2)),)'),
     ("guard post rc ignored", '(("guard.pre.rc", (0,)), ("guard.post.rc", (0, 2)))', '(("guard.pre.rc", (0,)),)'),
@@ -291,8 +303,9 @@ def main():
         rc, out = report(only)
         check(rc == 0 and "Verdict: PASS (single GPU" in out and "for the record" not in out,
               f"C0' for every cost, timing at 12 ms and 24 ms only: PASS (exit {rc})")
-        check(out.splitlines()[0].endswith("; GPU1 present/state: yes/idle-unpolled, device 0000:01:00.0"),
-              "the claim names the GPU1 tag and the device (runbook v8)")
+        check(out.splitlines()[0].endswith("; GPU1 present/state: yes/idle-unpolled, device 0000:01:00.0; INVALID-noise runs: 0"),
+              "the claim names the GPU1 tag and the device (runbook v8) and the INVALID-noise count (amendment v9)")
+        check("\nRuns excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): 0\n" in out, "a clean series prints the noise line with 0 (amendment v9)")
 
         def broken(name, change, want_rc, needle):
             t = os.path.join(tmp, name.replace(" ", "-"))
@@ -351,6 +364,14 @@ def main():
         broken("VM state not recorded", rm(f"{G}/guard.vm_running"), 2, "guard.vm_running not recorded")
         broken("guard.invalid", write(f"{B}/guard.invalid", "vm appeared\n"), 2, "marked guard.invalid")
         broken("GPU1_IN_VM mark", write(f"{G}/GPU1_IN_VM", "x\n"), 2, "marked GPU1_IN_VM")
+        # PREREG-1 amendment 3: the guard's guard.noise (NVIDIA flip-timeout lines) = INVALID-noise, no replacement
+        broken("guard.noise in a G5 run", write(f"{B}/guard.noise", "nvidia-modeset: ERROR: GPU:0: Flip event timeout on head 0\n"),
+               2, "invalid (INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise))")
+        broken("an empty guard.noise in a G3 run", write(f"{G}/guard.noise", ""), 2, "INVALID-noise: NVIDIA flip-timeout lines in the kernel log")
+        broken("guard.noise with guard rc 0 counted in the claim", write(f"{A}/guard.noise", "Pageflip timed out\n"), 2,
+               "; INVALID-noise runs: 1\n")
+        broken("guard.noise listed with its label", write(f"{B}/guard.noise", "Flip event timeout\n"), 2,
+               "\nRuns excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): 1 (12ms/g5/r03-b)\n")
         broken("guard rc 3", write(f"{A}/guard.rc", "guard rc=3\n"), 2, "guard rc=3")
         broken("guard rc missing", rm(f"{B}/guard.rc"), 2, "guard.rc missing")
         broken("guard pre rc 1", write(f"{A}/guard.pre.rc", "guard rc=1\n"), 2, "guard.pre.rc rc=1")
@@ -522,6 +543,13 @@ def main():
         c0_case("2000 frames", cfg(CA, frames=2000), 2, ["c0/r01-a: invalid (config frames=2000 (the series fixes 300))"])
         c0_case("no hashing", cfg(CB, hash_every=0), 2, ["config hash_every=0 (the series fixes 1)"])
         c0_case("guard.invalid", write(f"{CB}/guard.invalid", "x\n"), 2, ["c0/r01-b: invalid (marked guard.invalid)"])
+        c0_case("guard.noise", write(f"{CB}/guard.noise", "nv_flip\n"), 2,
+                ["c0/r01-b: invalid (INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise))", "; INVALID-noise runs: 1\n"])
+
+        def two_noisy(t):
+            write(f"{CA}/guard.noise", "Idling display engine\n")(t)
+            write("12ms/g3/r02/guard.noise", "Flip event timeout\n")(t)
+        c0_case("guard.noise in a C0' run and a G3 run", two_noisy, 2, ["; INVALID-noise runs: 2\n", "C0' NO VERDICT", "\nRuns excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): 2 (12ms/g3/r02, 12ms/c0/r01-a)\n"])
 
         def vm_running(t):
             for rel in (CA, CB):
@@ -643,9 +671,25 @@ def main():
 
         def two_tags_verdict(rc, out):
             check(rc == 0 and out.splitlines()[0].endswith(
-                "; GPU1 present/state per series: only yes/idle-unpolled, series-vm no/vm-only-vfio, device 0000:01:00.0"),
+                "; GPU1 present/state per series: only yes/idle-unpolled, series-vm no/vm-only-vfio, device 0000:01:00.0; "
+                "INVALID-noise runs: 0"),
                 f"two series with different GPU1 tags: each judged, the claim lists both tags (exit {rc})")
+            check("\nRuns excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): 0\n" in out, "two clean series: the noise line with 0")
         later(two_tags, two_tags_verdict)
+
+        s6 = os.path.join(tmp, "series-noisy")
+        shutil.copytree(only, s6)
+        write("24ms/g3/r05/guard.noise", "Flip event timeout\n")(s6)
+
+        def two_series_noise():
+            p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "single_report.py"), only, s6],
+                               capture_output=True, text=True, timeout=300)
+            return p.returncode, p.stdout + p.stderr
+
+        def two_series_noise_verdict(rc, out):
+            check(rc == 0 and "\nRuns excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): 1 (series-noisy:24ms/g3/r05)\n" in out and out.splitlines()[0].endswith("; INVALID-noise runs: 1"),
+                  f"two series, one noise run (that series incomplete, the complete one counts): counted once, labelled with its series (exit {rc})" + ("" if rc == 0 else f"\n{out[-600:]}"))
+        later(two_series_noise, two_series_noise_verdict)
 
         # --- the series rule: every series counts
         def report_many(*names):

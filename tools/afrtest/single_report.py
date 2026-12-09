@@ -41,6 +41,13 @@ invalid C0' run (or no c0/ for a cost) is NO VERDICT. C0' = FAIL if any pair fai
 is missing, else PASS.
 Overall claim (first line): FAIL if C0' or any metric of a verdict scene FAILs; PASS if C0' and every metric of
 every verdict scene PASS; otherwise INCONCLUSIVE (exit 2 when something was missing or invalid).
+INVALID-noise (PREREG-SINGLE amendment v9, the rule of PREREG-1 amendment 3; every kind of run): a run folder
+holding the guard's guard.noise (any file or link of that name, empty or not: NVIDIA display-engine flip-timeout
+lines in the run's kernel log; not a GPU fault, the guard's rc is unchanged and the runner goes on) is invalid,
+checked right after the guard exit codes: no replacement, so a stage short of its 10 valid runs or pairs gives
+that cost no verdict (the claim: INCONCLUSIVE, no verdict). Every run of a series is read, so every noise run
+is counted: the line "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9): N (labels)" is
+always printed (also with N = 0) and the claim line ends with "INVALID-noise runs: N".
 Exit: 0 PASS; 1 FAIL or INCONCLUSIVE; 2 no verdict (something missing or invalid, bad layout or input, none
 FAIL); 7 simulated input (refused); 8 simulated with --allow-simulated (rules computed, no verdict).
 """
@@ -65,6 +72,22 @@ C0_FIXED = dict(FIXED, frames=300, hash_every=1)
 C0_MIN_COMMON = 200
 GPU1_TAGS = {("yes", "idle-unpolled"), ("no", "vm-only-vfio")}   # runbook v8 A2: (gpu1_present, gpu1_state)
 GPU0_PCI = os.environ.get("O2G_GPU0_PCI") or "0000:01:00.0"   # runbook v8 A5
+
+
+NOISE_REASON = "INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise)"
+NOISE_LINE = "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment v9)"
+
+
+def noise_runs(series):
+    """Labels (<cost>/<stage>/<run>) of the run folders of a series (SERIES/<cost>/<stage>/<run>/) holding the
+    guard's guard.noise; every run of a series is read (no replacements), so every one is counted."""
+    got = []
+    for cost in sorted(os.listdir(series)) if os.path.isdir(series) else ():
+        for stage in ("g3", "g5", "c0"):
+            d = os.path.join(series, cost, stage)
+            if os.path.isdir(d):
+                got += [f"{cost}/{stage}/{r}" for r in sorted(os.listdir(d)) if os.path.lexists(os.path.join(d, r, "guard.noise"))]
+    return got
 
 
 class BadInput(Exception):
@@ -230,6 +253,8 @@ def run_invalid(run, cost, arm, kind="perf"):
             return f"{name} missing or unreadable"
         if gv not in ok:
             return f"{name} rc={gv}"
+    if os.path.lexists(os.path.join(run, "guard.noise")):   # amendment v9 (= PREREG-1 amendment 3), every kind of run
+        return NOISE_REASON
     for mark in ("GPU1_IN_VM", "guard.invalid", "DISTURBED"):
         if os.path.lexists(os.path.join(run, mark)) and (kind == "perf" or mark != "GPU1_IN_VM"):
             return f"marked {mark}"
@@ -551,7 +576,9 @@ def main(argv):
     else:
         cond = ("; GPU1 present/state per series: " + ", ".join(f"{os.path.basename(os.path.normpath(a))} {st['tag']}"
                                                               for a, st in zip(args, states)) + f", device {GPU0_PCI}")
-    what = "(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec + many + cond
+    noisy = [(os.path.basename(os.path.normpath(a)) + ":" if len(args) > 1 else "") + x for a in args for x in noise_runs(a)]
+    what = ("(single GPU, AFR off costs nothing within the margins) - " + ", ".join(parts) + rec + many + cond
+            + f"; INVALID-noise runs: {len(noisy)}")
     if stray:
         v, rc = f"NO VERDICT (single GPU) - not a pre-registered cost: {', '.join(stray)}", 2
     elif "FAIL" in every:
@@ -567,6 +594,7 @@ def main(argv):
         rc = 8
     else:
         print(f"Verdict: {v}")
+    print(f"{NOISE_LINE}: {len(noisy)}" + (f" ({', '.join(noisy)})" if noisy else ""))
     for series, st in zip(args, states):
         if len(args) > 1:
             print(f"# series {series}")

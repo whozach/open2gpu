@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # FAKE gpu-guard.sh for CPU tests of run_single_gpu.sh (the guard contract the runner expects: pre 0/1, post 0/2/3, watch 0/3,
 # guard.vm_running / guard.vm_running.post / guard.invalid). Behaviour from files in T: GPU_STOP, GAME, GPU1_IN_VM,
-# PRE_RC, POST_RC; guard.gpu_mode as the real guard writes it (single while GPU1_VM_ONLY or GPU1_IN_VM exists,
+# PRE_RC, POST_RC, NOISE (post writes guard.noise); guard.gpu_mode as the real guard writes it (single while GPU1_VM_ONLY or GPU1_IN_VM exists,
 # else pair), or the text of GPU_MODE, or none with NO_GPU_MODE. Touches no GPU.
 # SPDX-License-Identifier: MIT
 T=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +20,8 @@ case $mode in
        exit "$(cat "$T/PRE_RC" 2>/dev/null || echo 0)" ;;
   post) vm > "$dir/guard.vm_running.post"; rc=$(cat "$T/POST_RC" 2>/dev/null || echo 0)
         [ -e "$T/GAME" ] && { echo "game at the end" > "$dir/guard.invalid"; rc=3; }
+        # the real guard's noise class: NVIDIA flip-timeout lines in the kernel log -> guard.noise, rc unchanged
+        [ -e "$T/NOISE" ] && { echo "nvidia-modeset: ERROR: GPU:0: Flip event timeout on head 0" > "$dir/guard.noise"; echo "NOISE: see guard.noise"; }
         [ "$(vm)" != "$(cat "$dir/guard.vm_running")" ] && [ "${RUN_KIND:-}" = perf ] && echo "vm changed" > "$dir/guard.invalid"
         exit "$rc" ;;
   watch) pid=$3

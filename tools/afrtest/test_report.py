@@ -301,6 +301,14 @@ def gpu1_vm_marker(run_rel):  # the runner's mark: GPU1_IN_VM appeared while thi
     return f
 
 
+def noise_marker(run_rel, text="[  812.4] nvidia-modeset: ERROR: GPU:0: Flip event timeout on head 0\n"):
+    # the guard's file (amendment 3): NVIDIA display-engine flip-timeout lines from the run's kernel log
+    def f(root):
+        with open(f"{root}/{run_rel}/guard.noise", "w") as fh:
+            fh.write(text)
+    return f
+
+
 def patch_meta(run_rel, **kv):  # change (None = remove) keys of the bench's run-meta.json
     def f(root):
         p = f"{root}/{run_rel}/run-meta.json"
@@ -460,6 +468,29 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
     ("verdict: a GPU1_IN_VM run, replaced by a planned sixth pair",
      with_extra(build_pacer_claims, gpu1_vm_marker("repeat/6ms-afr-2-3-ema-r4")), {"repeats": 6}, [], 0,
      ["- 6ms r4: pair dropped (GPU1 was in a VM (GPU1_IN_VM))", VERDICT_OK], []),
+    # amendment 3: a run with guard.noise (NVIDIA flip-timeout lines in its kernel log) is INVALID-noise:
+    # excluded like any invalid run (uses up a replacement pair), and counted in the report and the verdict
+    ("verdict: a guard.noise run is INVALID-noise", with_extra(build_pacer_claims, noise_marker("repeat/12ms-afr-2-3-tick-r2")),
+     {}, [], 2, ["- 12ms r2: pair dropped (INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise))",
+                 "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 1 (12ms-afr-2-3-tick-r2)", "not enough valid pairs (12ms: 4 valid pairs (need 5)); INVALID-noise runs: 1"],
+     [VERDICT_OK]),
+    ("verdict: an INVALID-noise run, replaced by a planned sixth pair",
+     with_extra(build_split_claims, noise_marker("split/24ms-afr-1-1-r3")), {"repeats": 6}, [], 0,
+     ["- 24ms r3: pair dropped (INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise))", "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 1 (24ms-afr-1-1-r3)",
+      VERDICT_OK + " (PREREG-1, split series) - S1 at every cost; S2 at every cost; INVALID-noise runs: 1"], []),
+    ("verdict: an empty guard.noise still makes the run INVALID-noise",
+     with_extra(build_pacer_claims, noise_marker("repeat/6ms-afr-2-3-ema-r5", "")), {}, [], 2,
+     ["- 6ms r5: pair dropped (INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise))"], [VERDICT_OK]),
+    ("verdict: noise in a pair after the fifth valid pair is never read", with_extra(build_pacer_claims, noise_marker("repeat/24ms-afr-2-3-tick-r6")),
+     {"repeats": 6}, [], 0, ["Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 0", "; INVALID-noise runs: 0"], ["pair dropped", "24ms-afr-2-3-tick-r6"]),
+    ("verdict: noise in a pair that replaces a dropped pair is counted", with_extra(with_extra(build_pacer_claims,
+     noise_marker("repeat/24ms-afr-2-3-tick-r2")), noise_marker("repeat/24ms-afr-2-3-ema-r6")),
+     {"repeats": 7}, [], 0, ["Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 2 (24ms-afr-2-3-tick-r2, 24ms-afr-2-3-ema-r6)", "- 24ms r6: pair dropped (INVALID-noise", "; INVALID-noise runs: 2"], ["24ms r7: pair dropped"]),
+    ("verdict: noise in both runs of two pairs", with_extra(with_extra(with_extra(build_pacer_claims,
+     noise_marker("repeat/12ms-afr-2-3-tick-r1")), noise_marker("repeat/12ms-afr-2-3-ema-r1")), noise_marker("repeat/6ms-afr-2-3-ema-r2")),
+     {"repeats": 7}, [], 0, ["Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 3 (6ms-afr-2-3-ema-r2, 12ms-afr-2-3-ema-r1, 12ms-afr-2-3-tick-r1)", VERDICT_OK, "; INVALID-noise runs: 3"], []),
+    ("verdict: a clean series counts no noise", build_split_claims, {}, [], 0,
+     ["Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 0\n", "; INVALID-noise runs: 0"], ["INVALID-noise: NVIDIA", "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3): 0 ("]),
     ("verdict: run-meta gpu1_in_vm \"false\" (a string) is not false", with_extra(build_split_claims,
      patch_meta("split/24ms-afr-1-1-r1", gpu1_in_vm="false")), {}, [], 2, ["- 24ms r1: pair dropped (GPU1 was in a VM"], [VERDICT_OK]),
     ("verdict: run-meta gpu1_in_vm 0 is not false (fail closed)", with_extra(build_pacer_claims,

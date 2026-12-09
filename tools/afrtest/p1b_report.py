@@ -543,6 +543,7 @@ PREREG_RULES = {
     "guard_rc_missing": "invalid",             # amendment 2: no readable guard.rc = invalid
     "gpu1_in_vm": "invalid",                   # amendment 2: a run folder holding GPU1_IN_VM (or run-meta gpu1_in_vm) is invalid
     "gpu1_nvml": "invalid",                    # amendment 2: run-meta.json must record gpu1_interval_ms 0 (no NVML polling of GPU1)
+    "guard_noise": "invalid",                  # amendment 3: a run folder holding guard.noise is INVALID-noise (counted)
     "fixed_mode": "afr",
     "fixed_gpu_list": "gpu0,gpu1",
     "fixed_inflight": "2",
@@ -566,6 +567,15 @@ ARM_KEYS = {"pacer": ("pacer", "tick_hz", "tick_div", "tick_phase"), "split": ("
 def sign_p(k, n):
     """One-sided exact sign test: P(X >= k) for X ~ Binomial(n, 1/2)."""
     return sum(math.comb(n, i) for i in range(k, n + 1)) / 2 ** n
+
+
+NOISE_REASON = "INVALID-noise: NVIDIA flip-timeout lines in the kernel log (guard.noise)"
+NOISE_LINE = "Runs excluded as NVIDIA flip-timeout noise (guard.noise, amendment 3)"
+
+
+def noise_run(run):
+    """True if the guard left guard.noise in the run folder (any file or link of that name, even empty)."""
+    return os.path.lexists(os.path.join(run, "guard.noise"))
 
 
 def run_invalid(run, want, cost=None):
@@ -595,6 +605,10 @@ def run_invalid(run, want, cost=None):
             return "guard.rc missing or unreadable"
     if g is not None and g >= 2:
         return f"guard rc={g}"
+    # guard_noise: the guard found NVIDIA display-engine flip-timeout lines in the kernel log (guard.noise);
+    # not a GPU fault (its rc is unchanged), not a clean run
+    if PREREG_RULES["guard_noise"] == "invalid" and noise_run(run):
+        return NOISE_REASON
     try:
         meta = load(os.path.join(run, "run-meta.json"))
         meta_ok = isinstance(meta, dict)
@@ -763,8 +777,10 @@ def pair_config_differs(ra, rb, kind):
     return ""
 
 
-def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=False, kind=None):
-    """The first PAIRS valid (a, b) pairs of one cost in repeat order; invalid pairs are listed, not used."""
+def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=False, kind=None, noise=None):
+    """The first PAIRS valid (a, b) pairs of one cost in repeat order; invalid pairs are listed, not used.
+    noise: a list that gets the labels of the INVALID-noise runs of every pair examined (used or dropped;
+    pairs after the last one needed are never read, amendment 3)."""
     ra, rb = groups.get((cost, arm_a), {}), groups.get((cost, arm_b), {})
     got, dropped = [], 0
     for r in sorted(set(ra) | set(rb)):
@@ -777,6 +793,8 @@ def pairs_for(groups, cost, arm_a, arm_b, want_a, want_b, notes, hz, same_pacer=
             notes.append(f"{cost} r{r}: no pair ({arm_a if r not in ra else arm_b} missing)")
             dropped += 1
             continue
+        if noise is not None:
+            noise.extend(label(x) for x in (ra[r], rb[r]) if noise_run(x))
         why = run_invalid(ra[r], want_a, cost) or run_invalid(rb[r], want_b, cost)
         if not why and same_pacer and PREREG_RULES["config_check"] == "strict":
             pa = (load(os.path.join(ra[r], "app", "summary.json")).get("config") or {}).get("pacer")
@@ -832,7 +850,7 @@ def claim_groups(sub, rx):
 
 def report_claims(kind, outdir):
     """Pre-registered claims (docs/acceptance-criteria.md). Returns 0 complete, 2 incomplete."""
-    notes, rows, incomplete = [], [], []
+    notes, rows, incomplete, noisy = [], [], [], []
     sub, rx = CLAIM_SERIES[kind]
     groups = claim_groups(os.path.join(outdir, sub), rx)
     if kind == "pacer":
@@ -846,7 +864,7 @@ def report_claims(kind, outdir):
         # the display rate and the latency rail's tick period: the pre-registered tick rate, never read from a run
         hz = float(PREREG_RULES["fixed_tick_hz"])
         tick_ms = PREREG_NUMBERS["lat99_ticks"] * 1000.0 / hz
-        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz, same_pacer=kind == "split", kind=kind)
+        pairs = pairs_for(groups, cost, a_arm, b_arm, want_a, want_b, notes, hz, same_pacer=kind == "split", kind=kind, noise=noisy)
         if len(pairs) < PAIRS:
             incomplete.append(f"{cost}: {len(pairs)} valid pairs (need {PAIRS})")
             continue
@@ -900,6 +918,7 @@ def report_claims(kind, outdir):
         print("\nPairs not used (listed, never silently dropped):")
         for n in notes:
             print(f"- {n}")
+    print(f"\n{NOISE_LINE}: {len(noisy)}" + (f" ({', '.join(noisy)})" if noisy else ""))
     for nm in sorted({w for _, w, _, _ in rows if not w.startswith(("rail", "OPPOSITE"))}):
         costs = [c for c, w, ok, _ in rows if w == nm and ok]
         allc = len(costs) == len(COSTS)
@@ -908,7 +927,7 @@ def report_claims(kind, outdir):
                                       "NOT SUPPORTED (do not state it)"))
     v = 2 if incomplete else 0
     LAST_CLAIMS.clear()
-    LAST_CLAIMS.update(kind=kind, rows=rows, incomplete=incomplete, notes=notes)
+    LAST_CLAIMS.update(kind=kind, rows=rows, incomplete=incomplete, notes=notes, noise=len(noisy))
     print("\nVerdict: " + ("INCOMPLETE - not enough valid pairs, no claim may be made" if v else
                            "COMPLETE - the claims above are the result; nothing else may be claimed from this series"))
     return v
@@ -967,7 +986,8 @@ def report_verdict(outdir):
     res = dict(LAST_CLAIMS)
     if res.get("kind") != kind or res.get("incomplete"):
         why = "; ".join(res.get("incomplete") or ["the claims were not computed"])
-        print(f"\nVerdict: NO VERDICT ({PREREG}, {kind} series) - not enough valid pairs ({why})")
+        print(f"\nVerdict: NO VERDICT ({PREREG}, {kind} series) - not enough valid pairs ({why}); "
+              f"INVALID-noise runs: {res.get('noise', 0)}")
         return 2
     names = [w for _, w, _, _ in res["rows"] if not w.startswith(("rail", "OPPOSITE"))]
     names = sorted(set(names))
@@ -988,7 +1008,7 @@ def report_verdict(outdir):
     opposite = sorted({w[len("OPPOSITE of "):].split()[0] for _, w, ok, _ in res["rows"] if w.startswith("OPPOSITE") and ok})
     tail = f"; the OPPOSITE holds for {', '.join(opposite)} at some cost" if opposite else ""
     print(f"\nVerdict: {'CLAIMS SUPPORTED' if all_ok else 'NOT ALL CLAIMS SUPPORTED'} ({PREREG}, {kind} series) - "
-          + "; ".join(parts) + tail)
+          + "; ".join(parts) + tail + f"; INVALID-noise runs: {res['noise']}")
     return 0 if all_ok else 1
 
 

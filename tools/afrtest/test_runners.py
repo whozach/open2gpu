@@ -88,6 +88,8 @@ GUARD = '''#!/usr/bin/env bash
 echo "$(date +%s.%N | cut -c1-14) guard $1 GUARD_NVML=${GUARD_NVML:-unset} GUARD_NVML_GAP=${GUARD_NVML_GAP:-unset}" >> "$O2G_TEST_LOG"
 mkdir -p "$2"
 if [ "${GUARD_NVML:-1}" != 0 ]; then nvidia-smi --query-gpu=index,pci.bus_id,name --format=csv,noheader > /dev/null; fi
+# the guard's noise class (O2G_FAKE_NOISE=1): flip-timeout lines -> guard.noise, rc unchanged
+if [ "$1" = post ] && [ "${O2G_FAKE_NOISE:-0}" = 1 ]; then echo "nvidia-modeset: ERROR: GPU:0: Flip event timeout on head 0" > "$2/guard.noise"; fi
 exit 0
 '''
 
@@ -472,6 +474,9 @@ MUTANTS = [  # run_p1b_common.sh: name, original (exactly once), replacement
     ("flag's larger max_age_s used", '[ "$ma" -ge "$lim" ] || lim=$ma', 'lim=$ma'),
     ("future flag accepted", '[ $((now - ce)) -ge 0 ] || { echo "$f is dated in the future"; return; }', ':'),
     ("non-numeric created_epoch accepted", "case $ce in ''|*[!0-9]*) echo", "case $ce in '') echo"),
+    ("an INVALID-noise run stops the series", 'if [ -e "$1/guard.noise" ]; then echo "note: INVALID-noise',
+     'if [ -e "$1/guard.noise" ]; then echo STOP; exit 3; echo "note: INVALID-noise'),
+    ("INVALID-noise not noted", 'if [ -e "$1/guard.noise" ]; then echo "note: INVALID-noise', 'if false; then echo "note: INVALID-noise'),
     ("idle-flag.sh refusal ignored", 'check-pair 2>&1) || { echo "idle-flag.sh check-pair: $out"; return; }', 'check-pair 2>&1) || true'),
     ("single-GPU flag check asked", '"$t/tools/idle-flag.sh" check-pair', '"$t/tools/idle-flag.sh" check'),
     ("pair-refuse.sh refusal ignored", '    || { echo "pair-refuse.sh (PAIR_STAGE=full): $out"; return; }', '    || true'),
@@ -543,6 +548,13 @@ run probe single --gpu gpu1 --steps 10 --frames 20 --warmup 2
         P1 = ["bash", one]
         F5 = ["bash", os.path.join(RROOT, "tools", "afrtest", "run_f5.sh")]
         pair_tests(e, tmp, P1, F5)
+        # PREREG-1 amendment 3: guard.noise after every run: noted, kept, the series goes on (also in --mutants-only)
+        noise_out = os.path.join(tmp, "out", "f5-noise")
+        e.reset()
+        r = e.run(F5 + [noise_out], {"SPLITS": "1:1", "O2G_FAKE_NOISE": "1"})
+        kept = sorted(os.path.relpath(dp, noise_out) for dp, dn, fn in os.walk(noise_out) if "guard.noise" in fn)
+        check(r.rc == 0 and len(r.bench_runs) == 9 and len(kept) == 9 and r.out.count("note: INVALID-noise during ") == 9
+              and "STOP" not in r.out, f"run_f5.sh with guard.noise after every run: 9 runs, 9 notes, files kept; {r.describe()}")
         if PAIR_ONLY:
             print(f"runners (pair gate only): {CHECKS} checks, {FAIL} failed")
             return 1 if FAIL else 0

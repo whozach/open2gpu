@@ -407,6 +407,19 @@ def tests(sim):
         rc = b.run("--cost", "12ms", "--stage", "g3")
         check(rc == 0 and len(b.afr()) == 10 and open(os.path.join(b.series, "12ms/g3/r10/guard.post.rc")).read()
               == "guard rc=2\n", f"guard post rc 2 (correctable AER): guard.post.rc, the series goes on (exit {rc})")
+        # PREREG-SINGLE amendment v9: guard.noise (NVIDIA flip-timeout lines) = INVALID-noise, the series goes on
+        b = box()
+        b.touch("NOISE")
+        rc = b.run("--cost", "12ms", "--stage", "g3")
+        noisy = [n for n in range(1, 11) if os.path.exists(os.path.join(b.series, f"12ms/g3/r{n:02d}/guard.noise"))]
+        check(rc == 0 and len(b.afr()) == 10 and len(noisy) == 10 and b.out.count(" INVALID-noise (1 NVIDIA flip-timeout") == 10
+              and "STOP" not in b.out, f"guard.noise after every run: noted, kept, the series goes on (exit {rc})")
+        b = box()
+        b.touch("NOISE")
+        rc = b.run("--cost", "24ms", "--stage", "c0")
+        check(rc == 0 and len([c for c in b.afr()]) > 0 and "STOP" not in b.out and " INVALID-noise (" in b.out
+              and os.path.exists(os.path.join(b.series, "24ms/c0/r01-a/guard.noise")),
+              f"guard.noise in a C0' series: noted, kept, the series goes on (exit {rc})")
         b = box()
         b.touch("AFR_RC", "1")
         rc = b.run("--cost", "12ms", "--stage", "g3")
@@ -472,6 +485,10 @@ MUTANTS = [  # run_single_gpu.sh: name, original (exactly once), replacement
     ("no watch", 'env "${GUARDW[@]}" "$T/tools/gpu-guard.sh" watch "$run" "$pid"', "true"),
     ("guard post rc 3 goes on", 'if [ "$prc" -ge 3 ]; then', 'if [ "$prc" -ge 4 ]; then'),
     ("invalid run goes on", 'if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then', "if false; then"),
+    ("an INVALID-noise run stops the series", 'if [ -e "$run/guard.noise" ] || [ -L "$run/guard.noise" ]; then echo "note:', 'if [ -e "$run/guard.noise" ] || [ -L "$run/guard.noise" ]; then echo "STOP"; exit 3; echo "note:'),
+    ("INVALID-noise not noted", 'if [ -e "$run/guard.noise" ] || [ -L "$run/guard.noise" ]; then echo "note:', 'if false; then echo "note:'),
+    ("guard.noise removed by the runner", '  if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then echo "STOP: $s/$n marked invalid',
+     '  rm -f "$run/guard.noise"\n  if [ -e "$run/guard.invalid" ] || [ "$wrc" = 3 ]; then echo "STOP: $s/$n marked invalid'),
     ("failed run goes on", 'if [ "$arc" != 0 ]; then echo "FAILED', 'if false; then echo "FAILED'),
     ("no timeout", '[ $((SECONDS - start)) -ge "$RUN_TIMEOUT_S" ]', "false"),
     ("stuck run waited for", 'then stuck=1; break; fi', "then :; fi"),
