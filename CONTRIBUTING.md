@@ -35,6 +35,7 @@ tools/ci/include-check.sh g++ build/afrtest           # includes: each file alon
 (cd tools/app && python3 -m unittest test.test_app test.test_backend)
 (cd tools/bench && python3 -m unittest discover -s tests -t .)
 tools/ci/win-cross-check.sh <llvm-mingw>/bin [wine]  # Windows cross build of the core (docs/portability.md)
+tools/ci/win-layer-check.sh <llvm-mingw>/bin         # Windows link check of the Vulkan layer DLL
 ```
 
 The matrix builds each variant into `build/matrix/<variant>`; the sanitizer

@@ -1,0 +1,13 @@
+; SPDX-License-Identifier: MIT
+; Open2GPU layer, Windows build: the only symbols the DLL exports. The same
+; list as exports.map (tools/ci/win-layer-check.sh compares them).
+LIBRARY VkLayer_open2gpu_afr
+EXPORTS
+    vkNegotiateLoaderLayerInterfaceVersion
+    o2gAfrLayerContentInfo
+    o2gAfrLayerCounters
+    o2gAfrLayerDeviceInfo
+    o2gAfrLayerDumpJson
+    o2gAfrLayerFrameInfo
+    o2gAfrLayerInstanceInfo
+    o2gAfrLayerRouteHistory

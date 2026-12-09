@@ -60,7 +60,10 @@ set_target_properties(VkLayer_open2gpu_afr PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
 target_compile_options(VkLayer_open2gpu_afr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-if(NOT WIN32)
+if(WIN32)
+  # the export list (the same as src/exports.map; tools/ci/win-layer-check.sh)
+  target_sources(VkLayer_open2gpu_afr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/exports.def)
+else()
   # Every symbol resolved at link time, except under a Clang sanitizer: Clang
   # leaves the sanitizer runtime out of shared libraries (the program that
   # loads the layer brings it).
@@ -120,6 +123,36 @@ if(BUILD_TESTING)
   add_dependencies(layer_steps_realtwin_test o2g_layer_realtwin_test)
   add_test(NAME layer_steps_realtwin COMMAND layer_steps_realtwin_test)
 
+  # Test only: the layer built with the Windows GPU hand-off (the stub of
+  # src/sem_handoff.h, O2G_LAYER_HANDOFF_FORCE_WIN32) on Linux, so the fake
+  # loader and driver show that it keeps routing off. Not installed.
+  add_library(o2g_layer_win32_handoff_test SHARED ${O2G_LAYER_SOURCES})
+  target_include_directories(o2g_layer_win32_handoff_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR} ${O2G_GEN_DIR})
+  add_dependencies(o2g_layer_win32_handoff_test o2g_source_commit)
+  target_compile_definitions(o2g_layer_win32_handoff_test PRIVATE O2G_LINK_NO_CORE O2G_LAYER_HANDOFF_FORCE_WIN32)
+  target_link_libraries(o2g_layer_win32_handoff_test PRIVATE Threads::Threads)
+  set_target_properties(o2g_layer_win32_handoff_test PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_compile_options(o2g_layer_win32_handoff_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  add_executable(layer_steps_win32_handoff_test tests/layer_steps_test.cpp)
+  target_include_directories(layer_steps_win32_handoff_test PRIVATE src tests ${VULKAN_HEADERS_DIR})
+  target_compile_definitions(layer_steps_win32_handoff_test PRIVATE O2G_STEPS_WIN32_HANDOFF
+    O2G_LAYER_PATH="$<TARGET_FILE:o2g_layer_win32_handoff_test>")
+  target_compile_options(layer_steps_win32_handoff_test PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_libraries(layer_steps_win32_handoff_test PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(layer_steps_win32_handoff_test o2g_layer_win32_handoff_test)
+  add_test(NAME layer_steps_win32_handoff COMMAND layer_steps_win32_handoff_test)
+
+  # The GPU hand-off seam (src/sem_handoff.h) for both backends: no Vulkan driver.
+  foreach(v sync_fd win32)
+    add_executable(handoff_test_${v} tests/handoff_test.cpp)
+    target_include_directories(handoff_test_${v} PRIVATE src ${VULKAN_HEADERS_DIR})
+    target_compile_options(handoff_test_${v} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+    if(v STREQUAL "win32")
+      target_compile_definitions(handoff_test_${v} PRIVATE O2G_LAYER_HANDOFF_FORCE_WIN32)
+    endif()
+    add_test(NAME layer_handoff_${v} COMMAND handoff_test_${v})
+  endforeach()
+
   # Pure logic (gate, routing, swapchain book, twin plan): no Vulkan at all.
   add_executable(layer_logic_test tests/layer_logic_test.cpp ${O2G_CORE_DIR}/afr/logical_owners.cpp)
   target_include_directories(layer_logic_test PRIVATE src ${O2G_CORE_DIR} ${VULKAN_HEADERS_DIR})
@@ -141,7 +174,9 @@ if(BUILD_TESTING)
             $<TARGET_FILE:loader_load_test> $<TARGET_FILE:o2g_fake_icd> $<TARGET_FILE:layer_logic_test>
             $<TARGET_FILE:layer_steps_test> $<TARGET_FILE:submit_plan_test> $<TARGET_FILE:o2g_layer_probe>
             $<TARGET_FILE:probe_logic_test> $<TARGET_FILE:layer_probe_test>
-            $<TARGET_FILE:o2g_layer_realtwin_test> $<TARGET_FILE:layer_steps_realtwin_test>)
+            $<TARGET_FILE:o2g_layer_realtwin_test> $<TARGET_FILE:layer_steps_realtwin_test>
+            $<TARGET_FILE:o2g_layer_win32_handoff_test> $<TARGET_FILE:layer_steps_win32_handoff_test>
+            $<TARGET_FILE:handoff_test_sync_fd> $<TARGET_FILE:handoff_test_win32>)
 
   # The system Vulkan loader with a fake driver and this layer only, in a
   # sandbox without GPU device nodes (tests/run_loader_test.sh).

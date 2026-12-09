@@ -165,6 +165,10 @@ syntax-checks the Vulkan parts and afrtest, and, with a Wine binary, runs the
 tests headless with graphics DLLs disabled, the Python ring reader on rings
 the Windows writer made, and the wait jitter table
 ([portability.md](portability.md)).
+`tools/ci/win-layer-check.sh <llvm-mingw>/bin` cross-builds the Vulkan layer
+as `VkLayer_open2gpu_afr.dll` and checks the link: every symbol resolved, the
+exports equal to `layer/src/exports.map` and `exports.def`, only system DLLs
+imported (no Vulkan loader, no NVML), no warnings. Nothing loads the DLL.
 
 Under a sanitizer the memory rules (soak, frame log) measure the live heap
 from the sanitizer's allocator instead of RSS, because RSS there includes the

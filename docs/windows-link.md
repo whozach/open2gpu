@@ -17,7 +17,7 @@ host memory) and `gpu_monitor` (NVML and link state), plus `link_health`
 |---|---|---|---|
 | Pinned host memory (`frame_link`'s ring, `paired_alloc`'s host heap) | `mmap(MAP_ANONYMOUS \| MAP_POPULATE)`, imported with `VK_EXT_external_memory_host` | `VirtualAlloc`, every page touched; `VirtualLock` only if a driver wants it, after raising the working-set minimum | **done**: `core/platform/host_memory.h`; both users switched. Tested on Linux and under Wine |
 | Hand-off between the GPUs (`frame_link`) | sync_fd: the copy-out's semaphore exported, imported on GPU0, GPU0 waits on the GPU | no GPU-side hand-off between two different GPUs is allowed by the spec (below); the CPU-wait worker instead | **already there**: `SyncMode::CpuWait`, chosen by itself where sync_fd is missing |
-| Hand-offs in the layer (`layer/`) | sync_fd for every cross-GPU wait of the game's submits, and for the link | the same limit: a CPU wait per cross-GPU dependency | **design only** (below) |
+| Hand-offs in the layer (`layer/`) | sync_fd for every cross-GPU wait of the game's submits, and for the link | the same limit: a CPU wait per cross-GPU dependency | **seam built, Windows side a stub**: `layer/src/sem_handoff.h` keeps routing off on Windows; the CPU-wait path is design only (below) |
 | NVML (`gpu_monitor`) | `dlopen("libnvidia-ml.so.1")` | `nvml.dll`: the system folder (current drivers), then the NVSMI folder of older ones; never the current or program folder | **done**: `core/platform/dynlib.h`, `defaultNvmlLibraries()`. Tested against a fake NVML DLL under Wine |
 | Link generation and width | sysfs: `current_link_*` of the port above the GPU, `max_link_*` of the GPU capped by the port's | NVML: `nvmlDeviceGetCurrPcieLinkGeneration/Width`, `...MaxPcieLink...` | **done**: `Nvml::link()`; `GpuMonitor` uses it where sysfs has no answer |
 | PCIe error counters (AER), the stop rule | sysfs `aer_dev_*` of the GPU and of the port above it | no user-mode AER source; replacements below | **partly done**: `link_health` (sysfs on Linux, NVML replay counter on Windows); event log reading is design only |
@@ -83,6 +83,23 @@ outside the layer's submit lock. On Windows the layer would need:
    layer, or the layer drives the copy-in itself).
 
 Both cost a thread wake-up per crossing and add latency; neither is built.
+
+What is built is the seam: `layer/src/sem_handoff.h` holds the hand-off per
+platform (`kHandoffBackend`: `SyncFd` on Linux, `Win32` on Windows). The
+layer asks it which extension the twin requests, which handle type its
+hand-off semaphores are exported with, whether the two GPUs can hand off at
+all (`handoffBlocker`), and to do a hand-off (`handOff`). The Windows backend
+is a stub: `handoffBlocker` always answers "no GPU-side hand-off between two
+GPUs on Windows (every Win32 semaphore handle type needs the same deviceUUID
+on both sides; the Windows hand-off is a stub)", so a Windows build of the
+layer stays off and the game runs on GPU0 as without it, and `handOff` calls
+nothing. `handoff_test_sync_fd` and `handoff_test_win32` test both backends'
+answers and the sync_fd hand-off's calls on stand-in commands;
+`layer_steps_win32_handoff_test` runs the layer built with the Windows choice
+(`O2G_LAYER_HANDOFF_FORCE_WIN32`, test only) on the fake loader and driver:
+routing off with that note, the game's submissions byte for byte as with no
+layer, no semaphore fd command called. `tools/ci/win-layer-check.sh` links the
+Windows DLL. The CPU-wait backend (points 1 and 2) would replace the stub.
 Native Windows games use D3D, not Vulkan, so the layer only reaches Vulkan
 games there; the DXVK path runs under Wine on Linux and keeps sync_fd.
 

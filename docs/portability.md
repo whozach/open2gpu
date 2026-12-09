@@ -11,6 +11,7 @@ GPU). The DXVK build is a separate tree and runs inside Wine on Linux today
 ```sh
 tools/ci/win-cross-check.sh <llvm-mingw>/bin                # build only
 tools/ci/win-cross-check.sh <llvm-mingw>/bin <path-to-wine>  # build and run the CPU tests under Wine
+tools/ci/win-layer-check.sh <llvm-mingw>/bin                # link check of the Vulkan layer DLL
 ```
 
 The script cross-builds the core parts without Vulkan, seven CPU test
@@ -32,12 +33,17 @@ Result (llvm-mingw 20261202, clang 23):
 | `vk/` (instance, device, resources), `afr/cpu_transport`, `link/keep_alive`, afrtest `main.cpp` | compile (syntax check with the Vulkan headers, in the script; not linked, no Vulkan loader in the cross build) | - |
 | `link/gpu_monitor`, `link/link_health` | builds, 0 warnings | `o2g_link_health_unit` against a fake NVML DLL: all pass ([windows-link.md](windows-link.md)) |
 | `link/frame_link`, `link/paired_alloc`, `link/link_device`, `link/present`, `link/teardown` | compile (syntax check with the Vulkan headers); host memory through `platform/host_memory` | - |
+| the Vulkan layer (`layer/`, with `link/frame_link`, `link/link_device`, `vk/check`, `metrics/submit_trace`, `platform/clock`, `platform/host_memory`) | `VkLayer_open2gpu_afr.dll` links (`win-layer-check.sh`): 0 warnings, every symbol resolved, exports exactly the eight names of `layer/src/exports.map` (through `layer/src/exports.def`), imports only `KERNEL32.dll` and the C runtime (no `vulkan-1.dll`, no NVML), C++ runtime linked in. The GPU hand-off is the Windows stub (`layer/src/sem_handoff.h`): routing stays off ([windows-link.md](windows-link.md#the-hand-off-between-two-gpus)) | not loaded (no Vulkan loader under the CPU-only rules) |
 
 Fixed while checking (small, tested on Linux and under Wine): a test used
 `std::llabs` without `<cstdlib>`; the pacing study used `M_PI`, which is not
 standard C++; the test memory probe read `/proc` only and gave 0 on Windows (it
 now reads the working set, about 12 MB in the soak, +0 KiB over 10 simulated
-minutes); `clock_gettime` needs `-pthread` with mingw (winpthreads).
+minutes); `clock_gettime` needs `-pthread` with mingw (winpthreads). For the
+layer: its log file is opened with `O_NOINHERIT | O_BINARY` on Windows (there
+is no `O_CLOEXEC`), and its exports come from `exports.def` instead of
+`__declspec(dllexport)`, which would be added to `vk_layer.h`'s own declaration
+of `vkNegotiateLoaderLayerInterfaceVersion`.
 
 ## The platform layer
 

@@ -1441,6 +1441,37 @@ void checkJsonDump(const RouteRun& r) {
     CHECK(jsonHas(r.jsonAfter, "counters", "lastTeardown", "\"" + r.lastTeardown + "\""));
 }
 
+// The layer built with the Windows hand-off (O2G_LAYER_HANDOFF_FORCE_WIN32, the
+// stub of src/sem_handoff.h) on the fake driver: the twin is made, routing
+// stays off with the stub's reason, and the game's submissions reach the
+// driver as they are, as with no layer.
+void testWin32Handoff() {
+    const int frames = 12;
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+        gTest = "win32 hand-off stub: routing off, seed " + std::to_string(seed);
+        gOpt = {};
+        gOpt.seed = seed;
+        gOpt.rich = true;
+        setEnv(nullptr, nullptr);
+        play(false, "Game", frames);
+        auto refSubmits = E.submitLog;
+        RouteRun r = runRoute(frames);
+        checkClean(r);
+        CHECK(r.info.routeState == 0 && contains(r.info.routeNote, "off: no GPU-side hand-off between two GPUs on Windows"));
+        if (r.info.routeState != 0) std::fprintf(stderr, "  note: %s (state %u)\n", r.info.routeNote, r.info.routeState);
+        CHECK(histIs(r.hist, 0, 0, 0, 0));
+        CHECK(r.driverHooks);
+        CHECK(r.submits == refSubmits);  // byte for byte
+        CHECK(r.info.routedGpu0 == 0 && r.info.routedGpu1 == 0 && r.info.twinCmdBuffers == 0 && r.info.handoffs == 0);
+        checkStrict(r, frames, 0);
+        // the twin exists; the fake driver has no VK_KHR_external_semaphore_win32, so the twin does not ask for it
+        // and the game's device gets no order queue
+        CHECK(contains(r.v.driverLog, "CreateDevice P1 ext=[VK_KHR_swapchain,VK_EXT_external_memory_host]"));
+        CHECK(!contains(r.v.driverLog, "external_semaphore_fd]") && !contains(r.v.driverLog, "GetDeviceQueue D0 0 1 -> Q100"));
+        CHECK(!contains(r.v.driverLog, "GetSemaphoreFdKHR") && !contains(r.v.driverLog, "ImportSemaphoreFdKHR"));
+    }
+}
+
 void testPresentPath() {
     const int frames = 12;
     const std::string kTeardown = "drain link, presenter, link objects, quiet (none), KeepAlive (none), routing, twin";
@@ -2536,6 +2567,11 @@ int main() {
 #ifdef O2G_STEPS_REAL_TWIN
     testRealTwinGate();
     std::printf("layer_steps_realtwin_test: %d checks, %d failed\n", gChecks, gFailed);
+    return gFailed ? 1 : 0;
+#endif
+#ifdef O2G_STEPS_WIN32_HANDOFF
+    testWin32Handoff();
+    std::printf("layer_steps_win32_handoff_test: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
 #endif
     testLogLines();  // first: its counts are process-wide

@@ -31,9 +31,14 @@ inline const std::vector<std::string>& linkRequiredExtensions() {
     static const std::vector<std::string> v = {"VK_EXT_external_memory_host"};
     return v;
 }
-// Used when present, not needed (the link falls back to a CPU wait).
+// Used when present, not needed (the link falls back to a CPU wait): the GPU
+// hand-off's extension, handoffExtension(kHandoffBackend) of sem_handoff.h.
 inline const std::vector<std::string>& linkOptionalExtensions() {
+#if defined(_WIN32) || defined(O2G_LAYER_HANDOFF_FORCE_WIN32)
+    static const std::vector<std::string> v = {"VK_KHR_external_semaphore_win32"};
+#else
     static const std::vector<std::string> v = {"VK_KHR_external_semaphore_fd"};
+#endif
     return v;
 }
 

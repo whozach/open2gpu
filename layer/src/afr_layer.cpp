@@ -35,6 +35,7 @@
 #include "platform/host_memory.h"
 #include "vk/check.h"
 #include "routing.h"
+#include "sem_handoff.h"
 #include "submit_plan.h"
 #include "twin_content.h"
 #include "frame_track.h"
@@ -68,7 +69,10 @@
 #include <vector>
 
 #if defined(_WIN32)
-#define O2G_LAYER_EXPORT extern "C" __declspec(dllexport)
+// Exported through src/exports.def (the same list as src/exports.map): a
+// dllexport here would be added to vk_layer.h's own declaration of
+// vkNegotiateLoaderLayerInterfaceVersion.
+#define O2G_LAYER_EXPORT extern "C"
 #else
 #define O2G_LAYER_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
@@ -357,7 +361,12 @@ const char* openLogFile() {
     if (!path || !*path) return "unset";
     std::lock_guard lk(gLogFileLock);
     if (gLogFd >= 0) return "opened";
+#if defined(_WIN32)
+    // not inherited by child processes, no CRLF translation
+    gLogFd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOINHERIT | O_BINARY, 0644);
+#else
     gLogFd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+#endif
     return gLogFd >= 0 ? "opened" : "failed";
 }
 
@@ -979,10 +988,9 @@ bool planOrderQueue(const InstanceState& inst, VkPhysicalDevice pd, const VkDevi
         rt.note = "off: the game's device does not enable timeline semaphores";
         return false;
     }
-    bool fd = false;
-    for (const std::string& e : d.twin.requested) fd |= e == VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
-    if (!fd) {
-        rt.note = "off: VK_KHR_external_semaphore_fd is not on both GPUs";
+    const std::string noHandoff = handoffBlocker(kHandoffBackend, d.twin.requested);
+    if (!noHandoff.empty()) {
+        rt.note = "off: " + noHandoff;
         return false;
     }
     if (!ci->queueCreateInfoCount || !inst.next.GetPhysicalDeviceQueueFamilyProperties) {
@@ -1017,18 +1025,18 @@ bool planOrderQueue(const InstanceState& inst, VkPhysicalDevice pd, const VkDevi
     return false;
 }
 
-VkSemaphore makeSemaphore(const DeviceDispatch& dd, VkDevice dev, bool timeline, bool syncFdExport) {
+VkSemaphore makeSemaphore(const DeviceDispatch& dd, VkDevice dev, bool timeline, bool handoffExport) {
     VkSemaphoreTypeCreateInfo type{};
     type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkExportSemaphoreCreateInfo exp{};
     exp.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
-    exp.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    exp.handleTypes = handoffHandleType(kHandoffBackend);
     VkSemaphoreCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     if (timeline)
         ci.pNext = &type;
-    else if (syncFdExport)
+    else if (handoffExport)
         ci.pNext = &exp;
     VkSemaphore s = VK_NULL_HANDLE;
     if (dd.CreateSemaphore(dev, &ci, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
@@ -1038,7 +1046,7 @@ VkSemaphore makeSemaphore(const DeviceDispatch& dd, VkDevice dev, bool timeline,
 
 // A hand-off semaphore from `p`; one still waited is reused only once
 // `counter` (on the same device) reached its value.
-VkSemaphore takeSemaphore(const DeviceDispatch& dd, VkDevice dev, SemPool& p, bool syncFdExport, VkSemaphore counter) {
+VkSemaphore takeSemaphore(const DeviceDispatch& dd, VkDevice dev, SemPool& p, bool handoffExport, VkSemaphore counter) {
     if (!p.busy.empty() && counter) {
         uint64_t v = 0;
         if (dd.GetSemaphoreCounterValue(dev, counter, &v) == VK_SUCCESS)
@@ -1052,7 +1060,7 @@ VkSemaphore takeSemaphore(const DeviceDispatch& dd, VkDevice dev, SemPool& p, bo
         p.free.pop_back();
         return s;
     }
-    VkSemaphore s = makeSemaphore(dd, dev, false, syncFdExport);
+    VkSemaphore s = makeSemaphore(dd, dev, false, handoffExport);
     if (s) p.all.push_back(s);
     return s;
 }
@@ -1107,25 +1115,7 @@ H fromH64(uint64_t v) {
         return static_cast<H>(v);
 }
 
-// Export the sync_fd of `src` (signal submitted) and import it into `dst`.
-bool handOff(const DeviceDispatch& from, VkDevice fromDev, VkSemaphore src, const DeviceDispatch& to, VkDevice toDev,
-             VkSemaphore dst) {
-    VkSemaphoreGetFdInfoKHR gi{};
-    gi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
-    gi.semaphore = src;
-    gi.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-    int fd = -1;
-    if (from.GetSemaphoreFdKHR(fromDev, &gi, &fd) != VK_SUCCESS) return false;
-    VkImportSemaphoreFdInfoKHR ii{};
-    ii.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR;
-    ii.semaphore = dst;
-    ii.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
-    ii.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-    ii.fd = fd;  // -1 means "already signalled", valid for sync_fd
-    if (to.ImportSemaphoreFdKHR(toDev, &ii) == VK_SUCCESS) return true;  // the import owns the fd
-    if (fd >= 0) close(fd);
-    return false;
-}
+// handOff(): the GPU hand-off of a semaphore payload, per platform (src/sem_handoff.h).
 
 // ---- present path: core/link's FrameLink (src/image_link.h) -----------------------
 // One link per swapchain, sized for its images. GPU1 side: the twin's queue;

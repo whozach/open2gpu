@@ -641,6 +641,19 @@ implementation, `FrameLinkAdapter`, which drives core/link's `FrameLink`
 - `tests/check_deps.sh`: `ldd` of the layer, the fake driver and the test
   programs (the probe's too) shows no Vulkan loader or GPU driver library;
   the layer exports exactly its eight symbols and imports no `vk*` symbol.
+- `handoff_test_sync_fd`, `handoff_test_win32` (`tests/handoff_test.cpp`,
+  the second built with `O2G_LAYER_HANDOFF_FORCE_WIN32`): the GPU hand-off
+  seam `src/sem_handoff.h` on both backends: the extension, the export handle
+  type, why a backend cannot hand off (the Windows stub always says why), and
+  the sync_fd hand-off's calls on stand-in commands (one export, one temporary
+  import that owns the fd; a failed import closes the fd once, -1 is never
+  closed, a failed export imports nothing).
+- `layer_steps_win32_handoff_test` (the same source as the steps test, built
+  with `O2G_STEPS_WIN32_HANDOFF` against the test-only
+  `o2g_layer_win32_handoff_test` library, the layer with the Windows
+  hand-off): the twin is made, routing stays off with the stub's note, and
+  the game's submissions reach the fake driver byte for byte as with no layer
+  (docs/windows-link.md).
 - `layer_steps_realtwin_test` (the same source, built with
   `O2G_STEPS_REAL_TWIN` against the test-only `o2g_layer_realtwin_test`
   library): on a real-vendor fake GPU every switch of `src/real_twin_gate.h`
