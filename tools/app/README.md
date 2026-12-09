@@ -25,6 +25,8 @@ tools/app/open2gpu run <profile> [--wait]   # launch without the window; an open
 Needs Python 3.11+ and PySide6 (tested with 6.12; Arch: `pyside6`), plus `gamescope` for hidden runs. GPU data
 comes from the bench runner's NVML sampler (`tools/bench/o2gbench/nvml.py`), so keep `tools/bench`
 next to `tools/app`.
+CI tests on one newer Python; `test/test_min_python.py` reads the app's and the bench's code and fails
+on anything Python 3.11 cannot run (newer syntax or standard-library names).
 
 ## Install (current user)
 
