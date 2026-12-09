@@ -53,6 +53,7 @@ add_test(NAME afrtest_claim_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tes
 add_test(NAME d3d11smoke_gpu1_vm COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_gpu1_vm.py)
 add_test(NAME d3d10smoke_static COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_d3d10smoke.py)
 add_test(NAME d3d12smoke_static COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../d3d11smoke/test_d3d12smoke.py)
+add_test(NAME layer_registry_win COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../../layer/tests/test_layer_registry.py)
 add_test(NAME dxvk_titles_win_run COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../dxvk-titles/test_win_run.py)
 set_tests_properties(afrtest_claim_pins PROPERTIES TIMEOUT 900)
 add_test(NAME afrtest_single_runner_pins COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner_pins.py)

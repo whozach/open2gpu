@@ -13,7 +13,7 @@ Open2GPU is several pieces, and each one has different needs:
 |---|---|---|
 | Desktop app (`tools/app`) | Python and PySide6, drawn by Qt's software renderer | Python 3.11+, PySide6, read access to sysfs, NVML (`libnvidia-ml.so.1`, part of the host driver) for live GPU load, permission to start games and their processes |
 | Render build | A modified DXVK: Windows DLLs (`d3d11.dll`, `dxgi.dll`) | Copied or linked into the game's Wine or Proton setup (next to the game's `.exe`, or into the prefix). Packaging only has to put the files somewhere the app can find them. |
-| Native Vulkan layer (planned, P5) | An implicit Vulkan layer: a `.so` plus a JSON manifest | The Vulkan loader must find the manifest in a layer folder (for example `/usr/share/vulkan/implicit_layer.d`, or the same folder under `~/.local/share`). Inside a sandbox it must be inside that sandbox. |
+| Native Vulkan layer (planned, P5) | An implicit Vulkan layer: a `.so` plus a JSON manifest (on Windows a `.dll`, see [below](#the-vulkan-layers-file-names-and-registration-linux-and-windows)) | The Vulkan loader must find the manifest in a layer folder (for example `/usr/share/vulkan/implicit_layer.d`, or the same folder under `~/.local/share`). Inside a sandbox it must be inside that sandbox. On Windows it finds it through the registry. |
 | Helpers | gamescope (hidden runs), Wine or Proton | They come from the system or from Steam; Open2GPU does not ship them |
 | GPU access | Both GPUs, through the host NVIDIA driver | `/dev/nvidia*` and `/dev/dri/*`, and the user-space driver libraries that exactly match the kernel module |
 
@@ -133,6 +133,64 @@ file was made, and starting it through FUSE or `--appimage-extract-and-run` is u
 "thin": it needs the host's Python 3.11+ and PySide6. A self-contained image (Python and PySide6's own Qt
 inside) needs a PySide6 wheel and a relocatable Python. Neither is on this machine offline, so that is a
 later step, and its size is not measured.
+
+## The Vulkan layer's file names and registration (Linux and Windows)
+
+The layer has one name, `VK_LAYER_OPEN2GPU_afr`, and one switch, `OPEN2GPU_AFR=1` (off by
+default; `DISABLE_OPEN2GPU_AFR=1` turns it off), on both systems. Only the library's file name
+and the way the Vulkan loader finds the manifest differ.
+
+| | Linux | Windows |
+|---|---|---|
+| Library file | `libVkLayer_open2gpu_afr.so` | `VkLayer_open2gpu_afr.dll` (no `lib`) |
+| Manifest | `layer/VkLayer_open2gpu_afr.json`, format 1.0.0 | made from the Linux one by `layer/windows/layer_registry.py`: format 1.2.1, plus `library_arch` |
+| `library_path` | bare file name: the loader opens it through the library search path, so a package puts the `.so` in a library folder (or writes an absolute path) | `.\VkLayer_open2gpu_afr.dll`: relative to the manifest's own folder (a bare name would be searched on the system path) |
+| How the loader finds the manifest | a file in an `implicit_layer.d` folder (`/usr/share/vulkan/...`, `~/.local/share/vulkan/...`) | a registry value: name = the manifest's absolute path, data = DWORD 0 |
+| 32-bit programs | not built yet; a 32-bit `.so` would need its own manifest file name in the same folder [unverified] | own folder `<dir>\32\` with a 32-bit DLL and `library_arch` "32", registered under `WOW6432Node` |
+
+**Build name on Windows.** With a MinGW toolchain (GCC or llvm-mingw's clang), CMake puts a `lib`
+prefix on shared libraries (its `Platform/Windows-GNU.cmake`; MSVC and clang-cl add none), so the
+current target (`add_library(VkLayer_open2gpu_afr SHARED ...)`, no `PREFIX` set) would build
+`libVkLayer_open2gpu_afr.dll`. A Windows build must set `PREFIX ""` on that target (`if(WIN32)`)
+or the manifests' `library_path` will not match. The layer has not been built for Windows yet; the
+source already exports its entry points with `__declspec(dllexport)` on `_WIN32`.
+
+**Registry keys** (Khronos Vulkan-Loader, `docs/LoaderLayerInterface.md`, "Windows Layer
+Discovery"):
+
+| Programs | Key, under `HKEY_LOCAL_MACHINE` or `HKEY_CURRENT_USER` |
+|---|---|
+| 64-bit | `SOFTWARE\Khronos\Vulkan\ImplicitLayers` |
+| 32-bit on 64-bit Windows | `SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers` |
+
+`HKEY_LOCAL_MACHINE` needs administrator rights and covers every user. `HKEY_CURRENT_USER` needs
+none, but the loader skips it for programs that run as administrator. When `VK_IMPLICIT_LAYER_PATH`
+is set, the loader uses it instead of the registry (ignored for programs that run as
+administrator).
+
+**The script** `layer/windows/layer_registry.py` (Python 3.11+, standard library only):
+
+```
+layer_registry.py install   --dir "C:\Program Files\Open2GPU\layer" [--scope user|machine] [--arch 64|32|both] [--apply]
+layer_registry.py uninstall --dir "C:\Program Files\Open2GPU\layer" [--scope user|machine] [--arch 64|32|both] [--apply]
+layer_registry.py show
+```
+
+- Without `--apply` it only prints the plan: the manifest text and every registry value it would
+  set or delete. Nothing is written. This is the default.
+- With `--apply` it writes on Windows only (exit 3 elsewhere). It first checks that every DLL is
+  in place; if one is missing it writes nothing (exit 2). `--dir` must be an absolute path with a
+  drive or a share (exit 2 otherwise).
+- It opens the keys in the 64-bit registry view, so the `WOW6432Node` value lands where 32-bit
+  programs look, whichever Python (32- or 64-bit) runs the script.
+- `uninstall` deletes only its own two values and the manifests it wrote. It never deletes a key,
+  another program's value, or the DLLs. `show` only reads.
+
+Status: tested on Linux only, with a fake registry and a fake file system
+(`layer/tests/test_layer_registry.py`: the dry run makes no write call; the exact values
+with `--apply`; refusals; uninstall; and, from the script's syntax tree, every write sits in one
+function that `main()` reaches only after the dry-run branch has returned). It has never run on
+Windows, and no registry has been written.
 
 ## Recommendation
 
