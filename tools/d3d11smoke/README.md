@@ -35,9 +35,34 @@ SMOKE_API=d3d10 WINE=... WINEPREFIX=... DXVK_DLLS=<dxvk>/out/win64/bin ./run-win
 It has never run yet. Until a D3D10 run has passed the hash check on one GPU, D3D10 runs leave `O2G_AFR`
 unset. `test_d3d10smoke.py` checks the source against d3d11smoke and the built exes' imports (CPU only).
 
+## D3D12 variant (d3d12smoke)
+
+`d3d12smoke.cpp` is the same test through Direct3D 12, for the VKD3D-Proton fork (P4): `D3D12CreateDevice`
+on the chosen DXGI adapter, one direct queue, two frame slots (each with its own command allocator and
+list; a slot's fence is waited for before it is reused) and one command list per frame, a root signature
+with a root constant buffer view, an upload buffer that stays mapped (each frame writes its own 256-byte
+slice), a fence signal after every frame, timestamp queries, a readback of the last frame. Shaders are
+compiled as `vs_5_0` / `ps_5_0`; the image and every hash are the same as d3d11smoke's. Options as above
+(`--swapchain`, `--history`, `--ramp`, `--hash-csv`). With `--swapchain` every frame is presented: the
+fork counts frames and chooses owners at `Present`, so only that mode exercises its routing (offscreen
+frames are never presented). Windows exe only (`bin/d3d12smoke.exe`, `bin/d3d12smoke32.exe`). D3D12
+games present through DXVK's DXGI under Proton, so the run needs DXVK's `dxgi.dll` plus VKD3D-Proton's
+`d3d12.dll` and `d3d12core.dll`:
+```sh
+SMOKE_API=d3d12 WINE=... WINEPREFIX=... DXVK_DLLS=<dxvk>/out/win64/bin \
+  VKD3D_DLLS=<vkd3d-o2g>/build.win64/libs ./run-wine.sh --swapchain --frames 300
+```
+`VKD3D_DLLS` is a folder with both DLLs, or the fork's `build.win64/libs` (with `d3d12/` and
+`d3d12core/`). The runner sets `VKD3D_CONFIG` with `no_descriptor_heap` (as `../d3d12run/vkd3d-env.sh`
+does for real games), `VKD3D_DEBUG=info` and the log `$RUN_DIR/vkd3d.log`, and writes
+`$RUN_DIR/vkd3d-info.txt` after the run. It has never run yet; until a D3D12 run has passed the hash
+check on one GPU, D3D12 runs leave `O2G_AFR` unset. `test_d3d12smoke.py` checks the source and the built
+exes' imports (CPU only). There is no 32-bit build of the fork yet, so the win32 exe has no fork DLLs to run with.
+
 **Dry run** (`RUN_DRY=1`, any API): `run-wine.sh` applies the same refusals as a real run, with the same
 exit codes (`GPU_STOP` / `GPU1_IN_VM`: 6; `GPU1_VM_ONLY` with `O2G_AFR`: 2), then prints the exe and DLLs
-it would copy (with sha256), `WINEDLLOVERRIDES`, `DXVK_CONFIG`, the `O2G_*` variables and the command.
+it would copy (with sha256), `WINEDLLOVERRIDES`, `DXVK_CONFIG` (with `SMOKE_API=d3d12` also `VKD3D_CONFIG`,
+`VKD3D_DEBUG` and the vkd3d log), the `O2G_*` variables and the command.
 It creates, copies and starts nothing; exit 1 when the exe or a DLL is missing.
 
 ## Run

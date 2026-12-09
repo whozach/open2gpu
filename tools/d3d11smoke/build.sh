@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Build d3d11smoke (and its Direct3D 10 variant d3d10smoke, Windows exe only).
+# Build d3d11smoke (and its Direct3D 10 and 12 variants d3d10smoke and d3d12smoke, Windows exe only).
 #   Windows exe : needs a mingw-w64 C++ compiler (x86_64-w64-mingw32-g++ on PATH,
-#                 e.g. llvm-mingw unpacked in a user folder). win64 / win32 build both programs.
+#                 e.g. llvm-mingw unpacked in a user folder). win64 / win32 build all three programs.
 #   Linux native: needs a DXVK-native install; set DXVK_NATIVE_PREFIX to it
 #                 (the folder that has include/dxvk and lib/).
 # Output goes to ./bin (gitignored). Usage: ./build.sh [win64|win32|native|all]
@@ -21,6 +21,9 @@ if [[ "$what" == win64 || "$what" == all ]]; then
     "$cxx" -std=c++17 -O2 -Wall -static -o "$out/d3d10smoke.exe" "$here/d3d10smoke.cpp" \
       -ld3d10 -ldxgi -luuid
     echo "built $out/d3d10smoke.exe"
+    "$cxx" -std=c++17 -O2 -Wall -static -o "$out/d3d12smoke.exe" "$here/d3d12smoke.cpp" \
+      -ld3d12 -ldxgi -luuid
+    echo "built $out/d3d12smoke.exe"
   else
     echo "skip win64: $cxx not found" >&2
   fi
@@ -35,6 +38,9 @@ if [[ "$what" == win32 || "$what" == all ]]; then
     "$cxx32" -std=c++17 -O2 -Wall -static -o "$out/d3d10smoke32.exe" "$here/d3d10smoke.cpp" \
       -ld3d10 -ldxgi -luuid
     echo "built $out/d3d10smoke32.exe"
+    "$cxx32" -std=c++17 -O2 -Wall -static -o "$out/d3d12smoke32.exe" "$here/d3d12smoke.cpp" \
+      -ld3d12 -ldxgi -luuid
+    echo "built $out/d3d12smoke32.exe"
   else
     echo "skip win32: $cxx32 not found" >&2
   fi

@@ -11,7 +11,9 @@ GPU1_VM_ONLY: the fork gets its place (plain one-GPU mode); O2G_AFR, the afr/bro
 bench runs other than gpu0/cpu-off are refused with exit 2 before anything starts. bench-afr: GPU_SAMPLING
 (none default: --no-nvml; gpu0; 5|2|1 through sampling_gate), never nvidia-smi.
 dxvk-info.sh: dxvk-info.txt after every run-wine.sh run (DXVK version, fork marker, descriptor heap/buffer, binding model, DXVK_CONFIG).
-run-wine.sh SMOKE_API=d3d10: d3d10smoke.exe with d3d10core, d3d11 and dxgi overridden; other APIs refused. RUN_DRY=1:
+run-wine.sh SMOKE_API=d3d10: d3d10smoke.exe with d3d10core, d3d11 and dxgi overridden; SMOKE_API=d3d12: d3d12smoke.exe
+with DXVK's dxgi and VKD3D-Proton's d3d12 + d3d12core (VKD3D_DLLS, flat or build layout), VKD3D_CONFIG with
+no_descriptor_heap, the vkd3d log in the run folder, vkd3d-info.txt after the run; other APIs refused. RUN_DRY=1:
 the same refusals with the same exit codes, then the plan only (nothing created, copied or started).
 
   tools/d3d11smoke/test_gpu1_vm.py            the checks
@@ -29,7 +31,7 @@ FILES = ("run-wine.sh", "afr-check.sh", "bench-afr.sh", "gpu1-vm.sh", "check-has
 
 WINE = r'''#!/usr/bin/env bash
 # fake wine: "$0 ./d3d11smoke.exe args..."
-echo "$(date +%s.%N) wine vmfile=${O2G_GPU1_IN_VM_FILE:-unset} vmonly=${O2G_GPU1_VM_ONLY_FILE:-unset} afr=${O2G_AFR:-unset} $* dllov=${WINEDLLOVERRIDES:-unset}" >> "$T_LOG"
+echo "$(date +%s.%N) wine vmfile=${O2G_GPU1_IN_VM_FILE:-unset} vmonly=${O2G_GPU1_VM_ONLY_FILE:-unset} afr=${O2G_AFR:-unset} $* vkd3d=${VKD3D_CONFIG:-unset} vkd3dlog=${VKD3D_LOG_FILE:-unset} dllov=${WINEDLLOVERRIDES:-unset}" >> "$T_LOG"
 echo $$ > "$T_DIR/wine.pid"
 [[ -n ${O2G_FRAMES_CSV:-} ]] && printf 'frame,present_ns,gpu\n0,1,0\n' > "$O2G_FRAMES_CSV"
 if [[ ${T_TOUCH_VM:-} == 1 ]]; then : > "$T_VM"; sleep 30; fi
@@ -95,6 +97,19 @@ class Env:
         write(os.path.join(self.smoke, "bin", "d3d11smoke.exe"), "fake exe\n", 0o644)
         write(os.path.join(self.smoke, "bin", "d3d10smoke.exe"), "fake d3d10 exe\n", 0o644)
         write(os.path.join(self.smoke, "bin", "d3d10smoke32.exe"), "fake d3d10 exe 32\n", 0o644)
+        write(os.path.join(self.smoke, "bin", "d3d12smoke.exe"), "fake d3d12 exe\n", 0o644)
+        write(os.path.join(self.smoke, "bin", "d3d12smoke32.exe"), "fake d3d12 exe 32\n", 0o644)
+        os.makedirs(os.path.join(base, "d3d12run"))
+        for g in ("vkd3d-env.sh", "vkd3d-info.sh"):
+            shutil.copy2(os.path.join(HERE, "..", "d3d12run", g), os.path.join(base, "d3d12run"))
+        # VKD3D-Proton DLLs: the fork's build layout (libs/d3d12/, libs/d3d12core/) and a flat folder
+        self.vkbuild = os.path.join(base, "vkbuild", "libs")
+        self.vkflat = os.path.join(base, "vkflat")
+        os.makedirs(self.vkflat)
+        for d in ("d3d12", "d3d12core"):
+            os.makedirs(os.path.join(self.vkbuild, d))
+            write(os.path.join(self.vkbuild, d, d + ".dll"), "build " + d, 0o644)
+            write(os.path.join(self.vkflat, d + ".dll"), "flat " + d, 0o644)
         os.makedirs(os.path.join(base, "bench"))
         os.makedirs(os.path.join(base, "afrtest"))
         shutil.copy2(os.path.join(HERE, "..", "afrtest", "sampling_gate.sh"), os.path.join(base, "afrtest"))
@@ -160,7 +175,7 @@ class Env:
 
 
 def has(calls, word):
-    return [c for c in calls if c.split()[1] == word]
+    return [c for c in calls if c.split()[1:2] == [word]]
 
 
 def checks(src):
@@ -234,9 +249,9 @@ def checks(src):
         check(rc == 1 and "MISSING " + os.path.join(e.dlls, "d3d10core.dll") in out and not calls and not os.path.exists(rd10),
               f"run-wine dry (d3d10): a missing d3d10core.dll: exit 1, named (rc {rc})")
         os.rename(os.path.join(e.dlls, "x.dll"), os.path.join(e.dlls, "d3d10core.dll"))
-        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd10, "SMOKE_API": "d3d12"})
-        check(rc == 2 and not calls and not os.path.exists(rd10) and "SMOKE_API=d3d12 is not d3d11 or d3d10" in out,
-              f"run-wine: SMOKE_API=d3d12 refused, nothing started (rc {rc})")
+        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd10, "SMOKE_API": "d3d9"})
+        check(rc == 2 and not calls and not os.path.exists(rd10) and "SMOKE_API=d3d9 is not d3d11, d3d10 or d3d12" in out,
+              f"run-wine: SMOKE_API=d3d9 refused, nothing started (rc {rc})")
         rc, out, calls, _ = e.run("run-wine.sh", ["--frames", "3"], {"RUN_DIR": rd10, "SMOKE_API": "d3d10"})
         w = has(calls, "wine")
         got = sorted(os.listdir(rd10)) if os.path.isdir(rd10) else []
@@ -248,6 +263,71 @@ def checks(src):
               and open(os.path.join(rd10, "d3d10smoke.exe")).read() == "fake d3d10 exe\n",
               f"run-wine (d3d10): exe and the three DLLs copied, dxvk-info.txt written ({got})")
         shutil.rmtree(rd10, ignore_errors=True)
+        check(" vkd3d=unset vkd3dlog=unset " in w[0] if w else False,
+              "run-wine (d3d10): no VKD3D_* variables outside SMOKE_API=d3d12")
+
+        # SMOKE_API=d3d12 (the D3D12 variant, VKD3D-Proton fork + DXVK dxgi)
+        rd12 = os.path.join(tmp, "rw12")
+        d12 = {"RUN_DIR": rd12, "SMOKE_API": "d3d12", "VKD3D_DLLS": e.vkbuild}
+        rc, out, calls, _ = e.run("run-wine.sh", ["--swapchain", "--frames", "3"], dict(d12, RUN_DRY="1"))
+        copies = [l.split()[1] for l in out.splitlines() if l.startswith("copy ") and "sha256=" in l]
+        check(rc == 0 and not calls and not os.path.exists(rd12),
+              f"run-wine dry (d3d12): exit 0, no wine/gamescope, no run folder (rc {rc}, calls {len(calls)})")
+        check(copies == [os.path.join(e.smoke, "bin", "d3d12smoke.exe"), os.path.join(e.dlls, "dxgi.dll"),
+                         os.path.join(e.vkbuild, "d3d12", "d3d12.dll"), os.path.join(e.vkbuild, "d3d12core", "d3d12core.dll")],
+              f"run-wine dry (d3d12): d3d12smoke.exe, DXVK dxgi.dll, d3d12.dll and d3d12core.dll from the build layout ({copies})")
+        check("WINEDLLOVERRIDES=dxgi,d3d12,d3d12core=n;mscoree=d;mshtml=d;winemenubuilder.exe=d" in out.splitlines(),
+              "run-wine dry (d3d12): overrides name dxgi, d3d12, d3d12core")
+        check(f"VKD3D_CONFIG=no_descriptor_heap VKD3D_DEBUG=info VKD3D_LOG_FILE={rd12}/vkd3d.log" in out.splitlines()
+              and "vkd3d-info.sh vkd3d.log d3d12core.dll" in out and "./d3d12smoke.exe --swapchain --frames 3" in out,
+              "run-wine dry (d3d12): vkd3d heap path off, info log in the run folder, vkd3d-info after, the command")
+        rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1", VKD3D_CONFIG="force_static_cbv;no_descriptor_heap"))
+        check(rc == 0 and "VKD3D_CONFIG=force_static_cbv;no_descriptor_heap VKD3D_DEBUG=info" in out,
+              f"run-wine dry (d3d12): a VKD3D_CONFIG that already has no_descriptor_heap is kept as it is (rc {rc})")
+        rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1", VKD3D_DLLS=e.vkflat))
+        copies = [l.split()[1] for l in out.splitlines() if l.startswith("copy ") and "sha256=" in l]
+        check(rc == 0 and copies[2:] == [os.path.join(e.vkflat, "d3d12.dll"), os.path.join(e.vkflat, "d3d12core.dll")],
+              f"run-wine dry (d3d12): a flat VKD3D_DLLS folder works too ({copies[2:]})")
+        rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd12, "SMOKE_API": "d3d12", "RUN_DRY": "1"})
+        check(rc != 0 and not calls and not os.path.exists(rd12) and "set VKD3D_DLLS" in out and "DRY RUN" not in out,
+              f"run-wine dry (d3d12): VKD3D_DLLS unset: refused, nothing listed (rc {rc})")
+        os.rename(os.path.join(e.vkbuild, "d3d12core", "d3d12core.dll"), os.path.join(e.vkbuild, "d3d12core", "x.dll"))
+        rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1"))
+        check(rc == 1 and "MISSING " + os.path.join(e.vkbuild, "d3d12core.dll") in out and not calls,
+              f"run-wine dry (d3d12): a missing d3d12core.dll: exit 1, named (rc {rc})")
+        os.rename(os.path.join(e.vkbuild, "d3d12core", "x.dll"), os.path.join(e.vkbuild, "d3d12core", "d3d12core.dll"))
+        rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1", SMOKE_ARCH="win32"))
+        copies = [os.path.basename(l.split()[1]) for l in out.splitlines() if l.startswith("copy ") and "sha256=" in l]
+        check(rc == 0 and copies[:1] == ["d3d12smoke32.exe"], f"run-wine dry (d3d12, win32): the 32-bit exe ({copies[:1]})")
+        for what, kw in (("GPU1_IN_VM", {"vm": True}), ("GPU_STOP", {"stop": True})):
+            e.reset(**kw)
+            rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1"))
+            check(rc == 6 and not calls and "DRY RUN" not in out and not os.path.exists(rd12),
+                  f"run-wine dry (d3d12): {what} refuses as a real run would (exit 6, no plan) (rc {rc})")
+        e.reset(vmonly=True)
+        rc, out, calls, _ = e.run("run-wine.sh", [], dict(d12, RUN_DRY="1", O2G_AFR="afr"))
+        check(rc == 2 and not calls and "DRY RUN" not in out,
+              f"run-wine dry (d3d12): GPU1_VM_ONLY + O2G_AFR=afr refused (exit 2) (rc {rc})")
+        e.reset()
+        rc, out, calls, _ = e.run("run-wine.sh", ["--swapchain", "--frames", "3"], d12)
+        w = has(calls, "wine")
+        got = sorted(os.listdir(rd12)) if os.path.isdir(rd12) else []
+        check(rc == 0 and len(w) == 1 and " ./d3d12smoke.exe --swapchain --frames 3 " in w[0]
+              and w[0].endswith("dllov=dxgi,d3d12,d3d12core=n;mscoree=d;mshtml=d;winemenubuilder.exe=d")
+              and "d3d12smoke exit=0" in out,
+              f"run-wine (d3d12, fake wine): runs ./d3d12smoke.exe with dxgi,d3d12,d3d12core=n (rc {rc})")
+        check(f" vkd3d=no_descriptor_heap vkd3dlog={rd12}/vkd3d.log " in (w[0] if w else ""),
+              "run-wine (d3d12): the program gets VKD3D_CONFIG=no_descriptor_heap and the run folder's vkd3d.log")
+        rd_read = lambda n: open(os.path.join(rd12, n)).read() if os.path.exists(os.path.join(rd12, n)) else ""
+        check({"d3d12smoke.exe", "dxgi.dll", "d3d12.dll", "d3d12core.dll", "vkd3d-config.txt", "vkd3d-info.txt"} <= set(got)
+              and rd_read("d3d12.dll") == "build d3d12" and rd_read("d3d12core.dll") == "build d3d12core"
+              and rd_read("dxgi.dll") == "x dxgi.dll",
+              f"run-wine (d3d12): exe, DXVK dxgi and the fork's d3d12 + d3d12core copied by name ({got})")
+        info = rd_read("vkd3d-info.txt")
+        check("no_heap_flag=yes" in info.splitlines() and "vkd3d_config=no_descriptor_heap" in info.splitlines()
+              and "descriptor_path=unknown" in info.splitlines(),
+              "run-wine (d3d12): vkd3d-info.txt written after the run (fake run: no log, path unknown, flag recorded)")
+        shutil.rmtree(rd12, ignore_errors=True)
         rc, out, calls, _ = e.run("run-wine.sh", [], {"RUN_DIR": rd}, places=False)
         check(rc == 0 and len(has(calls, "wine")) == 1 and "GPU1_IN_VM not checked" in out,
               f"run-wine: no place known: runs with a note (rc {rc})")
@@ -455,14 +535,23 @@ MUTANTS = [
     ("bench-afr.sh", 'env "$@" "$bench" run "${SAMPLING_ARGS[@]}" --label', 'env "$@" "$bench" run --label'),
     ("bench-afr.sh", 'if [[ ${#done_runs[@]} -ge 2 ]]; then "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"; fi',
      '[[ ${#done_runs[@]} -ge 2 ]] && "$bench" compare "${done_runs[@]}" | tee "$out/compare.txt"'),
-    ("run-wine.sh", 'bash "\'"$here"\'/dxvk-info.sh" . > dxvk-info.txt 2>&1;', ':;'),
+    ("run-wine.sh", 'bash "\'"$here"\'/dxvk-info.sh" . > dxvk-info.txt 2>&1\n', ':\n'),
     ("run-wine.sh", '  d3d10) SMOKE_PROG=d3d10smoke; dlls=(d3d10core.dll d3d11.dll dxgi.dll) ;;', '  d3d10) SMOKE_PROG=d3d10smoke; dlls=(d3d11.dll dxgi.dll) ;;'),
     ("run-wine.sh", '  d3d10) SMOKE_PROG=d3d10smoke;', '  d3d10) SMOKE_PROG=d3d11smoke;'),
-    ("run-wine.sh", '  *) echo "REFUSED: SMOKE_API=$SMOKE_API is not d3d11 or d3d10. Nothing started." >&2; exit 2 ;;', '  *) SMOKE_PROG=d3d11smoke; dlls=(d3d11.dll dxgi.dll) ;;'),
+    ("run-wine.sh", '  *) echo "REFUSED: SMOKE_API=$SMOKE_API is not d3d11, d3d10 or d3d12. Nothing started." >&2; exit 2 ;;', '  *) SMOKE_PROG=d3d11smoke; dlls=(d3d11.dll dxgi.dll) ;;'),
+    ("run-wine.sh", '  d3d12) SMOKE_PROG=d3d12smoke; dlls=(dxgi.dll) ;;', '  d3d12) SMOKE_PROG=d3d12smoke; dlls=() ;;'),
+    ("run-wine.sh", '  d3d12) SMOKE_PROG=d3d12smoke;', '  d3d12) SMOKE_PROG=d3d11smoke;'),
+    ("run-wine.sh", '    if [[ -f $VKD3D_DLLS/${d%.dll}/$d && ! -f $VKD3D_DLLS/$d ]]; then', '    if false; then'),
+    ("run-wine.sh", '    dlls+=("$d")\n', ''),
+    ("run-wine.sh", '  : "${VKD3D_DLLS:?', '  : "${VKD3D_DLLS-'),
+    ("run-wine.sh", 'if [[ $SMOKE_PROG == d3d12smoke ]]; then vkd3d_run_env "$run"; fi', ':'),
+    ("run-wine.sh", '    if [ "$SMOKE_PROG" = d3d12smoke ]; then bash', '    if false; then bash'),
+    ("run-wine.sh", '    echo "VKD3D_CONFIG=$(vkd3d_config_with_no_heap "${VKD3D_CONFIG-}") VKD3D_DEBUG', '    echo "VKD3D_CONFIG=${VKD3D_CONFIG-} VKD3D_DEBUG'),
+    ("run-wine.sh", '  [[ $SMOKE_PROG == d3d12smoke ]] && echo "then: vkd3d-info.sh', '  false && echo "then: vkd3d-info.sh'),
     ("run-wine.sh", '  exit "$miss"\nfi', '  exit 0\nfi'),
     ("run-wine.sh", 'if [[ ${RUN_DRY:-0} == 1 ]]; then', 'if false; then'),
     ("run-wine.sh", 'export WINEDLLOVERRIDES="$ovr=n;', 'export WINEDLLOVERRIDES="d3d11,dxgi=n;'),
-    ("run-wine.sh", 'cp "${dlls[@]/#/$DXVK_DLLS/}" "$run/"', 'cp "$DXVK_DLLS/d3d11.dll" "$DXVK_DLLS/dxgi.dll" "$run/"'),
+    ("run-wine.sh", 'for i in "${!srcs[@]}"; do cp "${srcs[i]}" "$run/${dlls[i]}"; done', 'cp "${dlls[@]/#/$DXVK_DLLS/}" "$run/"'),
     ("run-wine.sh", 'sh -c \'"$0" "./$SMOKE_PROG.exe" "$@";', 'sh -c \'"$0" ./d3d11smoke.exe "$@";'),
     ("run-wine.sh", 'echo "DXVK_CONFIG=${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"', 'echo "DXVK_CONFIG=${DXVK_CONFIG-}"'),
     ("dxvk-info.sh", "| tr -d '\\r' ", ""),

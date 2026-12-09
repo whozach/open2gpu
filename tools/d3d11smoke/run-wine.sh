@@ -9,9 +9,18 @@
 #   WINE=<path to wine binary>      e.g. ".../Proton - Experimental/files/bin/wine"
 #   WINEPREFIX=<private prefix>     created with `wineboot -i` beforehand
 #   DXVK_DLLS=<folder with d3d11.dll dxgi.dll>  (our build's out/win64/bin; SMOKE_API=d3d10 also d3d10core.dll)
-#   SMOKE_API=d3d11 (default) | d3d10  d3d10: bin/d3d10smoke(32).exe with d3d10core.dll, d3d11.dll and dxgi.dll
+#   SMOKE_API=d3d11 (default) | d3d10 | d3d12
+#                                   d3d10: bin/d3d10smoke(32).exe with d3d10core.dll, d3d11.dll and dxgi.dll
 #                                   (DXVK's D3D10 creates its device through its D3D11; Wine's own
 #                                   d3d10.dll calls d3d10core), logs to d3d10smoke_d3d11.log
+#                                   d3d12: bin/d3d12smoke(32).exe with VKD3D-Proton's d3d12.dll and
+#                                   d3d12core.dll (VKD3D_DLLS) and DXVK's dxgi.dll (D3D12 games present
+#                                   through DXVK's DXGI, as under Proton); VKD3D_CONFIG gets
+#                                   no_descriptor_heap, VKD3D_DEBUG=info, the log goes to $RUN_DIR/vkd3d.log
+#                                   (../d3d12run/vkd3d-env.sh), and after the run $RUN_DIR/vkd3d-info.txt
+#                                   says which vkd3d-proton ran on which descriptor path
+#   VKD3D_DLLS=<folder>             SMOKE_API=d3d12 only: d3d12.dll and d3d12core.dll in it, or in its
+#                                   d3d12/ and d3d12core/ subfolders (the fork's build.win64/libs)
 #   RUN_DRY=1                       dry run: the gates below are applied as for a real run (same exit
 #                                   codes), then the plan is printed (exe, DLLs with sha256, overrides,
 #                                   DXVK and O2G_* variables, the command): nothing is created, copied
@@ -46,8 +55,18 @@ run="${RUN_DIR:-$here/bin/run-wine}"
 case "${SMOKE_API:-d3d11}" in
   d3d11) SMOKE_PROG=d3d11smoke; dlls=(d3d11.dll dxgi.dll) ;;
   d3d10) SMOKE_PROG=d3d10smoke; dlls=(d3d10core.dll d3d11.dll dxgi.dll) ;;
-  *) echo "REFUSED: SMOKE_API=$SMOKE_API is not d3d11 or d3d10. Nothing started." >&2; exit 2 ;;
+  d3d12) SMOKE_PROG=d3d12smoke; dlls=(dxgi.dll) ;;
+  *) echo "REFUSED: SMOKE_API=$SMOKE_API is not d3d11, d3d10 or d3d12. Nothing started." >&2; exit 2 ;;
 esac
+srcs=("${dlls[@]/#/$DXVK_DLLS/}")
+if [[ $SMOKE_PROG == d3d12smoke ]]; then
+  : "${VKD3D_DLLS:?set VKD3D_DLLS (SMOKE_API=d3d12: the folder with the VKD3D-Proton d3d12.dll and d3d12core.dll)}"
+  for d in d3d12.dll d3d12core.dll; do
+    if [[ -f $VKD3D_DLLS/${d%.dll}/$d && ! -f $VKD3D_DLLS/$d ]]; then srcs+=("$VKD3D_DLLS/${d%.dll}/$d"); else srcs+=("$VKD3D_DLLS/$d"); fi
+    dlls+=("$d")
+  done
+  source "$here/../d3d12run/vkd3d-env.sh"
+fi
 export SMOKE_PROG
 # SMOKE_ARCH=win32: the 32-bit exe (bin/<prog>32.exe) with 32-bit DLLs.
 if [[ "${SMOKE_ARCH:-win64}" == win32 ]]; then exe="$here/bin/${SMOKE_PROG}32.exe"; vkarch=i386-windows
@@ -66,24 +85,28 @@ if [[ ${RUN_DRY:-0} == 1 ]]; then
   miss=0
   echo "DRY RUN: nothing created, copied or started (the gates above passed)"
   echo "api=${SMOKE_API:-d3d11} arch=${SMOKE_ARCH:-win64} run_dir=$run (not created)"
-  for f in "$exe" "${dlls[@]/#/$DXVK_DLLS/}"; do
+  for f in "$exe" "${srcs[@]}"; do
     if [[ -f $f ]]; then echo "copy $f sha256=$(sha256sum "$f" | cut -c1-16)"; else echo "MISSING $f"; miss=1; fi
   done
   [[ -d $vkd3d ]] && echo "copy $vkd3d/libvkd3d*.dll"
   echo "WINEDLLOVERRIDES=$ovr=n;mscoree=d;mshtml=d;winemenubuilder.exe=d"
   echo "DXVK_CONFIG=${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"
   echo "DXVK_LOG_PATH=$run DXVK_LOG_LEVEL=${DXVK_LOG_LEVEL:-info}"
+  if [[ $SMOKE_PROG == d3d12smoke ]]; then
+    echo "VKD3D_CONFIG=$(vkd3d_config_with_no_heap "${VKD3D_CONFIG-}") VKD3D_DEBUG=${VKD3D_DEBUG:-info} VKD3D_LOG_FILE=$run/vkd3d.log"
+  fi
   [[ -n ${GPU_PCI:-} ]] && echo "DRI_PRIME=$GPU_PCI MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1"
   env | grep -E '^O2G_' | sort || true
   [[ -n ${O2G_AFR:-} ]] || echo "O2G_AFR not set (no two-GPU mode)"
   echo "would run: timeout -k 5 ${RUN_TIMEOUT:-90} nice -n 10 gamescope --backend headless -W ${gs%x*} -H ${gs#*x} -- $WINE ./$SMOKE_PROG.exe $*"
   echo "then: $wineserver -k; dxvk-info.sh . > $run/dxvk-info.txt"
+  [[ $SMOKE_PROG == d3d12smoke ]] && echo "then: vkd3d-info.sh vkd3d.log d3d12core.dll > $run/vkd3d-info.txt"
   exit "$miss"
 fi
 mkdir -p "$run"
 rm -f "$run/GPU1_IN_VM.stopped"
 cp "$exe" "$run/$SMOKE_PROG.exe"
-cp "${dlls[@]/#/$DXVK_DLLS/}" "$run/"
+for i in "${!srcs[@]}"; do cp "${srcs[i]}" "$run/${dlls[i]}"; done
 if [[ -d "$vkd3d" ]]; then cp "$vkd3d"/libvkd3d*.dll "$run/"; fi
 
 export WINEPREFIX
@@ -94,6 +117,8 @@ export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"
 # Descriptor heaps off unless the caller sets DXVK_CONFIG (also to ""): stock DXVK and the fork then
 # use the same descriptor model on every GPU (team rule 2026-12-07; recorded in dxvk-info.txt).
 export DXVK_CONFIG="${DXVK_CONFIG-dxvk.enableDescriptorHeap = False}"
+# D3D12: VKD3D-Proton's descriptor heap path off too, info log in the run folder (vkd3d-env.sh).
+if [[ $SMOKE_PROG == d3d12smoke ]]; then vkd3d_run_env "$run"; fi
 if [[ -n "${GPU_PCI:-}" ]]; then
   export DRI_PRIME="$GPU_PCI" MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1
 fi
@@ -130,6 +155,8 @@ fi
 exec env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 "${RUN_TIMEOUT:-90}" nice -n 10 \
   gamescope --backend headless -W "${gs%x*}" -H "${gs#*x}" -- \
   sh -c '"$0" "./$SMOKE_PROG.exe" "$@"; rc=$?; echo "$SMOKE_PROG exit=$rc"; "'"$wineserver"'" -k
-    bash "'"$here"'/dxvk-info.sh" . > dxvk-info.txt 2>&1; exit $rc' "$WINE" "$@"
+    bash "'"$here"'/dxvk-info.sh" . > dxvk-info.txt 2>&1
+    if [ "$SMOKE_PROG" = d3d12smoke ]; then bash "'"$here"'/../d3d12run/vkd3d-info.sh" vkd3d.log d3d12core.dll > vkd3d-info.txt 2>&1; fi
+    exit $rc' "$WINE" "$@"
 # Note: gamescope 3.17 can segfault while shutting down the headless session;
-# trust the "d3d11smoke exit=N" (d3d10smoke exit=N) line, not the script's exit code.
+# trust the "d3d11smoke exit=N" (d3d10smoke / d3d12smoke exit=N) line, not the script's exit code.
