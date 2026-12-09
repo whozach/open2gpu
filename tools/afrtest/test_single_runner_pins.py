@@ -48,7 +48,7 @@ def plan(repo, tmp, cost, stage, env_extra=None, tag=""):
         f.write("00000000-0000-4000-8000-00000000a11a\n")
     with open(os.path.join(t, "GPU1_TOUCH_OK"), "w") as f:
         f.write("boot_id=00000000-0000-4000-8000-00000000a11a\n")
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "O2G_TESTING": t, "O2G_SLOT_OWNER": "gauge", "O2G_LAYER_PATH": os.path.join(tmp, "layer"), "O2G_PRERUN": "true",
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "O2G_TESTING": t, "O2G_SLOT_OWNER": "tester", "O2G_LAYER_PATH": os.path.join(tmp, "layer"), "O2G_PRERUN": "true",
            "O2G_AFRTEST": "/bin/true", "O2G_STOP_FILE": os.path.join(t, "GPU_STOP"), "O2G_BOOT_ID_FILE": boot}
     env.update(env_extra or {})
     out = os.path.join(tmp, f"out-{cost}-{stage}{tag}")
@@ -159,7 +159,7 @@ def main(argv):
     if not os.path.isfile(os.path.join(repo, "tools", "afrtest", "run_single_gpu.sh")):
         print("no run_single_gpu.sh in", repo)
         return 2
-    tmp = tempfile.mkdtemp(prefix="gauge-sgpins-")
+    tmp = tempfile.mkdtemp(prefix="o2g-sgpins-")
     bad = 0
     lines = ["| cost | stage | runs planned | result |", "|---|---|---|---|"]
     try:

@@ -10,6 +10,7 @@ body:
     attributes:
       value: |
         Thanks. Open2GPU is early: no game runs on two GPUs yet, and many ideas are already listed in the README's "Known limits" and in docs/ROADMAP.md. Requests about getting around anti-cheat, cracked games or system hacks are closed without discussion.
+        **Security problems** do not go here: see SECURITY.md in the repository (it also says what to do if the private report button is missing).
         **Do not post** your real name, e-mail, home folder paths, hardware serials, account names or game files.
   - type: dropdown
     id: kind

@@ -5,7 +5,7 @@ and writes a summary in the shared format ([docs/metrics.md](../../docs/metrics.
 (for example 1 GPU vs AFR) into a speedup with a noise check. Every "faster than one GPU" claim should come
 with two `summary.json` files and the `compare` output.
 
-**Language: Python 3, standard library only.** NVML is called through `ctypes`, so there is nothing to install
+**Language: Python 3.11 or newer, standard library only.** NVML is called through `ctypes`, so there is nothing to install
 (no venv, no pip, no network), and the runner is not in the frame path, so C++ would buy nothing. The same
 approach is used by the 1-GPU baseline harness, and both use the same statistics definitions.
 

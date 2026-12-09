@@ -9,6 +9,7 @@ body:
     attributes:
       value: |
         Thanks for reporting. Please read "Reporting a problem" and "What we do not support" in the README first.
+        **Security problems** do not go here: see SECURITY.md in the repository (it also says what to do if the private report button is missing).
         **Do not post** your real name, e-mail, home folder paths, hardware serials, account names or game files. Read any file you attach before you attach it.
   - type: checkboxes
     id: anticheat

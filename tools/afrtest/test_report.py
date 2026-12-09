@@ -448,7 +448,7 @@ verdict_cases = [  # name, builder, kwargs, extra args, want rc, needles, absent
      ["| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00", VERDICT_OK], []),
     ("verdict: a counted frame without a detail row", with_extra(build_pacer_claims, detail_short), {}, [], 2,
      ["latency is never taken from a summary"], [VERDICT_OK]),
-    # amendment 2 (the test lead's loophole review): L1 to L4
+    # amendment 2 (a review for loopholes): L1 to L4
     ("verdict: the display rate is the pre-registered 165 Hz, never the first run's", with_extra(build_pacer_claims, tick_hz_first_run),
      {"repeats": 6}, [], 0, ["- 24ms r1: pair dropped (tick rate 144.0 (the series fixes 165 Hz))",
                              "| 24ms | rail: latency p99 ms | HOLDS | median difference +0.00 (need <= +6.06)", VERDICT_OK], []),

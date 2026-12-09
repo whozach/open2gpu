@@ -7,7 +7,7 @@
 # (GEM import, VA space alloc) and single correctable AER are only logged.
 # Optional: IDLE_FLAG=<file> marks the run as an idle-pair repeat; if the file is missing before
 # a run, that run is not started and the script stops (DISTURBED).
-# Required: GPU_GUARD=<path to the team's gpu-guard.sh>. Every run is wrapped in
+# Required: GPU_GUARD=<path to your own gpu-guard.sh; none ships with Open2GPU>. Every run is wrapped in
 # `gpu-guard.sh pre <dir>` / `post <dir>` (guard files kept in $OUT/guard/<run>/):
 # pre fails -> the run is not started and the series stops; post exit 2 (correctable AER only)
 # is logged and the series continues; post exit >= 3 stops the series.
@@ -19,7 +19,7 @@ IDLE_FLAG=${IDLE_FLAG:-}
 GPU_GUARD=${GPU_GUARD:-}
 IDLE_GAP=${IDLE_GAP:-12}
 [ -n "$GPU_GUARD" ] && [ -x "$GPU_GUARD" ] || { echo "set GPU_GUARD to the gpu-guard.sh path (no GPU run without it)"; exit 1; }
-# Team stop file (written by the crash watcher): while it exists no run starts. Default: next to
+# Stop file (written by your crash watcher, if you run one): while it exists no run starts. Default: next to
 # the guard's tools/ folder; override with GPU_STOP_FILE.
 GPU_STOP_FILE=${GPU_STOP_FILE:-$(dirname "$GPU_GUARD")/../GPU_STOP}
 stop_file() { [ -e "$GPU_STOP_FILE" ] && { echo "STOP: $GPU_STOP_FILE exists, no GPU run starts" | tee -a "$OUT/kernel.txt"; exit 6; }; return 0; }

@@ -23,7 +23,7 @@ Write down the card model, the driver version and the Vulkan version. The issue 
 ## 2. Build and run the tests (10-25 minutes, CPU only)
 
 ```sh
-cmake -S tools/afrtest -B build/afrtest -G Ninja        # needs CMake, a C++17 compiler, the Vulkan headers, glslc, Python 3
+cmake -S tools/afrtest -B build/afrtest -G Ninja        # needs CMake, a C++17 compiler, the Vulkan headers, glslc, Python 3.11+
 cmake --build build/afrtest
 ctest --test-dir build/afrtest -j4 --timeout 900       # no GPU is used
 ```
