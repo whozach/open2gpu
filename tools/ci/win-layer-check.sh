@@ -10,6 +10,10 @@
 #   - it imports no Vulkan loader (vulkan-1.dll), no NVML and no GPU driver DLL:
 #     a layer gets every Vulkan call from the loader's chain, never by linking;
 #   - the C++ runtime is linked in (no libc++/libunwind/winpthread DLL to ship).
+# Then it builds the same DLL through layer/CMakeLists.txt as a Windows build
+# (CMAKE_SYSTEM_NAME=Windows, the layer target only) and checks its name, the
+# build-folder manifest's library_path (".\VkLayer_open2gpu_afr.dll") and the
+# same three points.
 # The GPU hand-off is the Windows stub (layer/src/sem_handoff.h): this DLL never
 # turns routing on. Nothing here loads the DLL.
 #
@@ -73,31 +77,60 @@ fi
 w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
 echo "ok   link $(basename "$DLL") ($(stat -c %s "$DLL") bytes)"
 
-# exports: the DLL's, exports.def's and exports.map's lists are one list
-"$READOBJ" --coff-exports "$DLL" | sed -n 's/^ *Name: \(.\+\)$/\1/p' | sort > "$OUT/exports.dll.txt"
-sed -n 's/^ *\([A-Za-z_][A-Za-z0-9_]*\);$/\1/p' "$R/layer/src/exports.map" | sort > "$OUT/exports.map.txt"
-sed -n '/^EXPORTS/,$p' "$R/layer/src/exports.def" | sed -n 's/^ \+\([A-Za-z_][A-Za-z0-9_]*\) *$/\1/p' | sort \
-    > "$OUT/exports.def.txt"
-n=$(wc -l < "$OUT/exports.map.txt")
-if [ "$n" -lt 1 ]; then echo "FAIL no exports read from exports.map"; fail=1
-elif ! cmp -s "$OUT/exports.map.txt" "$OUT/exports.def.txt"; then
-    echo "FAIL exports.def and exports.map differ:"; diff "$OUT/exports.map.txt" "$OUT/exports.def.txt" | head; fail=1
-elif ! cmp -s "$OUT/exports.map.txt" "$OUT/exports.dll.txt"; then
-    echo "FAIL the DLL's exports differ from exports.map:"; diff "$OUT/exports.map.txt" "$OUT/exports.dll.txt" | head; fail=1
-else
-    echo "ok   exports: the $n names of exports.map, nothing else"
-fi
+# The checks of one built DLL ($1), its outputs under $2.
+check_dll() {
+    local DLL=$1 OUT=$2 n bad
+    # exports: the DLL's, exports.def's and exports.map's lists are one list
+    "$READOBJ" --coff-exports "$DLL" | sed -n 's/^ *Name: \(.\+\)$/\1/p' | sort > "$OUT/exports.dll.txt"
+    sed -n 's/^ *\([A-Za-z_][A-Za-z0-9_]*\);$/\1/p' "$R/layer/src/exports.map" | sort > "$OUT/exports.map.txt"
+    sed -n '/^EXPORTS/,$p' "$R/layer/src/exports.def" | sed -n 's/^ \+\([A-Za-z_][A-Za-z0-9_]*\) *$/\1/p' | sort \
+        > "$OUT/exports.def.txt"
+    n=$(wc -l < "$OUT/exports.map.txt")
+    if [ "$n" -lt 1 ]; then echo "FAIL no exports read from exports.map"; fail=1
+    elif ! cmp -s "$OUT/exports.map.txt" "$OUT/exports.def.txt"; then
+        echo "FAIL exports.def and exports.map differ:"; diff "$OUT/exports.map.txt" "$OUT/exports.def.txt" | head; fail=1
+    elif ! cmp -s "$OUT/exports.map.txt" "$OUT/exports.dll.txt"; then
+        echo "FAIL the DLL's exports differ from exports.map:"; diff "$OUT/exports.map.txt" "$OUT/exports.dll.txt" | head; fail=1
+    else
+        echo "ok   exports: the $n names of exports.map, nothing else"
+    fi
 
-# imports: system DLLs only
-"$READOBJ" --coff-imports "$DLL" | sed -n 's/^ *Name: \(.\+\.dll\)$/\1/Ip' | sort -u > "$OUT/imports.txt"
-bad=$(grep -viE '^(kernel32|api-ms-win-crt-[a-z0-9-]+|ucrtbase|msvcrt|advapi32|ntdll|bcrypt|user32|ws2_32)\.dll$' \
-      "$OUT/imports.txt" || true)
-if [ ! -s "$OUT/imports.txt" ]; then echo "FAIL no imports read"; fail=1
-elif [ -n "$bad" ]; then echo "FAIL imports outside the system DLLs: $(echo $bad)"; fail=1
-else echo "ok   imports: $(tr '\n' ' ' < "$OUT/imports.txt")"
-fi
-if grep -qiE '^(vulkan-1|nvml|nvapi64|nvoglv64|nvwgf2umx)\.dll$' "$OUT/imports.txt"; then
-    echo "FAIL the DLL links a Vulkan loader, NVML or a GPU driver"; fail=1
+    # imports: system DLLs only
+    "$READOBJ" --coff-imports "$DLL" | sed -n 's/^ *Name: \(.\+\.dll\)$/\1/Ip' | sort -u > "$OUT/imports.txt"
+    bad=$(grep -viE '^(kernel32|api-ms-win-crt-[a-z0-9-]+|ucrtbase|msvcrt|advapi32|ntdll|bcrypt|user32|ws2_32)\.dll$' \
+          "$OUT/imports.txt" || true)
+    if [ ! -s "$OUT/imports.txt" ]; then echo "FAIL no imports read"; fail=1
+    elif [ -n "$bad" ]; then echo "FAIL imports outside the system DLLs: $(echo $bad)"; fail=1
+    else echo "ok   imports: $(tr '\n' ' ' < "$OUT/imports.txt")"
+    fi
+    if grep -qiE '^(vulkan-1|nvml|nvapi64|nvoglv64|nvwgf2umx)\.dll$' "$OUT/imports.txt"; then
+        echo "FAIL the DLL links a Vulkan loader, NVML or a GPU driver"; fail=1
+    fi
+}
+
+check_dll "$DLL" "$OUT"
+
+# The same layer through layer/CMakeLists.txt as a Windows build: the DLL's name
+# (no "lib" prefix), the build-folder manifest's library_path, and the same checks.
+CM="$OUT/cmake"
+if ! log=$({ nice -n 19 cmake -S "$R/layer" -B "$CM" -G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_CXX_COMPILER="$CXX" \
+              -DBUILD_TESTING=OFF -DVULKAN_HEADERS_DIR="$OUT/vkinc" &&
+            nice -n 19 cmake --build "$CM" -j "${JOBS:-4}" --target VkLayer_open2gpu_afr; } 2>&1); then
+    echo "FAIL the CMake Windows build of the layer"; echo "$log" | grep -E "error|Error" | head -5; fail=1
+else
+    w=$(echo "$log" | grep -c "warning:"); warn=$((warn + w))
+    [ "$w" -gt 0 ] && echo "$log" | grep "warning:" | head -3
+    lp=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["layer"]["library_path"])' \
+         "$CM/manifest/VkLayer_open2gpu_afr.json" 2>&1)
+    if [ "$lp" != '.\VkLayer_open2gpu_afr.dll' ]; then
+        echo "FAIL the CMake build's manifest names \"$lp\", not \".\\VkLayer_open2gpu_afr.dll\""; fail=1
+    elif [ ! -f "$CM/manifest/VkLayer_open2gpu_afr.dll" ]; then
+        echo "FAIL the CMake build made no VkLayer_open2gpu_afr.dll next to its manifest"; fail=1
+    else
+        echo "ok   CMake Windows build: VkLayer_open2gpu_afr.dll, manifest library_path $lp"
+        mkdir -p "$CM/check"
+        check_dll "$CM/manifest/VkLayer_open2gpu_afr.dll" "$CM/check"
+    fi
 fi
 
 [ "$warn" -gt 0 ] && { echo "FAIL $warn compiler or linker warnings"; fail=1; }

@@ -63,6 +63,10 @@ target_compile_options(VkLayer_open2gpu_afr PRIVATE -Wall -Wextra -Wno-missing-f
 if(WIN32)
   # the export list (the same as src/exports.map; tools/ci/win-layer-check.sh)
   target_sources(VkLayer_open2gpu_afr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/exports.def)
+  if(MINGW)
+    # the C++ runtime and winpthreads linked in: one DLL, no runtime DLLs next to it
+    target_link_options(VkLayer_open2gpu_afr PRIVATE -static)
+  endif()
 else()
   # Every symbol resolved at link time, except under a Clang sanitizer: Clang
   # leaves the sanitizer runtime out of shared libraries (the program that
@@ -78,8 +82,19 @@ endif()
 # Manifest next to the library. The build copy names the library with "./",
 # which the loader reads as relative to the manifest; the source copy is the
 # install form (library found through the normal library search path).
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/VkLayer_open2gpu_afr.json O2G_MANIFEST)
-string(REPLACE "\"libVkLayer_open2gpu_afr.so\"" "\"./libVkLayer_open2gpu_afr.so\"" O2G_MANIFEST "${O2G_MANIFEST}")
+# A Windows build names the DLL without the "lib" prefix (VkLayer_open2gpu_afr.dll,
+# the name the Windows loader's registry entries point at) and its manifest
+# names it with ".\\" (one backslash in the JSON).
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/VkLayer_open2gpu_afr.json O2G_MANIFEST_SRC)
+if(WIN32)
+  set_target_properties(VkLayer_open2gpu_afr PROPERTIES PREFIX "")
+  string(REPLACE "\"libVkLayer_open2gpu_afr.so\"" "\".\\\\VkLayer_open2gpu_afr.dll\"" O2G_MANIFEST "${O2G_MANIFEST_SRC}")
+else()
+  string(REPLACE "\"libVkLayer_open2gpu_afr.so\"" "\"./libVkLayer_open2gpu_afr.so\"" O2G_MANIFEST "${O2G_MANIFEST_SRC}")
+endif()
+if(O2G_MANIFEST STREQUAL O2G_MANIFEST_SRC)
+  message(FATAL_ERROR "layer manifest: library_path not rewritten (VkLayer_open2gpu_afr.json changed?)")
+endif()
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/manifest/VkLayer_open2gpu_afr.json "${O2G_MANIFEST}")
 add_custom_command(TARGET VkLayer_open2gpu_afr POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:VkLayer_open2gpu_afr> ${CMAKE_CURRENT_BINARY_DIR}/manifest/)
