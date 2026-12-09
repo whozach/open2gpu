@@ -37,6 +37,9 @@ Use GitHub's **private** vulnerability reporting: on the repository's **Security
 **Advisories**, then **Report a vulnerability**. Only you and the project see the report. No e-mail
 address or name is needed beyond your GitHub account.
 
+If the **Report a vulnerability** button is not there, open a public issue that only asks for a private
+contact, with no details of the problem.
+
 Do not put the details, an exploit, files or logs in a public issue, pull request or comment.
 
 Please include:

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# Issue form for ideas and questions (GitHub issue forms). Bugs use bug.yml; security problems go to
+# GitHub's private vulnerability reporting (see SECURITY.md), never to an issue.
+name: Feature request or question
+description: An idea for Open2GPU, or a question about it. Read "Known limits" and "What we do not support" in the README first.
+title: "[idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. Open2GPU is early: no game runs on two GPUs yet, and many ideas are already listed in the README's "Known limits" and in docs/ROADMAP.md. Requests about getting around anti-cheat, cracked games or system hacks are closed without discussion.
+        **Do not post** your real name, e-mail, home folder paths, hardware serials, account names or game files.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Idea or question?
+      options:
+        - "An idea or a feature request"
+        - "A question"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like, or what do you want to know?
+      description: For an idea, say which game or situation it is for and what you would expect to change. If you measured something, say what and how.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Graphics cards and system, if it matters
+      placeholder: "for example: two cards of the same model, Linux, NVIDIA driver 5xx"

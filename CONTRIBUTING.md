@@ -6,13 +6,14 @@ run, no game runs on two GPUs yet. Start with
 [docs/testing.md](docs/testing.md) for what each test checks.
 
 The DXVK and vkd3d-proton forks are not published yet, and `patches/` is empty for now. What you can
-build and test today: the render core, the link, afrtest, the desktop app, the Vulkan layer and the
-Direct3D 11 test program.
+build today: the render core, the link, afrtest, the desktop app, the Vulkan layer and the Direct3D 11
+test program; their CPU tests ("Test" below) need no GPU. The two-GPU parts need two usable GPUs and are
+parked; the Direct3D 11 test program runs on two GPUs only with the unpublished DXVK fork.
 
 ## Build
 
 Needs CMake 3.20 or newer, a C++17 compiler (gcc or clang), the Vulkan headers
-and loader, `glslc`, and Python 3. The app also needs PySide6. Ninja is optional: without it, leave
+and loader, `glslc`, and Python 3.11 or newer (the app and the bench). The app also needs PySide6. Ninja is optional: without it, leave
 out `-G Ninja`.
 
 ```sh
@@ -27,7 +28,7 @@ Tests that start afrtest run it with `--print-config` (it exits after parsing
 its options) and with the Vulkan loader pointed at no driver.
 
 ```sh
-ctest --test-dir build/afrtest                       # 27 tests (list: docs/testing.md)
+ctest --test-dir build/afrtest                       # the list and what each checks: docs/testing.md
 tools/ci/cpu-matrix.sh                               # gcc, clang, gcc-asan, clang-asan, gcc-tsan, clang-tsan (core, afrtest, layer)
 tools/ci/cpu-matrix.sh gcc-asan clang-tsan           # some variants only
 tools/ci/include-check.sh g++ build/afrtest           # includes: each file alone, no standard header through another
@@ -72,8 +73,8 @@ the numbers.
 
 ## Reporting problems and asking for features
 
-Use the repository's **Issues** tab. Before you
-file, read "Reporting a problem" and "What we do not support" in the [README](README.md). A report is
+Use the repository's **Issues** tab: the **Bug report** form for a problem, the **Feature request** form
+for an idea or a question. Before you file, read "Reporting a problem" and "What we do not support" in the [README](README.md). A report is
 easiest to act on with a diagnostics zip (Help, Save diagnostics), the exact steps, and whether it also
 happens with Open2GPU off. For a feature, say which game or situation it is for and what you measured.
 Reports and pull requests about getting around anti-cheat, cracked games or system hacks are closed

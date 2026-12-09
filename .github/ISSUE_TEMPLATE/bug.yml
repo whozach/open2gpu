@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Issue form for bug reports (GitHub issue forms). Nothing here is switched on by itself: the
-# maintainer turns issues on for the repository.
+# Issue form for bug reports (GitHub issue forms).
 name: Bug report
 description: Something does not work. Read "What we do not support" in the README first.
 title: "[bug] "
@@ -41,8 +40,8 @@ body:
         Model of each card, the PCIe slot of the second one if you know it (for example "second card in a PCIe Gen4 x4 slot"), the NVIDIA driver version and the Vulkan version.
         Commands that only read: `nvidia-smi --query-gpu=name,driver_version --format=csv` and `vulkaninfo --summary`. The app's Help, Save diagnostics adds the NVIDIA driver version (not the card models or the Vulkan version) and removes personal data.
       placeholder: |
-        GPU 1: ...
-        GPU 2: ... (slot: ...)
+        GPU0 (display card): ...
+        GPU1: ... (slot: ...)
         Driver: ...
         Vulkan: ...
     validations:
