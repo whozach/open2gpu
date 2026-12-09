@@ -13,7 +13,7 @@ Card {
         x: Theme.s16; y: Theme.s12
         width: parent.width - 2 * Theme.s16
         spacing: Theme.s4
-        Txt { id: acTitle; text: qsTr("Do not use Open2GPU with games that have anti-cheat"); color: Theme.amber; font.weight: Font.Medium }
+        Txt { id: acTitle; width: parent.width; wrapMode: Text.Wrap; text: qsTr("Do not use Open2GPU with games that have anti-cheat"); color: Theme.amber; font.weight: Font.Medium }
         Txt {
             width: parent.width; wrapMode: Text.Wrap
             text: qsTr("Anti-cheat systems may treat modified graphics DLLs or extra Vulkan layers as tampering. The game may refuse to start, remove you from a match, or your account may be banned. Open2GPU does not hide from, spoof or bypass anti-cheat.")

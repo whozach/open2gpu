@@ -124,14 +124,22 @@ Item {
         Item {
             id: head
             x: Theme.s24; y: Theme.s24
-            width: parent.width - 2 * Theme.s24; height: Theme.control
+            width: parent.width - 2 * Theme.s24; height: Math.max(Theme.control, btns.height)
             // the run id sits here when it fits, else first in the result strip below
             readonly property bool idFits: runId.implicitWidth <= width - btns.width - Theme.s16
             Txt { id: runId; visible: head.idFits; text: rp.cur ? rp.cur.id : ""; font.family: Theme.mono; font.pixelSize: Theme.fs12; color: Theme.sub; anchors.verticalCenter: parent.verticalCenter }
-            Row {
+            Flow {
+                // one row at the right; on two or more rows when the buttons are wider than the column (larger text)
                 id: btns
                 anchors.right: parent.right
                 spacing: Theme.s8
+                width: Math.min(head.width, oneRow)
+                readonly property real oneRow: {
+                    let w = 0, n = 0
+                    for (let i = 0; i < children.length; i++)
+                        if (children[i].visible && children[i].implicitWidth > 0) { w += children[i].implicitWidth; n++ }
+                    return w + Math.max(0, n - 1) * spacing
+                }
                 Btn { text: qsTr("Show in Live"); kind: "quiet"; onClicked: { app.showRun(rp.sel); rp.openLive() } }
                 Btn {
                     text: qsTr("Export report"); kind: "quiet"

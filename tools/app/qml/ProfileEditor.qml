@@ -495,7 +495,8 @@ Item {
         width: parent.width
         // the left and right buttons on two rows when one row would run them into each other (long labels)
         readonly property bool stacked: footLeft.x + footLeft.width + Theme.s16 > footRight.x0
-        height: 64 + (stacked ? Theme.control + Theme.s8 : 0) + (msg.visible ? msg.height + Theme.s8 : 0)
+        // buttons grow with larger text (Theme.control), so the bar does too: the form above ends where it starts
+        height: Theme.control + 2 * Theme.s16 + (stacked ? Theme.control + Theme.s8 : 0) + (msg.visible ? msg.height + Theme.s8 : 0)
         color: Theme.bg
         Behavior on height { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         Rectangle { width: parent.width; height: 1; color: Theme.line }

@@ -66,7 +66,7 @@ Card {
                     required property var modelData
                     width: (col.width - Theme.s16) / 2
                     spacing: 2
-                    Txt { text: modelData.k; color: Theme.muted; font.pixelSize: Theme.fs12 }
+                    Txt { text: modelData.k; color: Theme.muted; font.pixelSize: Theme.fs12; width: parent.width; wrapMode: Text.Wrap }
                     Txt { text: modelData.v; font.family: Theme.mono; font.pixelSize: Theme.fs12; width: parent.width; wrapMode: Text.Wrap }
                 }
             }

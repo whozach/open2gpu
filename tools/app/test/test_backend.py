@@ -837,24 +837,44 @@ class TestKeyboard(AppWindow):
         walk(root)
         return out
 
-    # where an item is on its page, scrolling left out: scene position plus the scroll of every Flickable above it
-    POS = """(function () { const p = this.mapToItem(null, 0, 0); let x = p.x, y = p.y;
+    # where an item is on its page, scrolling left out: scene position plus the scroll of every Flickable above it,
+    # and which scroll area holds it (its nearest Flickable, or "fixed" for the rail, a header or a footer)
+    POS = """(function () { const p = this.mapToItem(null, 0, 0); let x = p.x, y = p.y, area = "fixed";
         for (let a = this.parent; a; a = a.parent)
-            if (a.flickableDirection !== undefined) { x += a.contentX; y += a.contentY }
-        return [x, y, this.width, this.height].join(",") }).call(this)"""
+            if (a.flickableDirection !== undefined) { x += a.contentX; y += a.contentY; if (area === "fixed") area = String(a) }
+        return [x, y, this.width, this.height, area].join(",") }).call(this)"""
 
-    def reading_order_problems(self, items):
-        """Steps of the Tab order that go against reading order: up within a column, or left within a row."""
-        boxes = [(f"{class_name(it)} {it.property('text') or it.property('objectName') or ''}".strip(),
-                  [float(v) for v in self.js(it, self.POS).split(",")]) for it in items]
+    def boxes(self, items):
+        out = []
+        for it in items:
+            x, y, w, h, area = self.js(it, self.POS).split(",", 4)
+            out.append((f"{class_name(it)} {it.property('text') or it.property('objectName') or ''}".strip(),
+                        [float(x), float(y), float(w), float(h)], area))
+        return out
+
+    def reading_order_problems(self, items, view=""):
+        """Steps of the Tab order that go against reading order: up within a column, or left within a row, both
+        measured inside one scroll area. A fixed part (the rail, a header, the editor's footer) and the scrolling
+        content beside it are not compared by position: the content's place depends on how far it reaches,
+        which depends on the fonts (a footer pinned under a long form "shares a row" with the form's last row
+        once the form is scrolled into place). Instead each scroll area is walked through in one go: Tab never
+        leaves one and comes back to it later."""
+        boxes = self.boxes(items)
         bad = []
-        for (na, a), (nb, b) in zip(boxes, boxes[1:]):
+        for (na, a, ra), (nb, b, rb) in zip(boxes, boxes[1:]):
+            if ra != rb:
+                continue
             same_col = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 2
             same_row = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]) > 2
             if same_col and not same_row and b[1] < a[1]:
-                bad.append(f"{na} -> {nb}: goes up ({a[1]:.0f} -> {b[1]:.0f})")
+                bad.append(f"{view}: {na} -> {nb}: goes up ({a[1]:.0f} -> {b[1]:.0f})")
             if same_row and not same_col and b[0] < a[0]:
-                bad.append(f"{na} -> {nb}: goes left ({a[0]:.0f} -> {b[0]:.0f})")
+                bad.append(f"{view}: {na} -> {nb}: goes left ({a[0]:.0f} -> {b[0]:.0f})")
+        runs = [r for k, (_, _, r) in enumerate(boxes) if r != "fixed" and (k == 0 or boxes[k - 1][2] != r)]
+        if len(runs) > 1 and runs[0] == runs[-1] == boxes[-1][2] == boxes[0][2]:
+            runs = runs[1:]                     # a cycle read from inside an area: its two ends are one visit
+        for r in sorted({r for r in runs if runs.count(r) > 1}):
+            bad.append(f"{view}: Tab leaves a scroll area and comes back to it ({runs.count(r)} visits)")
         return bad
 
     def test_tab_order_follows_reading_order(self):
@@ -871,13 +891,13 @@ class TestKeyboard(AppWindow):
             # a cycle: read it from the rail's first item, or in a dialog from its top left item
             first = next((k for k, it in enumerate(seq) if (it.property("modelData") or {}).get("key") == PAGE_KEYS[0]), None)
             if first is None:
-                pos = [[float(v) for v in self.js(it, self.POS).split(",")] for it in seq]
+                pos = [b for _, b, _ in self.boxes(seq)]
                 first = min(range(len(seq)), key=lambda k: (pos[k][1], pos[k][0]))
             seq = seq[first:] + seq[:first]
             self.assertGreater(len(seq), 1, name)
-            self.assertEqual(self.reading_order_problems(seq), [], name)
+            self.assertEqual(self.reading_order_problems(seq, name), [])
             if len(seq) > 10:
-                self.assertTrue(self.reading_order_problems(seq[::-1]), name)     # the check does see a wrong order
+                self.assertTrue(self.reading_order_problems(seq[::-1], name), name)   # the check does see a wrong order
         self.press(Qt.Key.Key_Escape)
         self.assertEqual(self.warns, [])
 
