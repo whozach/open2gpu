@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Open2GPU: a SIMULATED single-GPU overhead series, written by the real runner (run_single_gpu.sh) with the fake
-team tools and the fake afrtest of single_fakes/ (o2g_simrun underneath). Used to rehearse the runner and the
+testing-folder tools and the fake afrtest of single_fakes/ (o2g_simrun underneath). Used to rehearse the runner and the
 report, and to check that independent readers give the same numbers. No GPU, no driver, no real guard.
 Every run folder is marked SIMULATED (o2g_simrun writes it), and so is the series; every report refuses it.
 
@@ -25,7 +25,7 @@ FAKE_BOOT = "0f0f0f0f-1111-2222-3333-444444444444"
 
 
 def fake_testing(tmp):
-    """A testing folder with the fake team tools and a layer folder with one manifest."""
+    """A testing folder with the fake testing-folder tools and a layer folder with one manifest."""
     t = os.path.join(tmp, "testing")
     shutil.copytree(os.path.join(FAKES, "tools"), os.path.join(t, "tools"))
     layer = os.path.join(tmp, "layer")
@@ -73,7 +73,7 @@ def main():
                     print(f"run_single_gpu.sh {cost} {stage} failed (exit {p.returncode}):\n{p.stdout[-1500:]}{p.stderr[-800:]}")
                     return 1
     with open(os.path.join(out, "SIMULATED"), "w") as f:
-        f.write("single-GPU overhead rehearsal: run_single_gpu.sh with fake team tools and o2g_simrun; never evidence\n")
+        f.write("single-GPU overhead rehearsal: run_single_gpu.sh with fake testing-folder tools and o2g_simrun; never evidence\n")
     print(f"wrote {out} (3 costs x (2 C0' + 30 timing) runs through run_single_gpu.sh, SIMULATED)")
     return 0
 

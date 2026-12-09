@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FAKE single-gpu-refuse.sh for CPU tests of run_single_gpu.sh (same contract as the team's tool: exit 2 = refused).
+# FAKE single-gpu-refuse.sh for CPU tests of run_single_gpu.sh (the contract the runner expects: exit 2 = refused).
 # Refuses: a game (T/GAME), a perf run while T/GPU1_IN_VM exists, OPEN2GPU_AFR_TEST_HOOKS=1, gpu1 or a split in the words.
 # SPDX-License-Identifier: MIT
 T=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,6 +1,6 @@
 # Open2GPU: shared helpers for the afrtest runner scripts (sourced).
-# Env: O2G_GUARD (required: path to the team's GPU guard script),
-#      O2G_STOP_FILE (required: the crash watcher's stop file; no run starts while it exists),
+# Env: O2G_GUARD (required: path to your own GPU guard script; none ships with Open2GPU),
+#      O2G_STOP_FILE (required: a stop file; no run starts while it exists),
 #        Second GPU: these runs use it, so while GPU1_IN_VM (the second GPU is in a virtual
 #        machine) or GPU1_VM_ONLY (kept for one) exists next to the stop file, sourcing this file
 #        refuses with exit 2 before anything starts (no guard, no bench, no NVML call, no run
@@ -131,7 +131,7 @@ echo "pacer: ${PACER:-default (tick with 2 GPUs, off with 1)}"
 
 prerun() { [ -z "${O2G_PRERUN:-}" ] || eval "$O2G_PRERUN"; }
 
-# GPU safety (team rules): every GPU run goes through the team's guard script
+# GPU safety: every GPU run goes through your guard script
 # (O2G_GUARD = its path), starts at least IDLE_GAP s after the previous run
 # ended, and ramps its load up and down over RAMP_S s (afrtest --ramp-s).
 GUARD=${O2G_GUARD:-}
@@ -159,7 +159,7 @@ idle_gap() {
 STOP_FILE=${O2G_STOP_FILE:-}
 guard_pre() {  # dir: refuse to start (and end the series) unless the guard says the GPUs are healthy
   [ -n "$GUARD" ] || { echo "FAILED: O2G_GUARD is not set (path to the GPU guard script) - stopping"; exit 3; }
-  [ -n "$STOP_FILE" ] || { echo "FAILED: O2G_STOP_FILE is not set (crash watcher's stop file) - stopping"; exit 3; }
+  [ -n "$STOP_FILE" ] || { echo "FAILED: O2G_STOP_FILE is not set (a stop file: no run starts while it exists) - stopping"; exit 3; }
   [ ! -e "$STOP_FILE" ] || { echo "STOP: $STOP_FILE exists - no GPU run starts, stopping the series"; exit 3; }
   GPU1_VM_WHY=$(gpu1_vm)
   [ -z "$GPU1_VM_WHY" ] || { echo "STOP: $GPU1_VM_WHY - no GPU run starts, stopping the series"; exit 3; }

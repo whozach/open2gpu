@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU tests of run_single_gpu.sh (the single-GPU G3/C0'/G5 runner) with the fake team tools and fake afrtest of
+"""CPU tests of run_single_gpu.sh (the single-GPU G3/C0'/G5 runner) with the fake testing-folder tools and fake afrtest of
 single_fakes/ (o2g_simrun underneath): order of every call, ABBA, the arm's environment, what each run folder
 records, and every stop and refusal. No GPU, no driver, no real guard.
 
@@ -213,7 +213,7 @@ def tests(sim):
             b = box()
             check(b.run(*args) == 64 and not b.calls, f"usage {args}: exit 64")
 
-        # --- the team tools say no
+        # --- the testing-folder tools say no
         b = box()
         b.touch("GPU_STOP")
         rc = b.run("--cost", "12ms", "--stage", "g3")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FAKE gpu-guard.sh for CPU tests of run_single_gpu.sh (the team's contract: pre 0/1, post 0/2/3, watch 0/3,
+# FAKE gpu-guard.sh for CPU tests of run_single_gpu.sh (the guard contract the runner expects: pre 0/1, post 0/2/3, watch 0/3,
 # guard.vm_running / guard.vm_running.post / guard.invalid). Behaviour from files in T: GPU_STOP, GAME, GPU1_IN_VM,
 # PRE_RC, POST_RC; guard.gpu_mode as the real guard writes it (single while GPU1_VM_ONLY or GPU1_IN_VM exists,
 # else pair), or the text of GPU_MODE, or none with NO_GPU_MODE. Touches no GPU.

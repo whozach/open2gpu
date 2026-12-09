@@ -76,7 +76,7 @@ add_test(NAME framefeed_ring_py_in_place COMMAND python3 ${CMAKE_CURRENT_SOURCE_
 add_test(NAME afrtest_rehearsal COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_rehearsal.py $<TARGET_FILE:o2g_simrun>)
 set_tests_properties(afrtest_rehearsal PROPERTIES TIMEOUT 600)
 # The single-GPU overhead report (exact [d(2), d(9)] interval) on a simulated series, and the G3/C0'/G5 runner with
-# fake team tools and o2g_simrun: the fast tests are in the default run (the regression gate).
+# fake testing-folder tools and o2g_simrun: the fast tests are in the default run (the regression gate).
 add_test(NAME afrtest_single_report COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_report.py $<TARGET_FILE:o2g_simrun>)
 set_tests_properties(afrtest_single_report PROPERTIES TIMEOUT 600)
 add_test(NAME afrtest_single_runner COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_single_runner.py $<TARGET_FILE:o2g_simrun>)

@@ -5,7 +5,7 @@ Runs the real runners (run_f5.sh and run_p1b_common.sh's run(), tools/bench/run-
   - the real bench code (tools/bench/o2gbench), loaded in a wrapper that points it at the fake NVML
     library (core/link/tests/fake_nvml.cpp, counts every call per device) and a fake sysfs with two GPUs;
   - a fake nvidia-smi first on PATH (every call is logged; one without `-i 0` asks both GPUs);
-  - a fake GPU guard that, like the team's guard, makes one nvidia-smi query per check unless GUARD_NVML=0;
+  - a fake GPU guard that, like a typical guard script, makes one nvidia-smi query per check unless GUARD_NVML=0;
   - a fake afrtest that writes a frame file and touches nothing.
 Every NVML call and nvidia-smi query lands in one log. Checks: the default run makes 0 calls of any kind
 (0 to GPU1); the GPU_SAMPLING_CLEARED gate refuses rates it has not cleared with exit 2 and 0 calls;
@@ -84,7 +84,7 @@ echo "0, 00000000:01:00.0, GPU"; echo "1, 00000000:07:00.0, GPU"
 '''
 
 GUARD = '''#!/usr/bin/env bash
-# fake GPU guard: like the team's guard, one nvidia-smi query over both GPUs per check unless GUARD_NVML=0
+# fake GPU guard: like a typical guard script, one nvidia-smi query over both GPUs per check unless GUARD_NVML=0
 echo "$(date +%s.%N | cut -c1-14) guard $1 GUARD_NVML=${GUARD_NVML:-unset} GUARD_NVML_GAP=${GUARD_NVML_GAP:-unset}" >> "$O2G_TEST_LOG"
 mkdir -p "$2"
 if [ "${GUARD_NVML:-1}" != 0 ]; then nvidia-smi --query-gpu=index,pci.bus_id,name --format=csv,noheader > /dev/null; fi

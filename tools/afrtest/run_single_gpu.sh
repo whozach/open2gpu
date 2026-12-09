@@ -10,7 +10,7 @@
 #   allowed while a VM runs). --stage both = g3 then g5; c0 is its own call (G4 sits between G3 and G5).
 #   --dry-run prints every check, command and environment and runs nothing (no slot, no guard, no afrtest).
 # Env:
-#   O2G_TESTING      (required) the team's testing folder: tools/single-gpu-refuse.sh, tools/gpu-guard.sh,
+#   O2G_TESTING      (required) your own testing folder (none ships): tools/single-gpu-refuse.sh, tools/gpu-guard.sh,
 #                    tools/gpu-slot.sh (they read GPU_STOP, GPU1_IN_VM and the game check themselves)
 #   O2G_SLOT_OWNER   (required) the name the slot lock is taken under
 #   O2G_LAYER_PATH   (required) folder of the layer's manifest: VK_ADD_IMPLICIT_LAYER_PATH in BOTH arms; the

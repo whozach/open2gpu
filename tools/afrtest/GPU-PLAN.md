@@ -1,21 +1,22 @@
 # GPU measurement plan: render core (pacing and split), first-run sequence
 
 The ordered list of render-core runs for the day the GPU stop file is lifted.
-It is the timing part of the team's after-reboot sequence (its step 4,
+It is the timing part of a longer after-reboot check sequence (its step 4,
 "timing runs"), and starts only after that sequence's earlier steps are done.
 Nothing here has run on a GPU. Every step has been rehearsed on the CPU with
 simulated timings ([docs/rehearsal.md](../../docs/rehearsal.md)): the same
 runner scripts, bench runner, folders and reports. Commands are relative to the
 repository root.
 
-Roles: the **operator** runs the steps and holds the GPU lock; the **test
-lead** reads every finished step's folder against its raw files and says
-"next step ok" or "hold"; the **system administrator** alone removes the stop
-file and decides after any stop; the **analyst** reads finished folders with
-the team's analysis tools (read only). `$T` below is the team's testing folder
-(the folder that holds the stop file `GPU_STOP`, the idle flag
-`IDLE_PAIR_READY`, `GPU_SAMPLING_CLEARED` and the team's scripts in
-`$T/tools`).
+Roles (one person can hold several): the **operator** runs the steps and holds
+the GPU lock; the **test lead** reads every finished step's folder against its
+raw files and says "next step ok" or "hold"; the **system administrator** (the
+person with root on the machine) alone removes the stop file and decides after
+any stop; the **analyst** reads finished folders with the analysis scripts in
+this folder (read only). `$T` below is your own testing folder: it holds the
+stop file `GPU_STOP`, the idle flag `IDLE_PAIR_READY`, `GPU_SAMPLING_CLEARED`
+and your own scripts in `$T/tools` (a GPU guard, a GPU lock; none ship with
+Open2GPU).
 
 The claims the series may support are fixed in advance in
 [docs/acceptance-criteria.md](../../docs/acceptance-criteria.md) (PREREG-1).
